@@ -72,6 +72,12 @@
   letter-spacing: 0.012em;
 }
 
+/* a weight, not a level: a short title inside a section ("Another computer") at the body size */
+.PFX_t-strong {
+  font-weight: 600;
+  color: var(--ui-text-primary);
+}
+
 .PFX_num {
   font-variant-numeric: tabular-nums;
 }

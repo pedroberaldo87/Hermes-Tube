@@ -6,7 +6,9 @@
 // produce. A program listening on one of the ports without the code learns nothing it could test offline.
 //
 // Later requests: before sending its token to a port the extension asks `GET /health?device=&nonce=` and checks
-// `proof = HMAC-SHA256(key = hex sha256(token), "hermestube-server-v1|" + nonce + "|" + port)`.
+// `proof = HMAC-SHA256(key = hex sha256(token), "hermestube-server-v2|" + nonce + "|" + port + "|" + channel)`, where
+// `channel` is the session the same answer announces (`""` without one): a party on the path that strips or swaps
+// the channel breaks the proof instead of pushing the extension back to Bearer.
 //
 // Only BigInt and WebCrypto (`crypto.subtle`, `crypto.getRandomValues`): no dependency, no eval.
 
@@ -22,7 +24,7 @@ export const P = BigInt(`0x${P_HEX}`)
 export const Q = (P - 1n) / 2n
 export const G = 2n
 export const PAKE_VERSION = 'hermestube-pair-v1'
-export const SERVER_PROOF_VERSION = 'hermestube-server-v1'
+export const SERVER_PROOF_VERSION = 'hermestube-server-v2'
 /** a group element travels as 512 lowercase hex digits */
 export const ELEMENT_HEX = 512
 
@@ -119,8 +121,9 @@ function randomScalar(): bigint {
   return (bytesToBigInt(bytes) % (Q - 1n)) + 1n
 }
 
-export async function sessionKey(port: number, x: bigint, y: bigint, k: bigint): Promise<Uint8Array> {
-  return sha256(`${PAKE_VERSION}|127.0.0.1:${port}|${toHex(x)}|${toHex(y)}|${toHex(k)}`)
+/** The session key, bound to the `host:port` the extension dialled. */
+export async function sessionKey(authority: string, x: bigint, y: bigint, k: bigint): Promise<Uint8Array> {
+  return sha256(`${PAKE_VERSION}|${authority}|${toHex(x)}|${toHex(y)}|${toHex(k)}`)
 }
 
 export function confirmOf(key: Uint8Array, role: 'server' | 'client'): Promise<string> {
@@ -153,32 +156,35 @@ export async function clientStart(code: string, a: bigint = randomScalar()): Pro
  * After round 1 (extension): the session key if `y` is valid **and** the server's confirmation matches;
  * `null` otherwise (the server does not know the code, or answered for another port).
  */
-export async function clientFinish(code: string, start: ClientStart, yHex: unknown, serverConfirm: unknown, port: number): Promise<Uint8Array | null> {
+export async function clientFinish(code: string, start: ClientStart, yHex: unknown, serverConfirm: unknown, authority: string): Promise<Uint8Array | null> {
   const y = parseElement(yHex)
   if (y === null) return null
   const { N } = await groupConstants()
   const w = await passwordScalar(code)
   const k = modPow((y * modPow(N, Q - w, P)) % P, start.a, P)
-  const key = await sessionKey(port, start.x, y, k)
+  const key = await sessionKey(authority, start.x, y, k)
   return sameHex(serverConfirm, await confirmOf(key, 'server')) ? key : null
 }
 
 /** Server side of round 1 (only for the test servers: the real one is plugin/ext/proof.py). */
-export async function serverRound(code: string, xHex: unknown, port: number, b: bigint = randomScalar()): Promise<{ yHex: string; confirm: string; key: Uint8Array } | null> {
+export async function serverRound(code: string, xHex: unknown, authority: string, b: bigint = randomScalar()): Promise<{ yHex: string; confirm: string; key: Uint8Array } | null> {
   const x = parseElement(xHex)
   if (x === null) return null
   const { M, N } = await groupConstants()
   const w = await passwordScalar(code)
   const y = (modPow(G, b, P) * modPow(N, w, P)) % P
   const k = modPow((x * modPow(M, Q - w, P)) % P, b, P)
-  const key = await sessionKey(port, x, y, k)
+  const key = await sessionKey(authority, x, y, k)
   return { yHex: toHex(y), confirm: await confirmOf(key, 'server'), key }
 }
 
-/** `proof` of `GET /health?device=&nonce=`: HMAC keyed by the hex sha256 of the token. */
-export async function serverProof(token: string, nonce: string, port: number): Promise<string> {
+/**
+ * `proof` of `GET /health?device=&nonce=`: HMAC keyed by the hex sha256 of the token, bound to the port and to the
+ * channel session announced in the same answer (`channelNonce`, `""` when none is announced).
+ */
+export async function serverProof(token: string, nonce: string, port: number, channelNonce = ''): Promise<string> {
   const tokenHash = await sha256Hex(token)
-  return hmacHex(enc.encode(tokenHash), `${SERVER_PROOF_VERSION}|${nonce}|${port}`)
+  return hmacHex(enc.encode(tokenHash), `${SERVER_PROOF_VERSION}|${nonce}|${port}|${channelNonce}`)
 }
 
 export function newNonce(): string {

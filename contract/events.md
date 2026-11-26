@@ -41,7 +41,7 @@ names: `EVENT_NAMES` in `plugin/core/types.py` · name on the wire: `eventType(n
 | `organize.done` | `JobEventPayload` `{job, status}` | `organize.run` (JobRunner, RPC thread) | **yes** | yes | no | Organize dialog (`GET /jobs/{id}` → `GET /suggestions`) |
 | `theme.progress` | `ThemeProgressPayload` `{job, progress}` | `theme.create`/`theme.refresh` (JobRunner `progress_event`) | **yes** | yes | no | Theme dialog (`GET /jobs/{id}.progress`) |
 | `theme.ready` | `JobEventPayload` `{job, status}` | `theme.create`/`theme.refresh` (JobRunner) | **yes** | yes | no | Theme dialog (`GET /jobs/{id}` → `GET /themes/{id}`) |
-| `lists.ready` | `JobEventPayload` `{job, status}` | `lists.import` (JobRunner) | **yes** | yes | no | List import dialog (`GET /jobs/{id}`; preview in `Job.result`) |
+| `lists.ready` | `JobEventPayload` `{job, status}` | nobody in this version: reserved for the list import Extra (`lists.import` was removed, V02-F7) | — | — | — | List import dialog (`GET /jobs/{id}`; preview in `Job.result`) |
 
 ## Details per event
 

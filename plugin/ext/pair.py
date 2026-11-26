@@ -19,7 +19,23 @@ functions: no ``os.environ`` and no ``get_hermes_home()``.
     extension dialled (``query[PORT_QUERY_KEY]``, injected by the mount), can produce
     ``confirm``. Round 2 checks the extension's confirmation (a wrong one spends another attempt)
     and answers ``PairedDevice``.
+- ``pair_invite`` (``POST /pair/invite``, no Bearer, ``Origin`` required): ``{invite, name}`` —
+  the single-use ticket the extension read from its own package (``core/ext_invite``) becomes a
+  pairing with the origin pinned, as the code does. Refused → ``invite_refused`` with ``reason``
+  ``unknown|used|expired|replaced`` (the extension then asks for the code); a malformed body →
+  ``invalid``.
 - ``unpair`` (``POST /ext/unpair``, Bearer): revokes the calling device.
+- ``uninstall_key`` (``POST /ext/uninstall-key``, Bearer): a new disconnect-only key for the
+  calling device (``core/devices.py`` keeps only its hash; a new call replaces it). The extension
+  puts it in the address the browser opens after removing it (``chrome.runtime.setUninstallURL``).
+- ``uninstalled`` (``GET /ext/uninstalled?d=&k=``, no Bearer): the browser removed the extension;
+  the right key revokes that device and nothing else. ``data`` = ``{revoked, lang}``; the mount
+  turns it into the page (``ext/pages.py``) for a browser navigation. Never an error envelope
+  (nothing to tell a wrong key apart from an unknown device).
+  The key rides in the query because Chrome opens the uninstall URL itself, as a plain GET with no
+  body or headers the extension controls (plan C5). That is acceptable for this key: it can only
+  disconnect its own device, is replaced on every request, is stored as a hash, and the server
+  logs no request lines.
 
 Errors become envelopes here (the mount sets the status from ``ERROR_HTTP_STATUS``), so the
 handler can be called directly (surface test) without raising.
@@ -33,9 +49,19 @@ from collections.abc import Mapping
 from typing import Any
 
 from tube_pkg.api._common import Envelope, contract, error_envelope, fail, ok
+from tube_pkg.core import devices as core_devices
+from tube_pkg.core import ext_invite, netaddresses
+from tube_pkg.core import lang as core_lang
+from tube_pkg.core import secure_channel as sc
 from tube_pkg.core import types as T
 from tube_pkg.ext import proof
-from tube_pkg.ext._mount import ORIGIN_QUERY_KEY, PORT_QUERY_KEY
+from tube_pkg.ext._mount import (
+    AUTHORITY_QUERY_KEY,
+    ORIGIN_QUERY_KEY,
+    PEER_QUERY_KEY,
+    PORT_QUERY_KEY,
+    is_loopback,
+)
 
 _CODE_RE = re.compile(r"[0-9]{6}")
 _NAME_MAX = 80
@@ -78,10 +104,22 @@ def _active_code_hash(devices: T.DeviceAuth) -> str | None:
     return str(row["code_hash"]) if row is not None else None
 
 
-def _spend_attempt(devices: T.DeviceAuth, name: str, origin: str | None) -> Envelope | int:
+def _peer(query: Mapping[str, str]) -> str:
+    return str(query.get(PEER_QUERY_KEY) or "")
+
+
+def _local_only() -> Envelope:
+    """``/pair/invite`` and the plain ``{code, name}`` body: this computer only (the code and the
+    token would cross the network in clear)."""
+    return fail("host_forbidden", "pair from another computer with the code exchange")
+
+
+def _spend_attempt(
+    devices: T.DeviceAuth, name: str, origin: str | None, peer: str = ""
+) -> Envelope | int:
     """Counts one attempt of the open code: the attempts left, or the error if the code closed."""
     try:
-        devices.complete_pairing(_SPEND, name, origin=origin)
+        devices.complete_pairing(_SPEND, name, origin=origin, peer=peer)
     except T.PairingFailed as exc:
         if exc.reason == "invalid_code":
             left = exc.details.get("remaining")
@@ -102,14 +140,18 @@ def _round_one(
         port = int(query.get(PORT_QUERY_KEY) or "")
     except ValueError:
         return fail("invalid", "server port unknown")
+    host = (query.get(AUTHORITY_QUERY_KEY) or "127.0.0.1").split(":")[0]
+    authority = netaddresses.validate_authority(host, port)
+    if authority is None:
+        return fail("invalid", "server address unknown")
     stored = _active_code_hash(devices)
     if stored is None:
         return error_envelope(T.PairingFailed("no_active_code", "no active pairing code"))
-    spent = _spend_attempt(devices, name, query.get(ORIGIN_QUERY_KEY) or None)
+    spent = _spend_attempt(devices, name, query.get(ORIGIN_QUERY_KEY) or None, _peer(query))
     if not isinstance(spent, int):
         return spent
     code = proof.SESSIONS.code_for(stored)
-    answer = proof.server_round(code, x, port) if code is not None else None
+    answer = proof.server_round(code, x, authority) if code is not None else None
     if code is None or answer is None:
         return fail("invalid", "pake.x must be a group element")
     y, server_confirm, key = answer
@@ -128,16 +170,21 @@ def _round_two(
     if _active_code_hash(devices) != found.stored:
         return error_envelope(T.PairingFailed("no_active_code", "no active pairing code"))
     if not proof.same(pake.get("confirm"), proof.confirm(found.key, "client")):
-        spent = _spend_attempt(devices, name, origin)
+        spent = _spend_attempt(devices, name, origin, _peer(query))
         if not isinstance(spent, int):
             return spent
         error = T.PairingFailed("invalid_code", f"wrong code ({spent} attempts left)")
         error.details["remaining"] = spent
         return error_envelope(error)
     try:
-        return ok(devices.complete_pairing(found.code, name, origin=origin))
+        paired = devices.complete_pairing(found.code, name, origin=origin, peer=_peer(query))
+        # the token never travels in clear: sealed under a key only the two SPAKE2 ends hold
+        sealed_token = sc.seal_token(found.key, paired.token, paired.device.id)
     except T.TubeError as exc:
         return error_envelope(exc)
+    except sc.ChannelError:
+        return fail("internal", "pairing could not seal the token")
+    return ok({"device": paired.device, "sealed_token": sealed_token})
 
 
 def _pake(body: Mapping[str, Any], query: Mapping[str, str], devices: T.DeviceAuth) -> Envelope:
@@ -169,16 +216,62 @@ def pair_complete(
             return _pake(body, query or {}, devices)
         except T.TubeError as exc:
             return error_envelope(exc)
+    if not is_loopback(_peer(query or {})):
+        return _local_only()
     parsed = _parse_body(body)
     if isinstance(parsed, dict):
         return parsed
     code, name = parsed
     origin = (query or {}).get(ORIGIN_QUERY_KEY) or None
     try:
-        paired = devices.complete_pairing(code, name, origin=origin)
+        paired = devices.complete_pairing(code, name, origin=origin, peer=_peer(query or {}))
     except T.TubeError as exc:
         return error_envelope(exc)
     return ok(paired)
+
+
+_INVITE_FIELDS = frozenset({"invite", "name"})
+
+
+@contract.real
+def pair_invite(
+    device: T.Device | None,
+    body: Mapping[str, Any] | None,
+    query: Mapping[str, str],
+    *,
+    db: T.Db,
+    devices: T.DeviceAuth,
+) -> Envelope:
+    """POST /pair/invite.
+
+    Exchanges the invitation in the extension package for a token (single use)
+    """
+    if not is_loopback(_peer(query or {})):
+        return _local_only()
+    if not isinstance(body, Mapping) or set(body) - _INVITE_FIELDS:
+        return fail("invalid", "body must be {invite, name}")
+    invite = body.get("invite")
+    if not isinstance(invite, str) or not invite or len(invite) > 128:
+        return fail("invalid", "invite must be the ticket of the extension package")
+    name = _name(body)
+    if name is None:
+        return fail("invalid", "name is required")
+    origin = (query or {}).get(ORIGIN_QUERY_KEY) or None
+    try:
+        paired = ext_invite.redeem(db, invite, name=name, origin=origin, now=_now(devices))
+    except ext_invite.InviteRefused as exc:
+        return fail("invite_refused", _INVITE_MESSAGES[exc.reason], reason=exc.reason)
+    except T.TubeError as exc:
+        return error_envelope(exc)
+    return ok(paired)
+
+
+_INVITE_MESSAGES = {
+    "unknown": "this invitation is not known here; pair with the code",
+    "used": "this invitation was already used; pair with the code",
+    "expired": "this invitation expired; pair with the code",
+    "replaced": "a newer invitation replaced this one; pair with the code",
+}
 
 
 @contract.real
@@ -196,3 +289,51 @@ def unpair(
     if device is None:
         return fail("unauthorized", "Bearer device token required")
     return ok({"revoked": bool(devices.revoke(device.id))})
+
+
+@contract.real
+def uninstall_key(
+    device: T.Device | None,
+    body: Mapping[str, Any] | None,
+    query: Mapping[str, str],
+    *,
+    db: T.Db,
+) -> Envelope:
+    """POST /ext/uninstall-key.
+
+    A disconnect-only key for this device (the browser opens the removal page with it)
+    """
+    if device is None:
+        return fail("unauthorized", "Bearer device token required")
+    key = core_devices.issue_uninstall_key(db, device.id)
+    if key is None:  # revoked between the token check and here
+        return fail("unauthorized", "invalid or revoked token")
+    return ok({"key": key})
+
+
+def _now(devices: Any) -> int:
+    clock = getattr(devices, "clock", None)
+    return int(clock.now()) if clock is not None else int(time.time())
+
+
+@contract.real
+def uninstalled(
+    device: T.Device | None,
+    body: Mapping[str, Any] | None,
+    query: Mapping[str, str],
+    *,
+    db: T.Db,
+    devices: T.DeviceAuth,
+    settings: T.Settings,
+) -> Envelope:
+    """GET /ext/uninstalled.
+
+    The browser removed the extension (opened by the browser itself, no token)
+    """
+    q = query or {}
+    revoked = core_devices.revoke_with_uninstall_key(db, q.get("d"), q.get("k"), _now(devices))
+    try:
+        lang = core_lang.resolve(settings)
+    except Exception:  # noqa: BLE001 — an unreadable profile language never hides the page
+        lang = core_lang.DEFAULT
+    return ok({"revoked": revoked, "lang": lang})

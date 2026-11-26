@@ -17,7 +17,7 @@ import { ONBOARDING_CSS } from '../dialogs/onboarding/style'
 import { setPluginContext } from '../lib/ctx'
 import { $dialogStack } from '../lib/dialogs'
 import { pickExtNotice } from '../lib/ext-notice'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { $windowVisible } from '../lib/status'
 import { CSS_TOKEN } from '../lib/style'
 import enCleanup from '../locales/en/cleanup.json'
@@ -225,6 +225,7 @@ describe('pairing step: laid out to fit a laptop window', () => {
     pairWorld(setupStatus(), { 'POST /extension/setup': () => Promise.reject({ code: 'internal', message: 'x' }) })
     const view = await openPair()
     click($(view.container, '[data-part="ext-setup-action"]'))
+    click($(view.container, '[data-part="ext-setup-go"]')) // the second click writes and opens
     await flush(10)
     const m = manual(view.container)!
     expect(view.text()).toContain(O('pair.setup.error_title'))
@@ -252,6 +253,7 @@ describe('pairing step: laid out to fit a laptop window', () => {
     pairWorld(setupStatus())
     const view = await openPair()
     click($(view.container, '[data-part="ext-setup-action"]'))
+    click($(view.container, '[data-part="ext-setup-go"]')) // the second click writes and opens
     await flush(10)
     expect($(view.container, '[data-part="ext-setup"]')?.getAttribute('data-phase')).toBe('done')
     expect($(side(view.container)!, '[data-part="steps"]')).not.toBeNull()
@@ -264,7 +266,9 @@ describe('pairing step: laid out to fit a laptop window', () => {
     const view = await openPair()
     const box = $(view.container, '[data-part="ext-setup-ask"]')!
     // the mock Desktop has no composer API: the copy variant, on one row
-    expect(box.textContent).toContain(O('pair.setup.ask.copy_title'))
+    expect(box.textContent).toContain(O('pair.setup.ask.title'))
+    // the row's title does not repeat the button's label (the test SDK's CopyButton renders its label as an attribute)
+    expect(box.textContent).not.toContain(O('pair.setup.ask.copy_label'))
     expect(box.getAttribute('title')).toBe(O('pair.setup.ask.copy_desc'))
     expect($(box, '[data-part="ext-setup-ask-desc"]')?.textContent).toBe(O('pair.setup.ask.copy_desc'))
     expect($$(box, 'p')).toHaveLength(0) // no paragraph block any more

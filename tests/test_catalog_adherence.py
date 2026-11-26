@@ -38,7 +38,6 @@ API_FLOORS: tuple[tuple[str, str, str], ...] = (
     ("ctx.ask_choice(", "0.22.5", "plugin/commands.py"),
     ("ctx.session_surface()", "0.22.3", "plugin/commands.py"),
     ("post_message", "0.22.3", "plugin/commands.py"),
-    ("ctx.register_automation_blueprint(", "0.21.6", "plugin/__init__.py"),
     ("ctx.register_auxiliary_task(", "0.21.6", "plugin/__init__.py"),
     ("ctx.register_skill(", "0.21.6", "plugin/__init__.py"),
     ("ctx.on_unload(", "0.21.6", "plugin/__init__.py"),
@@ -128,6 +127,31 @@ def test_catalog_known_issues_match_the_code(entry: dict[str, Any]) -> None:
     form = set(MANIFEST["config_schema"])
     assert not form & {"home_on_youtube", "extras_hn_lens", "extras_import_lists"}
     assert "shown but inactive" not in issues
+
+
+def test_catalog_text_follows_the_0_2_install_and_update(entry: dict[str, Any]) -> None:
+    """Since 0.2.0 the extension connects by an invitation and updates its own folder; the entry
+    and the manifest say nothing that this made false."""
+    description = str(entry.get("description") or "")
+    issues = " ".join(entry.get("known_issues") or [])
+    for text in (description, issues, str(MANIFEST.get("description") or "")):
+        for stale in ("paired with a 6-digit code", "copies it to a folder", "since 0.2.1"):
+            assert stale not in text, stale
+    # where the browser may be belongs in known issues, not the product pitch; no fixed version
+    # phrase: ``check_docs --final`` refuses known issues that call another version the current one
+    assert "same computer" not in description
+    assert "local network" in issues and "another computer" in issues
+    assert not re.search(r"\b(?:[Ii]n version|[Nn]ot yet run in)\s+\d", issues)
+    assert "invitation" in description
+    assert "Disclosure —" not in description  # no dash in the English text
+    # what the update in place leaves to the person, and where it has run
+    assert "Chrome Web Store" in issues
+    assert "Chrome on macOS" in issues
+    assert "Save changes" in issues and "every update" in issues
+    assert "Developer mode" in issues and "turns the extension off" in issues
+    # the long list now ran for real; unsubscribing still on one to three subscriptions
+    assert "877" in issues
+    assert "long subscription lists" not in issues
 
 
 # --------------------------------------------------------------------------- rule 17

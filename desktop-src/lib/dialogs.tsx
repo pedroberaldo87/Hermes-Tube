@@ -2,7 +2,7 @@
 // `openDialog('<id>', props)` with the props typed by `DialogProps` (shared/ids.ts); main.tsx
 // registers the components once; the `DialogHost` (leader, mounted with the shell) renders the top of the stack.
 import { atom, useValue } from '@hermes/plugin-sdk'
-import type { ComponentType } from 'react'
+import { type ComponentType, useEffect } from 'react'
 import type { DialogId, DialogProps } from '../../shared/ids'
 import { useLeader } from './leader'
 import { onShellReset } from './lifecycle'
@@ -15,8 +15,11 @@ export interface DialogControls {
 
 export type DialogComponent<K extends DialogId> = ComponentType<DialogProps[K] & DialogControls>
 
-/** One component per id — the type forces the registry to cover every `DIALOG_IDS`. */
-export type DialogRegistry = { [K in DialogId]: DialogComponent<K> }
+/** Ids in the shared contract (DIALOG_IDS, additions only) with no screen yet: not registered (plan B6). */
+export type UnbuiltDialogId = 'create-tab' | 'list-import'
+
+/** One component per id — the type forces the registry to cover every built `DIALOG_IDS`. */
+export type DialogRegistry = { [K in Exclude<DialogId, UnbuiltDialogId>]: DialogComponent<K> }
 
 export interface OpenDialog {
   id: DialogId
@@ -25,13 +28,14 @@ export interface OpenDialog {
   seq: number
 }
 
-let registry: Partial<DialogRegistry> = {}
+let registry: { [K in DialogId]?: DialogComponent<K> } = {}
 let seq = 0
 
 export const $dialogStack = atom<OpenDialog[]>([])
 
 onShellReset(() => {
   registry = {}
+  warned.clear()
   $dialogStack.set([])
 })
 
@@ -65,17 +69,21 @@ export function closeAllDialogs(): void {
   $dialogStack.set([])
 }
 
+/** Ids already reported as having no component (C17: warned once, from an effect, never during render). */
+const warned = new Set<string>()
+
 /** Renders the top dialog. May be mounted in several places: only the leader renders. */
 export function DialogHost() {
   const leader = useLeader('dialog-host')
   const stack = useValue($dialogStack)
-  if (!leader) return null
-  const top = stack[stack.length - 1]
-  if (!top) return null
-  const Component = registry[top.id] as DialogComponent<DialogId> | undefined
-  if (!Component) {
-    console.warn(`[dialogs] no component registered for "${top.id}"`)
-    return null
-  }
+  const top = leader ? stack[stack.length - 1] : undefined
+  const Component = top && (registry[top.id] as DialogComponent<DialogId> | undefined)
+  const missing = top && !Component ? top.id : null
+  useEffect(() => {
+    if (!missing || warned.has(missing)) return
+    warned.add(missing)
+    console.warn(`[dialogs] no component registered for "${missing}"`)
+  }, [missing])
+  if (!top || !Component) return null
   return <Component key={top.seq} {...(top.props as DialogProps[DialogId])} onClose={() => closeDialog(top.seq)} />
 }

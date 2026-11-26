@@ -31,7 +31,7 @@ export function trimReason(why: string): string {
   return why.trim().replace(/\s*[.。]+$/u, '').trim()
 }
 
-/** Retention of Former subscriptions (`ex_retention_days` default). Not served by a route yet. */
+/** Retention of Former subscriptions: the default, only while `GET /cleanup` has not said `ex_retention_days`. */
 export const EX_RETENTION_DAYS = 30
 
 /** Duration of the toast with "Undo" (and of the "Keep" delay). */
@@ -42,6 +42,54 @@ export const QUEUE_POLL_MS = JOB_POLL_MS
 
 /** Idle queue: polls slowly (the extension can fail/finish an item without an event). */
 export const QUEUE_IDLE_POLL_MS = 30_000
+
+/**
+ * Hidden window with an approved/in-progress item: the screen reads the queue itself at this pace. React Query skips
+ * `refetchInterval` while the document is hidden, and `queue.changed` never arrives when the extension's server lives
+ * in a process with no Desktop window (messaging gateway, routine script, plugin host).
+ */
+export const QUEUE_HIDDEN_POLL_MS = 10_000
+
+/**
+ * An approval whose RPC timed out reads the queue at once and once more after this delay: the server may still be
+ * writing when the first read lands, and an idle queue is only read again every `QUEUE_IDLE_POLL_MS`.
+ */
+export const TIMEOUT_REREAD_MS = 3_000
+
+/**
+ * Reasons the extension sends with a failed item (mirror of `QUEUE_REASONS` in the extension's background queue;
+ * a test compares the two). Each one has a `queue.reason.<code>` text.
+ */
+export const QUEUE_REASON_CODES = [
+  'not_subscribed',
+  'already_subscribed',
+  'button_not_found',
+  'confirm_not_found',
+  'state_unchanged',
+  'wrong_channel',
+  'logged_out',
+  'challenge',
+  'timeout',
+  'stopped',
+  'interrupted',
+  'tab_closed',
+  'invalid_item',
+  'page_error'
+] as const
+
+export type QueueReasonCode = (typeof QUEUE_REASON_CODES)[number]
+
+/**
+ * What a failed item's `error` holds: a known code, an unknown code (a newer extension), or a sentence the server
+ * wrote itself (for example when the extension never answered).
+ */
+export function failureReason(error: string | null | undefined): { kind: 'code'; code: QueueReasonCode } | { kind: 'unknown' } | { kind: 'text'; text: string } {
+  const value = error?.trim() ?? ''
+  if (!value) return { kind: 'unknown' }
+  if ((QUEUE_REASON_CODES as readonly string[]).includes(value)) return { kind: 'code', code: value as QueueReasonCode }
+  if (/^[a-z0-9_]+$/.test(value)) return { kind: 'unknown' }
+  return { kind: 'text', text: value }
+}
 
 /** Finished items stay in view for a day. */
 export const QUEUE_RECENT_S = 24 * 3600
@@ -160,7 +208,7 @@ export function isPluginUnavailable(error: unknown): boolean {
 
 /**
  * One strip at a time, by priority: scan (failed/no RPC/running) › server › extension (server off › never paired ›
- * disconnected) › no model.
+ * disconnected) › no model. (An older extension to update: the strip above every tab, components/ext-update.tsx.)
  * Plugin disabled/missing: no "no contact with the server" nor extension notice (it would contradict the disabled notice).
  */
 export function pickBanner({

@@ -3,12 +3,15 @@
 //
 // - Says what is happening ("reading your subscriptions"), counts live, makes clear nothing is changed in the account and
 //   offers Cancel (button or Esc). Disappears when the read finishes, is cancelled or the module stops.
-// - Shadow DOM on its own element (`<tube-sync-overlay>`): the page cannot select or style the content, and the
+// - Closed Shadow DOM on its own element (`<tube-sync-overlay>`, plan C18): the page cannot select, read or style the
+//   content (`host.shadowRoot` is null), and the
 //   notice's style does not leak. `:host` with `all: initial !important` — in `!important` declarations the inner
 //   context wins over the outer one, so not even a page `* {… !important}` reaches the notice.
 // - No brand color: only system colors (`Canvas`, `CanvasText`, `ButtonFace`…), light/dark via
 //   `color-scheme`. No animation with `prefers-reduced-motion: reduce`. Does not steal focus (role=status, polite).
-import { t } from '../lib/i18n'
+import { attachClosedShadow } from '../lib/closed-shadow'
+import { onLanguageChange, t } from '../lib/i18n'
+import { type TrustCheck, isTrustedEvent } from './sidebar/actions'
 
 export const OVERLAY_TAG = 'tube-sync-overlay'
 
@@ -16,6 +19,8 @@ export interface SyncOverlayOptions {
   /** the user asked to stop (button or Esc); called once */
   onCancel: () => void
   doc?: Document
+  /** the person's own click or key (default: `isTrusted`); a page script's synthetic event cancels nothing (C18) */
+  trusted?: TrustCheck
 }
 
 export interface SyncOverlay {
@@ -90,7 +95,8 @@ export function showSyncOverlay(opts: SyncOverlayOptions): SyncOverlay {
   for (const old of Array.from(doc.querySelectorAll(OVERLAY_TAG))) old.remove()
 
   const host = doc.createElement(OVERLAY_TAG)
-  const root = host.attachShadow({ mode: 'open' })
+  const root = attachClosedShadow(host)
+  const trusted = opts.trusted ?? isTrustedEvent
   const style = doc.createElement('style')
   style.textContent = CSS
   const card = doc.createElement('div')
@@ -105,23 +111,30 @@ export function showSyncOverlay(opts: SyncOverlayOptions): SyncOverlay {
   text.className = 'text'
   const title = doc.createElement('span')
   title.className = 'title'
-  title.textContent = t('sync', 'overlay_title')
   const count = doc.createElement('span')
   count.className = 'count'
   count.dataset.role = 'count'
-  count.textContent = t('sync', 'overlay_count', { count: 0 })
   const safe = doc.createElement('span')
   safe.className = 'note'
-  safe.textContent = t('sync', 'overlay_safe')
   const keep = doc.createElement('span')
   keep.className = 'note'
-  keep.textContent = t('sync', 'overlay_keep')
   text.append(title, count, safe, keep)
 
   const button = doc.createElement('button')
   button.type = 'button'
-  button.textContent = t('sync', 'overlay_cancel')
   button.setAttribute('aria-keyshortcuts', 'Escape')
+
+  let read = 0
+  /** All the text, in the current language (again when the language Hermes reports changes). */
+  const write = () => {
+    title.textContent = t('sync', 'overlay_title')
+    count.textContent = t('sync', 'overlay_count', { count: read })
+    safe.textContent = t('sync', 'overlay_safe')
+    keep.textContent = t('sync', 'overlay_keep')
+    button.textContent = t('sync', 'overlay_cancel')
+  }
+  write()
+  const offLanguage = onLanguageChange(write)
 
   card.append(dot, text, button)
   root.append(style, card)
@@ -139,22 +152,27 @@ export function showSyncOverlay(opts: SyncOverlayOptions): SyncOverlay {
     }
   }
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape' || removed) return
+    if (e.key !== 'Escape' || removed || !trusted(e)) return
     e.preventDefault()
     e.stopPropagation()
     cancel()
   }
-  button.addEventListener('click', cancel)
+  button.addEventListener('click', (e) => {
+    if (trusted(e)) cancel()
+  })
   view.addEventListener('keydown', onKey, true)
   ;(doc.body ?? doc.documentElement).append(host)
 
   return {
     update(n: number) {
-      if (!removed) count.textContent = t('sync', 'overlay_count', { count: Math.max(0, Math.floor(n)) })
+      if (removed) return
+      read = Math.max(0, Math.floor(n))
+      count.textContent = t('sync', 'overlay_count', { count: read })
     },
     remove() {
       if (removed) return
       removed = true
+      offLanguage()
       view.removeEventListener('keydown', onKey, true)
       host.remove()
     },

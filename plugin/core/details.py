@@ -37,7 +37,10 @@ Rules:
 - **Window** — videos published in the last ``WINDOW_S`` (what the "new" tabs show), undated, or
   stored in the last ``RECENT_SEEN_S`` (freshly loaded demo/import); archived videos are left out.
 - **Lock** — ``meta.details_lock`` with a lease (``LEASE_S``): one pass at a time across
-  processes.
+  processes. A lock of this process that no live code holds (left by a code generation whose
+  database closed under its pass, ``core/background``) is taken over at once.
+- **Code swap** — a pass runs as a background task (``core/background``): asked to stop, it makes
+  no more requests, saves its state, releases the lock and logs one info line.
 - ``build``/the constructor do no network and start no thread; a client without
   ``fetch_uploads_playlist`` (old fakes) → everything off (``enabled() is False``), nothing written.
 """
@@ -55,7 +58,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from tube_pkg.core import dedup
+from tube_pkg.core import background, dedup
 from tube_pkg.core import types as T
 
 log = logging.getLogger(__name__)
@@ -128,6 +131,10 @@ class _Throttled(Exception):
     """YouTube answered 429: the pass stops."""
 
 
+class _Stopped(Exception):
+    """Asked to stop (code swap) while waiting between requests: the pass ends."""
+
+
 def _int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
@@ -170,7 +177,8 @@ class DetailsResolver:
         self.video_store = video_store
         self.youtube = youtube
         self.clock = clock or T.SystemClock()
-        self._sleep = sleep or time.sleep
+        self._sleep = sleep
+        """Injected wait between requests (tests); by default the pass's stop token waits."""
         self._mono = monotonic or time.monotonic
         self.requests_per_pass = max(int(requests_per_pass), 0)
         self.singles_per_pass = max(int(singles_per_pass), 0)
@@ -183,6 +191,7 @@ class DetailsResolver:
         # per pass
         self._requests = 0
         self._deadline = 0.0
+        self._token = background.Token("details pass")
 
     # ------------------------------------------------------------------ public
 
@@ -317,8 +326,13 @@ class DetailsResolver:
                 try:
                     lock = json.loads(raw)
                     if int(lock["expires_at"]) > now:
-                        return "running", None
-                except (ValueError, TypeError, KeyError):
+                        if not background.lock_is_orphan(lock):
+                            return "running", None
+                        log.info(
+                            "details fetch lock left by an earlier code generation of this"
+                            " process; taking it over"
+                        )
+                except (ValueError, TypeError, KeyError, AttributeError):
                     log.warning("details fetch lock unreadable; treated as expired")
             if not force:
                 last = _int(self._load().get("last"))
@@ -326,10 +340,15 @@ class DetailsResolver:
                     return "skipped", None
             owner = f"{os.getpid()}-{uuid.uuid4().hex[:12]}"
             lock = {"owner": owner, "expires_at": now + LEASE_S, "pid": os.getpid()}
-            self._set_meta(META_DETAILS_LOCK, json.dumps(lock))
+            background.hold_lock(owner)
+            try:
+                self._set_meta(META_DETAILS_LOCK, json.dumps(lock))
+            except BaseException:
+                background.drop_lock(owner)
+                raise
         return "started", owner
 
-    def _release(self, owner: str) -> None:
+    def _release(self, owner: str, *, quiet: bool = False) -> None:
         try:
             with self.db.transaction():
                 raw = self._meta(META_DETAILS_LOCK)
@@ -340,7 +359,14 @@ class DetailsResolver:
                 if ours:
                     self.db.execute("DELETE FROM meta WHERE key = ?", (META_DETAILS_LOCK,))
         except Exception:  # noqa: BLE001 - the lock expires by itself
-            log.exception("failed to release the details fetch lock (expires in %ss)", LEASE_S)
+            if quiet:
+                log.info(
+                    "details fetch lock not released (database closed); the next code takes it over"
+                )
+            else:
+                log.exception("failed to release the details fetch lock (expires in %ss)", LEASE_S)
+        finally:
+            background.drop_lock(owner)
 
     # ------------------------------------------------------------------ reads
 
@@ -392,15 +418,24 @@ class DetailsResolver:
 
     def _run_owned(self, owner: str) -> PassReport:
         report = PassReport()
-        try:
-            self._pass(report)
-        except Exception:  # noqa: BLE001 - a background pass never raises
-            log.exception("duration/Shorts fetch failed")
-        finally:
-            self._release(owner)
-            with self._mx:
-                if self._thread is threading.current_thread():
-                    self._thread = None
+        with background.task("duration/Shorts fetch", self.db) as token:
+            self._token = token
+            try:
+                self._pass(report)
+            except Exception:  # noqa: BLE001 - a background pass never raises
+                if not token.stopped:
+                    log.exception("duration/Shorts fetch failed")
+            finally:
+                self._release(owner, quiet=token.stopped)
+                with self._mx:
+                    if self._thread is threading.current_thread():
+                        self._thread = None
+            if token.stopped:
+                log.info(
+                    "duration/Shorts fetch stopped for a code reload after %d requests",
+                    self._requests,
+                )
+                return report
         if report.requests or report.resolved:
             log.info(
                 "details: %d requests, %d channels, %d single videos, %d resolved%s",
@@ -434,6 +469,8 @@ class DetailsResolver:
                 report.throttled = True
                 state["throttle"] = now + THROTTLE_S
                 log.warning("YouTube throttled the requests (429); duration fetch paused")
+            except _Stopped:
+                pass  # code swap: the state is saved below, the new code goes on
         finally:
             report.requests = self._requests
             state["last"] = self.clock.now()
@@ -442,7 +479,8 @@ class DetailsResolver:
                 with self.db.transaction():
                     self._save(state)
             except Exception:  # noqa: BLE001
-                log.exception("failed to save the details fetch state")
+                if not self._token.stopped:
+                    log.exception("failed to save the details fetch state")
 
     def _prune(self, state: dict[str, Any]) -> None:
         pending = {r.id: r for r in self._rows(self.clock.now()) if r.pending}
@@ -453,14 +491,21 @@ class DetailsResolver:
         state["c"] = {k: v for k, v in state["c"].items() if k in keep}
 
     def _budget_left(self) -> bool:
-        return self._requests < self.requests_per_pass and self._mono() < self._deadline
+        return (
+            not self._token.stopped
+            and self._requests < self.requests_per_pass
+            and self._mono() < self._deadline
+        )
 
     def _pace(self) -> None:
         """Wait until ``SPACING_S`` after the start of the previous request; count the request."""
         if self._last_start is not None:
             wait_s = self._last_start + self.spacing_s - self._mono()
             if wait_s > 0:
-                self._sleep(wait_s)
+                if self._sleep is not None:
+                    self._sleep(wait_s)
+                elif self._token.wait(wait_s):
+                    raise _Stopped()
         self._last_start = self._mono()
         self._requests += 1
 
@@ -562,6 +607,8 @@ class DetailsResolver:
                 cs["next"] - now,
             )
             return
+        except _Stopped:
+            raise
         except Exception as exc:  # noqa: BLE001 - one channel does not bring down the pass
             log.exception("channel playlist %s failed", cid)
             n = (_int(cs.get("n")) or 0) + 1
@@ -617,6 +664,8 @@ class DetailsResolver:
                 )
                 raise _Throttled() from exc
             report.errors[r.id] = exc.message
+        except _Stopped:
+            raise
         except Exception as exc:  # noqa: BLE001
             log.exception("details of video %s failed", r.id)
             report.errors[r.id] = f"unexpected error: {exc}"

@@ -18,6 +18,11 @@ export const AFTER_CHANNELS = ['GET /channels', 'GET /tabs', 'GET /status', 'GET
 
 export type OnboardingView = 'paths' | 'pair' | 'link' | 'demo'
 
+// ------------------------------------------------------------------ extension version
+
+// The comparison lives in lib/ so the pages' update strip (components/ext-update.tsx) uses the same rule.
+export { olderExtension } from '../../lib/ext-update'
+
 // ------------------------------------------------------------------ link / @handle
 
 export type ChannelInputKind = 'handle' | 'channel_id' | 'channel_url' | 'video_url'

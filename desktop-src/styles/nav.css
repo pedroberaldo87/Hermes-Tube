@@ -449,6 +449,17 @@
   height: auto;
 }
 
+/* the extension update strip: right under the header, above whichever section is shown */
+.PFX_shell-strip {
+  flex: none;
+  min-width: 0;
+  padding: var(--PFX_s3) var(--PFX_s5) 0;
+}
+
+.PFX_shell-strip .PFX_banner {
+  padding: 10px var(--PFX_s3);
+}
+
 .PFX_shell-section {
   display: flex;
   flex: 1 1 auto;
@@ -601,6 +612,10 @@
   }
 
   .PFX_secnav {
+    padding-inline: var(--PFX_s3);
+  }
+
+  .PFX_shell-strip {
     padding-inline: var(--PFX_s3);
   }
 }

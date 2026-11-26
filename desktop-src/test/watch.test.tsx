@@ -15,7 +15,8 @@ import ptWatch from '../locales/pt-BR/watch.json'
 import { setPluginContext } from '../lib/ctx'
 import { closeAllDialogs, openDialog } from '../lib/dialogs'
 import { openVideo, youtubeWatchUrl } from '../lib/format'
-import { NAMESPACES, interpolate, registerLocales } from '../lib/i18n'
+import { NAMESPACES, interpolate } from '../lib/i18n'
+import { registerLocales } from './locales'
 import {
   $watch,
   OPEN_MODE_KEY,
@@ -32,7 +33,7 @@ import { $nav, closeWatch, currentSection } from '../lib/nav'
 import { registerShell } from '../main'
 import { HomeView } from '../pages/home'
 import { WatchPage } from '../pages/watch'
-import { WATCH_CSS } from '../pages/watch/styles'
+import { WATCH_CSS, WATCH_STYLE_ATTR } from '../pages/watch/styles'
 import { click, flush, render } from './render'
 import { listRepoFiles, readRepoFile } from './repo.mjs'
 import { createMockCtx, host, sdkMock } from './sdk-mock'
@@ -697,32 +698,38 @@ describe('Up next: an editable queue', () => {
     const v = await open(0)
     const restore = mockRowRects()
     try {
-      pointer(rowTool(v.container, IDS[5], 'watch-next-grip')!, 'pointerdown', rowY(5))
-      pointer(document, 'pointermove', rowY(1) - 20) // upper half of row 1 → before it
+      // the grip captures the pointer: the moves and the release come to it (never to the document)
+      let grip = rowTool(v.container, IDS[5], 'watch-next-grip')!
+      pointer(grip, 'pointerdown', rowY(5))
+      pointer(grip, 'pointermove', rowY(1) - 20) // upper half of row 1 → before it
       expect(row(v.container, IDS[5])?.getAttribute('data-dragging')).toBe('true')
       expect(row(v.container, IDS[1])?.getAttribute('data-drop')).toBe('before')
       expect(v.container.querySelectorAll('[data-drop]')).toHaveLength(1)
-      pointer(document, 'pointerup', rowY(1) - 20)
+      pointer(grip, 'pointerup', rowY(1) - 20)
       expect(queueIds(v.container).slice(0, 3)).toEqual([IDS[0], IDS[5], IDS[1]])
       expect(v.container.querySelectorAll('[data-drop], [data-dragging="true"]')).toHaveLength(0)
       expect(live(v.container)).toBe(en('next.moved', { title: LIST[5].video.title, index: 2, total: IDS.length }))
       // the current video dragged to the end stays current; "n of m" follows
-      pointer(rowTool(v.container, IDS[0], 'watch-next-grip')!, 'pointerdown', rowY(0))
-      pointer(document, 'pointermove', rowY(IDS.length - 1) + 30) // lower half of the last row → after it
+      grip = rowTool(v.container, IDS[0], 'watch-next-grip')!
+      pointer(grip, 'pointerdown', rowY(0))
+      pointer(grip, 'pointermove', rowY(IDS.length - 1) + 30) // lower half of the last row → after it
       expect(row(v.container, IDS[10])?.getAttribute('data-drop')).toBe('after')
-      pointer(document, 'pointerup', rowY(IDS.length - 1) + 30)
+      pointer(grip, 'pointerup', rowY(IDS.length - 1) + 30)
       expect(queueIds(v.container).at(-1)).toBe(IDS[0])
       expect($watch.get()?.id).toBe(IDS[0])
       expect(position(v.container)).toBe(en('next.position', { index: IDS.length, total: IDS.length }))
       // dropping where it already is, or Escape: nothing moves
       const before = queueIds(v.container)
-      pointer(rowTool(v.container, IDS[3], 'watch-next-grip')!, 'pointerdown', rowY(3))
-      pointer(document, 'pointermove', rowY(3) + 10)
+      grip = rowTool(v.container, IDS[3], 'watch-next-grip')!
+      pointer(grip, 'pointerdown', rowY(3))
+      pointer(grip, 'pointermove', rowY(3) + 10)
       expect(v.container.querySelectorAll('[data-drop]')).toHaveLength(0)
-      pointer(document, 'pointermove', rowY(7))
-      keydown(document.body, 'Escape')
+      pointer(grip, 'pointermove', rowY(7))
+      // Escape from the dragged row (the drag focuses it) cancels
+      expect(document.activeElement).toBe(rowButton(v.container, IDS[3]))
+      keydown(document.activeElement!, 'Escape')
       expect(v.container.querySelectorAll('[data-drop], [data-dragging="true"]')).toHaveLength(0)
-      pointer(document, 'pointerup', rowY(7))
+      pointer(grip, 'pointerup', rowY(7))
       expect(queueIds(v.container)).toEqual(before)
     } finally {
       restore()
@@ -738,11 +745,12 @@ describe('Up next: an editable queue', () => {
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => 2000 })
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 300 })
     try {
-      pointer(rowTool(v.container, IDS[2], 'watch-next-grip')!, 'pointerdown', rowY(2))
-      pointer(document, 'pointermove', 396)
+      const grip = rowTool(v.container, IDS[2], 'watch-next-grip')!
+      pointer(grip, 'pointerdown', rowY(2))
+      pointer(grip, 'pointermove', 396)
       await act(() => new Promise((r) => setTimeout(r, 150)))
       expect(top).toBeGreaterThan(0)
-      pointer(document, 'pointerup', 396)
+      pointer(grip, 'pointerup', 396)
       const reached = top
       await act(() => new Promise((r) => setTimeout(r, 80)))
       expect(top).toBe(reached)
@@ -771,6 +779,15 @@ describe('Up next: an editable queue', () => {
 // ------------------------------------------------------------------ i18n, style, catalog rules
 
 describe('i18n, stylesheet and rules', () => {
+  it('the section stylesheet leaves with the screen (C12)', async () => {
+    const sheets = () => document.head.querySelectorAll(`style[${WATCH_STYLE_ATTR}]`)
+    watchVideo(IDS[0], { item: LIST[0], list: LIST, source: 'Ciência' })
+    const v = await mountTab()
+    expect(sheets()).toHaveLength(1)
+    v.unmount()
+    expect(sheets()).toHaveLength(0)
+  })
+
   it('watch namespace registered; EN and PT-BR with the same keys', () => {
     expect(NAMESPACES).toContain('watch')
     const keys = (tree: Tree, p = ''): string[] => Object.entries(tree).flatMap(([k, v]) => (typeof v === 'string' ? [`${p}${k}`] : keys(v, `${p}${k}.`)))

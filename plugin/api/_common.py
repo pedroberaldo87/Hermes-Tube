@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from typing import Any, TypeVar
 
 from tube_pkg._id import PLUGIN_ID
+from tube_pkg.core import background
 from tube_pkg.core.types import (
     ERROR_HTTP_STATUS,
     ERRORS,
@@ -54,6 +55,22 @@ ERROR_CODES: frozenset[str] = frozenset(ERROR_HTTP_STATUS)
 """Every error code in the contract (``x-error-codes``)."""
 
 _F = TypeVar("_F", bound=Callable[..., Any])
+
+MAX_REORDER_IDS = 500
+"""Most ids in one REST reorder list (folders, tabs): the cap of the extension's reorder routes
+(``ext/library.MAX_REORDER_IDS``)."""
+MAX_CHANNEL_IDS = 5000
+"""Most channel ids in one REST selection (``/channels/batch``, ``/tabs/from-channels``): the
+subscription ceiling (``ext/sync.MAX_CHANNELS``). Manage sends the whole selection as one atomic
+batch with a single undo, so the cap is the size of the largest library, not a page size."""
+
+
+def cap_ids(values: Any, key: str, limit: int) -> None:
+    """``ValidationError`` when the list *values* (already type-checked) holds over *limit* items:
+    checked before any lookup, so an oversized request costs nothing (plan C7)."""
+    if isinstance(values, list | tuple) and len(values) > limit:
+        raise ValidationError(f"{key}: at most {limit} per request", field=key)
+
 
 _REAL_ATTR = "__contract_real__"
 _STUB_ATTR = "__contract_stub__"
@@ -97,6 +114,11 @@ def error_envelope(exc: BaseException) -> Envelope:
         return fail(exc.code, exc.message, reason=exc.reason, details=exc.details)
     if isinstance(exc, TubeError) and exc.code in ERROR_CODES:
         return fail(exc.code, exc.message, details=exc.details)
+    if isinstance(exc, background.Stopped):
+        # a code reload stopped the work this request waited for: the same answer as any
+        # failure, without a traceback (the caller asks again and the new code answers)
+        logger.info("%s: %s stopped for a code reload", PLUGIN_ID, str(exc))
+        return fail("internal", "internal error")
     logger.error("%s: unhandled error", PLUGIN_ID, exc_info=exc)
     return fail("internal", "internal error")
 
@@ -165,7 +187,9 @@ def call_rest(
 ) -> Envelope:
     """Call a REST handler and guarantee an envelope (error → envelope; never raises)."""
     try:
-        env = fn(body, query)
+        # a background task tied to no database: a code generation swap waits for it
+        with background.task(f"REST {getattr(fn, '__name__', '?')}"):
+            env = fn(body, query)
     except Exception as exc:  # noqa: BLE001 — REST always answers 200 + envelope
         return error_envelope(exc)
     if not is_envelope(env):
@@ -184,7 +208,9 @@ def call_rpc(
     if not isinstance(params, dict):
         return fail("invalid", "params must be an object")
     try:
-        env = fn(params, session_id=session_id, **kwargs)
+        # a background task tied to no database: a code generation swap waits for it
+        with background.task(f"RPC {getattr(fn, '__name__', '?')}"):
+            env = fn(params, session_id=session_id, **kwargs)
     except Exception as exc:  # noqa: BLE001 — RPC never raises (rpc.yaml)
         return error_envelope(exc)
     if not is_envelope(env):
@@ -201,10 +227,13 @@ __all__ = [
     "ERRORS",
     "ERROR_CODES",
     "ERROR_HTTP_STATUS",
+    "MAX_CHANNEL_IDS",
+    "MAX_REORDER_IDS",
     "Envelope",
     "RestHandler",
     "RpcHandler",
     "call_rest",
+    "cap_ids",
     "call_rpc",
     "contract",
     "error_envelope",

@@ -2,7 +2,7 @@
 // REAL panel (PaneView) over a fake `ctx` that answers from the `rest` map (key = contract route, value = envelope
 // `data` or a function; throwing `{code, message}` simulates an error). Only the preview imports this file.
 // Data: the 40 public demo channels (plugin/data/demo_channels.json: ids, titles, @handles, photos), in the 6 demo
-// folders + an "IA" subfolder inside Tecnologia. New counts: illustrative.
+// folders (English names, as in the English catalog) + an "AI" subfolder in Technology. New counts: illustrative.
 import type { ReactNode } from 'react'
 import type { Channel, ChannelRow, Folder, StatusResponse, Tab, TabRules } from '../../shared/api-types'
 import { PaneView } from './index'
@@ -23,12 +23,12 @@ const D = 86400
 // ------------------------------------------------------------------ folders and channels (demo)
 
 const FOLDERS: Folder[] = [
-  { id: 'f_tech', name: 'Tecnologia', parent_id: null, color: null, sort: 0 },
-  { id: 'f_ai', name: 'IA', parent_id: 'f_tech', color: null, sort: 0 },
-  { id: 'f_science', name: 'Ciência', parent_id: null, color: null, sort: 1 },
-  { id: 'f_cooking', name: 'Culinária', parent_id: null, color: null, sort: 2 },
-  { id: 'f_music', name: 'Música', parent_id: null, color: null, sort: 3 },
-  { id: 'f_news', name: 'Notícias', parent_id: null, color: null, sort: 4 },
+  { id: 'f_tech', name: 'Technology', parent_id: null, color: null, sort: 0 },
+  { id: 'f_ai', name: 'AI', parent_id: 'f_tech', color: null, sort: 0 },
+  { id: 'f_science', name: 'Science', parent_id: null, color: null, sort: 1 },
+  { id: 'f_cooking', name: 'Cooking', parent_id: null, color: null, sort: 2 },
+  { id: 'f_music', name: 'Music', parent_id: null, color: null, sort: 3 },
+  { id: 'f_news', name: 'News', parent_id: null, color: null, sort: 4 },
   { id: 'f_games', name: 'Games', parent_id: null, color: null, sort: 5 }
 ]
 
@@ -126,8 +126,8 @@ function rules(include: Partial<TabRules['include']>): TabRules {
 }
 
 const TABS: Tab[] = [
-  { id: 'all-new', name: 'Tudo novo', kind: 'mixed', rules: rules({ all: true }), icon: null, filters: {}, sort: 0, builtin: true },
-  { id: 'favorites', name: 'Favoritos', kind: 'mixed', rules: rules({ favorites: true }), icon: '⭐', filters: {}, sort: 1, builtin: true }
+  { id: 'all-new', name: 'All new', kind: 'mixed', rules: rules({ all: true }), icon: null, filters: {}, sort: 0, builtin: true },
+  { id: 'favorites', name: 'Favorites', kind: 'mixed', rules: rules({ favorites: true }), icon: '⭐', filters: {}, sort: 1, builtin: true }
 ]
 
 function status(over: Partial<StatusResponse> = {}): StatusResponse {
@@ -156,9 +156,14 @@ function base(over: Partial<StatusResponse> = {}): NonNullable<Scenario['rest']>
     'GET /channels': { items: rows(CHANNELS), total: CHANNELS.length },
     'GET /state': stateOf(NEW),
     'GET /status': status(over),
-    'GET /tabs': { items: TABS }
+    'GET /tabs': { items: TABS },
+    // the live pulse (lib/live)
+    'GET /changes': { items: [] }
   }
 }
+
+/** Science and Music are ⭐ folders: they lead the tree, the order inside each group stays. */
+const FAV_FOLDERS: Folder[] = FOLDERS.map((f) => (f.id === 'f_science' || f.id === 'f_music' ? { ...f, favorite: true } : f))
 
 const OPEN = ['folder:f_tech', 'folder:f_ai', 'folder:f_science', 'unfiled']
 
@@ -172,14 +177,14 @@ export const scenarios: Scenario[] = [
   },
   {
     id: 'pane-full',
-    title: 'Panel · full (Tecnologia, IA and Ciência open)',
+    title: 'Panel · full (Technology, AI and Science open)',
     widths: [260, 420, 480],
     rest: base(),
     render: () => <PaneView initialExpanded={OPEN} />
   },
   {
     id: 'pane-nested',
-    title: 'Panel · nested folder (Tecnologia › IA)',
+    title: 'Panel · nested folder (Technology › AI)',
     widths: WIDTHS,
     rest: base(),
     render: () => <PaneView initialExpanded={['folder:f_tech', 'folder:f_ai']} />
@@ -193,10 +198,10 @@ export const scenarios: Scenario[] = [
   },
   {
     id: 'pane-search',
-    title: 'Panel · search "ciência"',
+    title: 'Panel · search "science"',
     widths: WIDTHS,
     rest: base(),
-    render: () => <PaneView initialExpanded={[]} initialQuery="ciência" />
+    render: () => <PaneView initialExpanded={[]} initialQuery="science" />
   },
   {
     id: 'pane-empty',
@@ -242,6 +247,27 @@ export const scenarios: Scenario[] = [
     widths: WIDTHS,
     rest: base({ devices_online: 0 }),
     render: () => <PaneView initialExpanded={['folder:f_tech']} />
+  },
+  {
+    id: 'pane-favorite-folders',
+    title: 'Panel · ⭐ folders first (Science and Music)',
+    widths: [220, 300, 420],
+    rest: { ...base(), 'GET /folders': { items: FAV_FOLDERS } },
+    render: () => <PaneView initialExpanded={['folder:f_science']} initialOnlyFavorites={false} />
+  },
+  {
+    id: 'pane-only-favorites',
+    title: 'Panel · "Only favorites" on (⭐ folders with their content + ⭐ channels)',
+    widths: [220, 300, 420],
+    rest: { ...base(), 'GET /folders': { items: FAV_FOLDERS } },
+    render: () => <PaneView initialExpanded={['folder:f_science']} initialOnlyFavorites />
+  },
+  {
+    id: 'pane-only-favorites-empty',
+    title: 'Panel · "Only favorites" on, nothing starred yet',
+    widths: [220, 300],
+    rest: { ...base(), 'GET /channels': { items: rows(CHANNELS.map((c) => ({ ...c, favorite: false }))), total: CHANNELS.length } },
+    render: () => <PaneView initialOnlyFavorites />
   },
   {
     id: 'pane-rss-down',

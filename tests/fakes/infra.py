@@ -12,7 +12,6 @@ import json
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 from tube_pkg.core import prompts as P
@@ -114,14 +113,6 @@ class FakeHttp:
     ) -> T.HttpResponse:
         self.requests.append((url, dict(params) if params else None))
         return self._resolve(url, params)
-
-    def download_to(self, url: str, dest: str, *, timeout: float = 120.0) -> int:
-        self.requests.append((url, None))
-        resp = self._resolve(url, None)
-        if resp.status >= 400:
-            raise T.HttpError(f"HTTP {resp.status} em {url}")
-        Path(dest).write_bytes(resp.content)
-        return len(resp.content)
 
 
 # --------------------------------------------------------------------------- EventSink
@@ -256,23 +247,6 @@ def default_response(task: T.AiTask, payload: Mapping[str, Any]) -> dict[str, An
                     "why": "Mantido pelo falso.",
                 }
                 for i, it in enumerate(items)
-            ]
-        }
-    if task is T.AiTask.list_extract:
-        text = str(payload.get("text", ""))
-        out = []
-        seen: set[str] = set()
-        for word in text.split():
-            handle = word.strip(".,;:()!?")
-            if handle.startswith("@") and len(handle) > 1 and handle.casefold() not in seen:
-                seen.add(handle.casefold())
-                out.append({"name": handle.lstrip("@"), "handle_or_url": handle, "note": None})
-        return {"title": payload.get("title"), "items": out}
-    if task is T.AiTask.digest:
-        return {
-            "items": [
-                {"video_id": it["video_id"], "summary": f"Resumo de: {it['title']}"[:400]}
-                for it in items
             ]
         }
     raise AssertionError(task)  # pragma: no cover
@@ -652,7 +626,7 @@ class FakeDeviceAuth:
         return T.PairingCode(code=code, expires_at=expires)
 
     def complete_pairing(
-        self, code: str, device_name: str, origin: str | None = None
+        self, code: str, device_name: str, origin: str | None = None, peer: str | None = None
     ) -> T.PairedDevice:
         """Same semantics as the real one: only the latest code counts; 5 wrong tries lock it."""
         now = self.clock.now()
@@ -723,6 +697,47 @@ class FakeDeviceAuth:
         return any(d.last_seen is not None and now - d.last_seen <= seconds for d in self.list())
 
 
+# --------------------------------------------------------------------------- browser preferences
+
+
+class FakeBrowserPrefs:
+    """``BrowserPrefsService`` in memory: partial ``update`` with the real validation rules
+    (unknown key, wrong type or value → ``ValidationError``, nothing written)."""
+
+    _BOOLS = ("only_favorites",)
+    _RESERVED = ("home_enabled", "home_replaces_youtube")
+    """Checked and ignored, as in ``core/prefs.RESERVED_FIELDS`` (review B-12)."""
+
+    def __init__(self, clock: FakeClock | None = None) -> None:
+        self.clock = clock or FakeClock()
+        self._prefs = T.BrowserPrefs()
+
+    def get(self) -> T.BrowserPrefs:
+        return self._prefs
+
+    def update(self, patch: Mapping[str, Any]) -> T.BrowserPrefs:
+        if not isinstance(patch, Mapping) or not patch:
+            raise T.ValidationError("empty preferences patch")
+        values: dict[str, Any] = {}
+        for key, value in patch.items():
+            if key == "bar_position":
+                try:
+                    values[key] = T.BarPosition(value)
+                except ValueError:
+                    raise T.ValidationError("bar_position: invalid value", field=key) from None
+            elif key in self._BOOLS or key in self._RESERVED:
+                if not isinstance(value, bool):
+                    raise T.ValidationError(f"{key}: invalid type", field=key)
+                if key in self._BOOLS:
+                    values[key] = value
+            else:
+                raise T.ValidationError(f"{key}: unknown preference", field=key)
+        if not values:
+            return self._prefs
+        self._prefs = replace(self._prefs, **values, updated_at=self.clock.now())
+        return self._prefs
+
+
 def json_text(value: Any) -> str:
     """Deterministic JSON (same format the fakes write into the JSON columns)."""
     return json.dumps(T.to_jsonable(value), ensure_ascii=False, sort_keys=True)
@@ -730,6 +745,7 @@ def json_text(value: Any) -> str:
 
 __all__ = [
     "DEFAULT_NOW",
+    "FakeBrowserPrefs",
     "FakeClock",
     "FakeDeviceAuth",
     "FakeEventSink",

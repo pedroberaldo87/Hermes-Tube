@@ -237,7 +237,9 @@ test('pair: wrong code (attempts) → expired → right one pasted with a hyphen
 
   // stored the connection + name; 30 s alarm; 1st sync reaches the server (real sync, saved page)
   const all = (await readAll(serviceWorker)) as Record<string, { token?: string; port?: number }>
-  expect(all[STORAGE_KEYS.connection]).toMatchObject({ port: stub.port, token: stub.token, device_id: 'dev_popup' })
+  // the token itself is kept out of chrome.storage.local (plan B23: the extension origin's IndexedDB)
+  expect(all[STORAGE_KEYS.connection]).toMatchObject({ port: stub.port, device_id: 'dev_popup' })
+  expect(all[STORAGE_KEYS.connection]).not.toHaveProperty('token')
   const alarms = await serviceWorker.evaluate(() => (globalThis as unknown as SwScope).chrome.alarms.getAll())
   expect(alarms.map((a) => a.name)).toContain(ALARMS.state)
   const first = await stub.waitFor((r) => r.key === 'POST /ext/sync/subscriptions', { since, timeout: 45_000 })
@@ -264,7 +266,7 @@ test('"Sync now" triggers sync.now: progress, list on the server, new summary', 
   await expect(page.getByTestId('sync-progress')).toBeVisible()
   await expect(page.getByTestId('sync-now')).toBeDisabled()
   const req = await stub.waitFor((r) => r.key === 'POST /ext/sync/subscriptions', { since, timeout: 45_000 })
-  expect(req.headers.authorization).toBe(`Bearer ${stub.token}`)
+  expect(req.via).toMatchObject({ kind: 'channel', token: stub.token })
   const status = (await readAll(serviceWorker))[STORAGE_KEYS.syncStatus] as { trigger: string } | undefined
   expect(status?.trigger).toBe('manual')
   await expect(page.getByTestId('sync-progress')).toHaveCount(0, { timeout: 15_000 })
@@ -335,7 +337,7 @@ test('disconnect: confirmation, /ext/unpair, everything erased, back to the code
   await page.getByTestId('disconnect-yes').click()
   await expect(page.getByTestId('conn-state')).toHaveAttribute('data-state', 'unpaired')
   const [req] = stub.requests({ key: 'POST /ext/unpair' })
-  expect(req.headers.authorization).toBe(`Bearer ${conn.token}`)
+  expect(req.via).toMatchObject({ kind: 'channel', token: conn.token })
   await expect.poll(() => readAll(serviceWorker)).toEqual({})
   expect(await serviceWorker.evaluate(() => (globalThis as unknown as SwScope).chrome.alarms.getAll())).toEqual([])
   await expect(page.getByTestId('code-input')).toBeFocused()
@@ -349,9 +351,11 @@ test('problem: token refused → "Pair again" leads to the code', async ({ page,
   stub.token = 'revoked-elsewhere'
   await openPopup(page, extensionId)
   await expect(page.getByTestId('conn-state')).toHaveAttribute('data-state', 'unauthorized')
-  await expect(page.getByTestId('problem')).toContainText('no longer recognizes this browser')
+  // a token Hermes no longer knows: no proof for it, so the server is not confirmed (its own text, review-022 C-13)
+  await expect(page.getByTestId('problem')).toContainText("Hermes couldn't be confirmed")
   await shoot(page, 'problem-unauthorized')
   await page.getByTestId('pair-again').click()
+  await page.getByTestId('pair-again-yes').click()
   await expect(page.getByTestId('conn-state')).toHaveAttribute('data-state', 'unpaired')
   await expect.poll(() => readAll(serviceWorker)).toEqual({})
 })
@@ -392,6 +396,40 @@ test('problem: not logged in to YouTube', async ({ page, extensionId, serviceWor
   await expect(page.getByTestId('conn-state')).toHaveAttribute('data-state', 'connected')
   await expect(page.getByTestId('problem')).toContainText('Sign in to YouTube')
   await shoot(page, 'problem-youtube')
+})
+
+// ------------------------------------------------------------------ first-load tab
+
+test('first-load tab (?welcome=1), paired: the "On YouTube" choices save like in the popup', async ({ page, extensionId, stub, seedPairing }) => {
+  const ex = loadContractExamples().routes as Record<string, { data?: Record<string, unknown> } | undefined>
+  let prefs: Record<string, unknown> = { ...(ex['GET /ext/prefs']?.data ?? {}), bar_position: 'left', only_favorites: false }
+  stub.set('GET /ext/state', () => ({ body: { ok: true, data: { ...(ex['GET /ext/state']?.data ?? {}), language: 'en', prefs } } }))
+  stub.set('GET /ext/prefs', () => ({ body: { ok: true, data: prefs } }))
+  stub.set('PATCH /ext/prefs', (req) => {
+    prefs = { ...prefs, ...(req.body as Record<string, unknown>), updated_at: Number(prefs.updated_at ?? 0) + 1 }
+    return { body: { ok: true, data: prefs } }
+  })
+  await seedPairing()
+  await page.setViewportSize({ width: 1024, height: 900 })
+  await page.goto(`chrome-extension://${extensionId}/popup/index.html?welcome=1`)
+  await expect(page.locator('html')).toHaveAttribute('data-surface', 'tab')
+  const section = page.getByTestId('bar-settings')
+  await expect(section).toBeVisible()
+
+  const since = Date.now()
+  await section.locator('input[value="right"]').click()
+  const patch = await stub.waitFor((r) => r.key === 'PATCH /ext/prefs', { since })
+  expect(patch.body).toEqual({ bar_position: 'right' })
+  expect(patch.status).toBe(200)
+  await expect(section.locator('input[value="right"]')).toBeChecked()
+  await expect(page.getByTestId('bar-error')).toHaveText('')
+
+  const since2 = Date.now()
+  await section.locator('input[type="checkbox"]').click()
+  const patch2 = await stub.waitFor((r) => r.key === 'PATCH /ext/prefs' && r.at >= since2, { since: since2 })
+  expect(patch2.body).toEqual({ only_favorites: true })
+  await expect(section.locator('input[type="checkbox"]')).toBeChecked()
+  await expect(page.getByTestId('bar-error')).toHaveText('')
 })
 
 // ------------------------------------------------------------------ 5. pt-BR

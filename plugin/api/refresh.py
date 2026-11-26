@@ -32,7 +32,7 @@ from typing import Any
 
 from tube_pkg import wiring
 from tube_pkg.api._common import Envelope, RestHandler, contract, error_envelope, ok
-from tube_pkg.core import dedup
+from tube_pkg.core import background, dedup
 from tube_pkg.core import types as T
 
 log = logging.getLogger(__name__)
@@ -95,7 +95,10 @@ def run_once(key: tuple[Any, ...], fn: Callable[[], Any], *, name: str) -> Fligh
 
     def body() -> None:
         try:
-            flight.value = fn()
+            # a background task (tied to no database: these are short reads and kicks) that a
+            # code generation swap waits for before closing the databases
+            with background.task(name):
+                flight.value = fn()
         except BaseException as exc:  # noqa: BLE001 — the thread never raises unhandled
             flight.error = exc
             if isinstance(exc, T.TubeError):

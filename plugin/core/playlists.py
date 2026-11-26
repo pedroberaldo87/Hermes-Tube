@@ -12,6 +12,10 @@ Rules
     - deleting a playlist removes its items, never a video;
     - order = ``position``; new videos go to the end; ``reorder`` moves the given videos to the
       front, in the given order, and keeps the others after them in their relative order.
+
+History: the Desktop's playlist writes are not history. The browser's "Add to playlist" is
+(``add_recorded``: one ``playlist_add`` entry with only the videos it added); its undo
+(``apply_undo``) takes out those items and nothing else.
 """
 
 from __future__ import annotations
@@ -243,6 +247,77 @@ class PlaylistService:
                 self._touch(playlist_id, now)
         return added
 
+    def add_recorded(
+        self,
+        playlist_id: str,
+        video_ids: Sequence[str],
+        *,
+        changelog: T.ChangeLog,
+        actor: T.Actor,
+    ) -> int:
+        """``add`` that also writes one ``playlist_add`` history entry (in the same transaction)
+        with only the videos it added; nothing added = no entry. The browser's write."""
+        ids = clean_video_ids(list(video_ids))
+        now = int(self.clock.now())
+        with self.db.transaction():
+            self._require(playlist_id)
+            fresh = self._append_ids(playlist_id, ids, now)
+            if fresh:
+                self._touch(playlist_id, now)
+                name = self.get(playlist_id).name
+                changelog.record(
+                    actor,
+                    T.ChangeAction.playlist_add,
+                    {
+                        "label": name,
+                        "playlist_id": playlist_id,
+                        "count": len(fresh),
+                        "video_ids": list(fresh),
+                    },
+                    T.UndoPlaylistAdd(
+                        playlist_id=playlist_id, video_ids=tuple(fresh), added_at=now
+                    ),
+                )
+        return len(fresh)
+
+    def added_at(self, playlist_id: str, video_ids: Sequence[str]) -> dict[str, int]:
+        """``added_at`` of the given videos that are in the playlist (others are left out)."""
+        out: dict[str, int] = {}
+        for part in _chunks([v for v in video_ids if isinstance(v, str)]):
+            rows = self.db.query(
+                f"SELECT video_id, added_at FROM playlist_items WHERE playlist_id = ? AND"
+                f" video_id IN ({_marks(len(part))})",
+                (str(playlist_id), *part),
+            )
+            out.update({r["video_id"]: int(r["added_at"]) for r in rows})
+        return out
+
+    def exists(self, playlist_id: str) -> bool:
+        row = self.db.query_one("SELECT 1 AS x FROM playlists WHERE id = ?", (str(playlist_id),))
+        return row is not None
+
+    def apply_undo(self, change: T.ChangeRecord) -> None:
+        """Undo a ``playlist_add``: take out the items that write added, and only those (an item
+        added again since has another ``added_at`` and stays). A playlist deleted since → nothing
+        to take out. Writes straight to the table (an undo never records history)."""
+        undo = change.undo
+        if change.action is not T.ChangeAction.playlist_add or not isinstance(
+            undo, T.UndoPlaylistAdd
+        ):
+            raise T.UndoRefused("not_undoable", f"playlists cannot undo {change.action}")
+        if not self.exists(undo.playlist_id):
+            return
+        removed = 0
+        for part in _chunks(list(undo.video_ids)):
+            res = self.db.execute(
+                f"DELETE FROM playlist_items WHERE playlist_id = ? AND added_at = ? AND video_id"
+                f" IN ({_marks(len(part))})",
+                (undo.playlist_id, int(undo.added_at), *part),
+            )
+            removed += max(int(res.rowcount or 0), 0)
+        if removed:
+            self._touch(undo.playlist_id, int(self.clock.now()))
+
     def remove(self, playlist_id: str, video_ids: Sequence[str]) -> int:
         """Take the videos out of the playlist (never out of the library); returns how many."""
         ids = clean_video_ids(list(video_ids))
@@ -299,6 +374,10 @@ class PlaylistService:
 
     def _append(self, playlist_id: str, ids: Sequence[str], now: int) -> int:
         """Inside a transaction: add what is missing at the end, within ``MAX_ITEMS``."""
+        return len(self._append_ids(playlist_id, ids, now))
+
+    def _append_ids(self, playlist_id: str, ids: Sequence[str], now: int) -> list[str]:
+        """``_append`` answering the ids it added, in order."""
         have: set[str] = set()
         for part in _chunks(list(ids)):
             rows = self.db.query(
@@ -309,7 +388,7 @@ class PlaylistService:
             have.update(r["video_id"] for r in rows)
         fresh = [v for v in ids if v not in have]
         if not fresh:
-            return 0
+            return []
         row = self.db.query_one(
             "SELECT count(*) AS n, coalesce(max(position), -1) AS last FROM playlist_items"
             " WHERE playlist_id = ?",
@@ -327,7 +406,7 @@ class PlaylistService:
             " VALUES (?, ?, ?, ?)",
             [(playlist_id, v, last + 1 + i, now) for i, v in enumerate(fresh)],
         )
-        return len(fresh)
+        return fresh
 
 
 def build(*, db: T.Db, clock: T.Clock | None = None) -> PlaylistService:

@@ -11,11 +11,13 @@ You need:
 - Node.js 22 or newer and npm.
 
 ```bash
-git clone https://github.com/pedroberaldo87/hermes-tube
-cd hermes-tube
+git clone https://github.com/pedroberaldo87/Hermes-Tube
+cd Hermes-Tube
 make venv     # .venv with Hermes's Python plus pytest and ruff
 npm ci
 ```
+
+`make venv` builds `.venv` from the Python in `$HERMES_SRC/venv` (default `$HOME/.hermes/hermes-agent/venv`) and works with any Python version Hermes supports. A Hermes set up by the official installer may have no `venv/` folder there; point `HERMES_SRC` at a Hermes Agent checkout that has one. Some saved third-party pages under `tests/fixtures/` are not part of the public repository; the tests that need them are skipped (see `tests/fixtures/README.md`).
 
 To load your working copy into a Hermes profile you use for development, set `HERMES_TUBE_DEV_PROFILE` to its name and run `make link-dev` (it links `plugin/` into that profile and enables the plugin). `make status` lists the plugins of that profile. Use a throwaway profile, not the one you rely on.
 
@@ -43,7 +45,7 @@ For Python, `scripts/check --only pytest` is the supported way to run the tests,
 - `plugin/` is the Hermes plugin; the catalog installs only this folder. `plugin/core/` holds the logic, `plugin/api/` and `plugin/rpc/` the Desktop calls, `plugin/ext/` the local server for the extension, `plugin/tools/` the agent tools, `plugin/routines/` the scheduled routines.
 - `desktop-src/` is the source of the Desktop pages. It is built into `plugin/desktop/plugin.js` (not minified).
 - `extension/` is the Chrome extension, built with Vite. It is installed separately from the plugin.
-- `shared/` and `contract/` hold the types and the API contract shared by the plugin, the Desktop pages and the extension. `scripts/gen_types.py` generates types from them; the `gen-types` step fails if they are out of date.
+- `shared/` and `contract/` hold the types and the API contract shared by the plugin, the Desktop pages and the extension. `scripts/gen_types.py` generates types from them; the `gen-types` step fails if they are out of date. The short labels in `contract/owners.yaml` and in the `x-unit` keys of the contract are build-time labels: each one names the piece of work that owns a file, and they mean nothing else. A new route or method needs an owner label there, or `gen-types` fails.
 - `tests/` has the Python tests and their fixtures; Desktop tests sit next to the code in `desktop-src/` and extension tests in `extension/test/`.
 - `scripts/` has `check` and the helpers it calls.
 - `docs/user/` has the user guides.
@@ -55,6 +57,12 @@ For Python, `scripts/check --only pytest` is the supported way to run the tests,
 - Inside the plugin, import with `tube_pkg.…`, not `plugin.…`.
 - Do not put the plugin id as a literal in new code; use `PLUGIN_ID` from `plugin/_id.py`. The `id-literal` step checks this.
 - No network calls and no background threads in `register()`.
+- Five guard tests keep reviewed defects from coming back; `scripts/check` runs them with the rest:
+  - `tests/test_guard_subprocess.py`: every child process gets `env=minimal_env()` from `plugin/core/child_env.py`, so no provider key leaks to it;
+  - `tests/test_guard_regex.py`: no regular expression in `plugin/` backtracks badly on long hostile text;
+  - `tests/test_guard_hermes_imports.py`: the plugin imports from Hermes only what its allowlist names, each with a reason;
+  - `tests/test_guard_environ.py`: the installed plugin reads only a closed list of environment variables;
+  - `tests/test_guard_english.py`: string literals in `plugin/` are English, apart from the listed exceptions (the pt-BR side of translated text, the `/tube` aliases, the 0.1.0 names the migration needs).
 
 ## Tests
 

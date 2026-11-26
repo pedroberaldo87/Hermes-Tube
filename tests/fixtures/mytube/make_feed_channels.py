@@ -1,21 +1,21 @@
-"""Gera as páginas SINTÉTICAS de /feed/channels (a real exige login).
+"""Writes the SYNTHETIC /feed/channels pages (the real one needs a sign-in).
 
-Estrutura derivada do que o scraper do MyTube v0.9.0 lê:
+The structure follows what the MyTube v0.9.0 scraper reads (paths are in the MyTube source):
 
-- ytInitialData: ref/mytube/src/content/scraper.ts:340-372 (marcador ``var ytInitialData = ``,
-  JSON recortado por contagem de chaves — por isso nenhuma string aqui contém ``{`` ou ``}``),
-  busca recursiva por ``gridChannelRenderer`` / ``channelRenderer`` / ``lockupViewModel``
-  (scraper.ts:101-128) e campos lidos em scraper.ts:130-221.
-- DOM (fallback quando ytInitialData não rende canais): ref/mytube/src/shared/selectors.ts:15-18
+- ytInitialData: src/content/scraper.ts:340-372 (marker ``var ytInitialData = ``,
+  JSON cut by counting braces, so no string here contains ``{`` or ``}``),
+  recursive search for ``gridChannelRenderer`` / ``channelRenderer`` / ``lockupViewModel``
+  (scraper.ts:101-128) and the fields read in scraper.ts:130-221.
+- DOM (fallback when ytInitialData yields no channels): src/shared/selectors.ts:15-18
   (``subscriptionItem``, ``subscriptionItemName``, ``subscriptionItemLink``,
-  ``subscriptionItemAvatar``), usados em scraper.ts:269-302.
+  ``subscriptionItemAvatar``), used in scraper.ts:269-302.
 
-Saídas:
-- ``feed-channels.synthetic.html``          ytInitialData (3 formas de renderer) + DOM coerente
-- ``feed-channels.dom-only.synthetic.html`` só DOM (sem ytInitialData) → exercita o fallback
+Outputs:
+- ``feed-channels.synthetic.html``          ytInitialData (3 renderer shapes) + a matching DOM
+- ``feed-channels.dom-only.synthetic.html`` DOM only (no ytInitialData) → exercises the fallback
 
-Canais e IDs são reais (verificados em 09/11/2026); o layout é sintético.
-Uso: python -I tests/fixtures/mytube/make_feed_channels.py
+Channels and IDs are real (checked on 2026-11-09); the layout is synthetic.
+Usage: python -I tests/fixtures/mytube/make_feed_channels.py
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 A = "//yt3.googleusercontent.com/"
 
-# (channelId, título, handle na URL, avatar sem esquema)
+# (channelId, title, handle in the URL, avatar without scheme)
 CHANNELS = [
     (
         "UCHnyfMqiRRG1u-2MsSQLbXA",
@@ -95,7 +95,7 @@ CHANNELS = [
     (
         "UCj1VqrHhDte54oLgPG4xpuQ",
         "Stuff Made Here",
-        None,  # sem handle: link /channel/UC…
+        None,  # no handle: /channel/UC… link
         A
         + "ytc/AIdro_mzfzJ9E1WEzyt1YlPXemHOwGBBnVCKzXva_mzmS5qqMg=s900-c-k-c0x00ffffff-no-rj",
     ),
@@ -107,7 +107,8 @@ def path_of(cid: str, handle: str | None) -> str:
 
 
 def channel_renderer(cid, title, handle, avatar) -> dict:
-    """Forma clássica: scraper.ts:178-213 (channelId, title.simpleText, thumbnail, navigationEndpoint)."""
+    """Classic shape: scraper.ts:178-213 (channelId, title.simpleText, thumbnail,
+    navigationEndpoint)."""
     p = path_of(cid, handle)
     return {
         "channelRenderer": {
@@ -143,7 +144,7 @@ def channel_renderer(cid, title, handle, avatar) -> dict:
 
 
 def grid_channel_renderer(cid, title, handle, avatar) -> dict:
-    """Forma em grade: mesmo ramo de scraper.ts:178-213, com title.runs e sem webCommandMetadata."""
+    """Grid shape: same branch of scraper.ts:178-213, with title.runs and no webCommandMetadata."""
     p = path_of(cid, handle)
     return {
         "gridChannelRenderer": {
@@ -166,8 +167,9 @@ def grid_channel_renderer(cid, title, handle, avatar) -> dict:
 
 
 def lockup_view_model(cid, title, handle, avatar, content_id=None) -> dict:
-    """Forma nova: scraper.ts:137-177 (contentId, metadata.lockupMetadataViewModel.title.content,
-    rendererContext.commandContext.onTap.innertubeCommand.browseEndpoint). Este ramo NÃO lê avatar."""
+    """New shape: scraper.ts:137-177 (contentId, metadata.lockupMetadataViewModel.title.content,
+    rendererContext.commandContext.onTap.innertubeCommand.browseEndpoint).
+    This branch does NOT read the avatar."""
     p = path_of(cid, handle)
     return {
         "lockupViewModel": {
@@ -209,10 +211,10 @@ def initial_data() -> dict:
     classic = [channel_renderer(*x) for x in c[0:6]]
     classic.append(
         channel_renderer(*c[0])
-    )  # duplicata: o scraper deduplica por channelId (scraper.ts:250-253)
+    )  # duplicate: the scraper dedups by channelId (scraper.ts:250-253)
     grid = [grid_channel_renderer(*x) for x in c[6:8]]
     lockups = [lockup_view_model(*c[8]), lockup_view_model(*c[9])]
-    # contentId "@handle" + browseId UC…: o browseId prevalece (scraper.ts:138-166)
+    # contentId "@handle" + browseId UC…: the browseId wins (scraper.ts:138-166)
     lockups[0]["lockupViewModel"]["contentId"] = "@NASASpaceflight"
     return {
         "responseContext": {"serviceTrackingParams": []},
@@ -275,7 +277,7 @@ def initial_data() -> dict:
 
 
 def dom_items() -> str:
-    """Um item por canal, alternando as 3 formas que selectors.ts:15-18 aceitam."""
+    """One item per channel, cycling through the 3 shapes selectors.ts:15-18 accept."""
     out = []
     for i, (cid, title, handle, avatar) in enumerate(CHANNELS):
         href = "https://www.youtube.com" + path_of(cid, handle)
@@ -306,7 +308,7 @@ def dom_items() -> str:
                 f'  <div id="info"><span id="text">{t}</span></div></a>\n'
                 f"</ytd-grid-channel-renderer>"
             )
-        else:  # yt-lockup-view-model + classes wiz
+        else:  # yt-lockup-view-model + wiz classes
             out.append(
                 f'<yt-lockup-view-model class="ytd-rich-item-renderer lockup">\n'
                 f'  <div class="yt-lockup-view-model-wiz__content-image"><img src="{a}"></div>\n'
@@ -331,7 +333,7 @@ def page(with_data: bool) -> str:
         data = json.dumps(initial_data(), ensure_ascii=False, separators=(",", ":"))
         assert "{" not in "".join(
             json.loads(data).__repr__().split("'")[1::2]
-        )  # nenhuma string com chaves
+        )  # no string with braces
         parts.append(
             f'<script nonce="synthetic">var ytInitialData = {data};</script>\n'
         )

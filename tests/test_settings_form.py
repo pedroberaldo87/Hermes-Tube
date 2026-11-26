@@ -36,9 +36,13 @@ HIDDEN = {
 def test_form_hides_settings_that_do_nothing() -> None:
     schema = MANIFEST["config_schema"]
     assert set(schema) == set(T.SETTINGS_DEFAULTS) - HIDDEN
-    assert {"rss_interval_min", "language", "ex_retention_days", "theme_refresh_days"} <= set(
-        schema
-    )
+    assert {
+        "rss_interval_min",
+        "language",
+        "ex_retention_days",
+        "theme_refresh_days",
+        "mascot_favorites",
+    } <= set(schema)
     for key in HIDDEN:  # defaults stay in the code (to be turned back on later)
         assert key in T.SETTINGS_DEFAULTS
 

@@ -24,14 +24,16 @@ test('extension loads: service worker, manifest and popup', async ({ serviceWork
 
 test('background calls the stub route: GET /ext/state with Bearer, cache and 30 s alarm', async ({ serviceWorker, stub, seedPairing }) => {
   expect(loadContractExamples().source).toBe('api.yaml')
+  const example = (loadContractExamples().routes['GET /ext/state'] as { data: { prefs?: unknown } }).data
+  // Hermes answers the same preferences its state carries (the first-load tab may refresh them meanwhile)
+  stub.set('GET /ext/prefs', { body: { ok: true, data: example.prefs } })
   const conn = await seedPairing()
 
   const [req] = stub.requests({ key: 'GET /ext/state' })
-  expect(req.headers.authorization).toBe(`Bearer ${conn.token}`)
+  expect(req.via).toMatchObject({ kind: 'channel', token: conn.token })
   expect(req.headers.origin).toBeUndefined() // a GET from the SW with host_permissions does not send Origin
 
   // ExtState cache = contract example served by the stub
-  const example = (loadContractExamples().routes['GET /ext/state'] as { data: unknown }).data
   const readCache = () =>
     serviceWorker.evaluate(
       async (key) => (await (globalThis as unknown as SwScope).chrome.storage.local.get(key))[key],
@@ -86,13 +88,17 @@ test.describe('real client in the browser', () => {
 
     const res = await serviceWorker.evaluate(() => (globalThis as unknown as SwScope).__tubeDebug.pair('246810', 'harness'))
     expect(res).toMatchObject({ ok: true, data: { state: 'connected', port: stub.port } })
-    const [pairReq] = stub.requests({ key: 'POST /pair/complete' })
-    expect(pairReq.body).toEqual({ code: '246810', name: 'harness' })
+    // the code itself never reaches the server (PAKE in two rounds); the last request carries the session
+    const pairReqs = stub.requests({ key: 'POST /pair/complete' })
+    expect(JSON.stringify(pairReqs.map((r) => r.body))).not.toContain('246810')
+    const pairReq = pairReqs[pairReqs.length - 1]
+    expect(pairReq.body).toMatchObject({ name: 'harness' })
+    expect((pairReq.body as { pake?: { session?: string } }).pake?.session).toBeTruthy()
     expect(pairReq.headers.origin).toBe(`chrome-extension://${extensionId}`) // a POST from the SW sends Origin
 
     // the core sees the new token: sets the alarm and fetches the state with it
     const state = await stub.waitFor((r) => r.key === 'GET /ext/state')
-    expect(state.headers.authorization).toBe(`Bearer ${stub.token}`)
+    expect(state.via).toMatchObject({ kind: 'channel', token: stub.token })
   })
 
   test('401: token refused → unauthorized', async ({ serviceWorker, stub, seedPairing }) => {
@@ -101,6 +107,7 @@ test.describe('real client in the browser', () => {
     await expect
       .poll(() => serviceWorker.evaluate(async () => (await (globalThis as unknown as SwScope).__tubeDebug.status()).state))
       .toBe('connected')
+    const sentBefore = stub.requests({ key: 'GET /ext/state' }).length
     stub.token = 'outro-token'
     const refreshed = () =>
       serviceWorker.evaluate(async () => {
@@ -109,8 +116,10 @@ test.describe('real client in the browser', () => {
         return (await d.status()).state
       })
     await expect.poll(refreshed).toBe('unauthorized')
-    const last = stub.requests({ key: 'GET /ext/state' }).at(-1)
-    expect(last?.status).toBe(401)
+    // after the change, a request either went with the old proof still trusted and came back 401, or the new proof
+    // failed first and the token was held back (no request at all): never a 200
+    const after = stub.requests({ key: 'GET /ext/state' }).slice(sentBefore)
+    expect(after.every((r) => r.status === 401)).toBe(true)
   })
 })
 
@@ -125,7 +134,7 @@ test('alarm wakes the service worker stopped through CDP and calls GET /ext/stat
     await expect.poll(() => monitor.events.map((e) => e.status)).toContain('stopped')
 
     const req = await stub.waitFor((r) => r.key === 'GET /ext/state', { since: stoppedAt, timeout: 75_000 })
-    expect(req.headers.authorization).toMatch(/^Bearer /)
+    expect(req.via?.kind).toBe('channel')
 
     // the SW that called is another one: it restarted after the stop (the same handle points to the new SW)
     const bootAfter = await serviceWorker.evaluate(() => (globalThis as unknown as SwScope).__tubeDebug.bootAt)

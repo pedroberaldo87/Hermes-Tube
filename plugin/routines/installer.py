@@ -4,9 +4,18 @@
   library only; they find the profile from their own path and run
   ``<profile>/plugins/<id>/routines/<script>``). Idempotent write (only rewritten if changed).
 - **Jobs** through ``ctx.dispatch_tool("cronjob_manage", …)`` (in process, right profile —
-  measured): ``no_agent`` for ``bom-dia``, ``favoritos``, ``faxina-mensal``, ``pasta-novos`` and
-  the maintenance scripts; an agent job with a pre-check ``script`` + ``enabled_toolsets=[]`` for
-  ``resumo-pasta``. Never passes ``model``/``provider``/``pinned``: the plugin pins no model.
+  measured): ``no_agent`` for ``morning-digest``, ``favorites-alert``, ``cleanup-monthly``,
+  ``new-without-folder`` and the maintenance scripts; an agent job with a pre-check ``script`` +
+  ``enabled_toolsets=[]`` for ``folder-digest``. Never passes ``model``/``provider``/``pinned``:
+  the plugin pins no model.
+- **0.1.0 names** (plan B26, review B-02): ``list`` only reads; it shows a routine whose job
+  0.1.0 installed under a Portuguese key (``T.LEGACY_ROUTINE_KEYS``) as installed. ``install``
+  names those jobs in its question and, only after the person confirms, renames them to the
+  current names (``<plugin id>-morning-digest`` …): new shim written, then ``cronjob_manage
+  update`` of the same job (name + script; schedule, delivery, pause state and history stay),
+  then the old shim deleted. Old and new both present → the old job is removed. Cron unreadable
+  → nothing renamed. Idempotent. ``remove`` removes the old job and its shim directly, after its
+  own confirmation. The old keys are still accepted as arguments.
 - **Confirmation**: one question through *confirm* (``ctx.ask_choice``); only the exact value
   ``install`` (a real ``str``) installs. ``None``, refusal, label, number, similar text → nothing
   written, no ``create``. Before the answer there are only reads (``cronjob_manage list``).
@@ -14,19 +23,23 @@
 - **Maintenance**: ``MAINTENANCE_SCRIPTS`` by fixed name; file missing in the installed plugin →
   skipped with a note in the report.
 - ``remove(confirm, keys=None)`` (extra, outside the ``Protocol``): same confirmation, deletes the
-  jobs by name and the shims.
+  jobs by name and the shims, then what the removed routines left behind: their marks in the
+  database and (with ``favorites-alert``) the covers folder. A reinstall starts as a first install.
 
 Profile: ``settings.home`` (resolved in the request context by ``adapters/settings``), or
-``hermes_constants.get_hermes_home()`` through ``resolve_home``; never ``os.environ``. Test mode
-(``TUBE_DB_PATH``) → no profile → install answers with text and writes nothing outside the test.
+``hermes_constants.get_hermes_home()`` through ``resolve_home``; never ``os.environ``.
+Detached (``adapters/storage.detach``, tests) → no profile → install answers with text and writes
+nothing outside the test.
 Short texts, no tables or markdown (Telegram). ``build`` does no network and starts no thread.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -37,18 +50,28 @@ from tube_pkg.core import types as T
 from tube_pkg.routines.catalog import (
     BY_KEY,
     DIGEST_PROMPT,
+    LEGACY_KEYS,
     MAINTENANCE,
     ROUTINES,
     UNTRUSTED_CLOSE,
     UNTRUSTED_OPEN,
     MaintenanceSpec,
     RoutineSpec,
+    canonical_key,
     job_name,
+    mark_key,
+    pending_key,
     shim_name,
     shim_text,
 )
+from tube_pkg.routines.cover import covers_dir
 
 logger = logging.getLogger(__name__)
+
+DB_FILE = "tube.db"
+"""``<profile>/plugin-data/<id>/tube.db``, the same file the routine shims open."""
+COVER_ROUTINE = "favorites-alert"
+"""The one routine that saves covers (``routines.cover``)."""
 
 CRON_TOOL = "cronjob_manage"
 INSTALL = "install"
@@ -89,6 +112,14 @@ _TEXT: dict[str, dict[str, str]] = {
         "shim_failed": "não gravei o script: {err}",
         "cron_refused": "o cron recusou",
         "missing": "Manutenção ({names}) ainda não existe neste plugin: pulei.",
+        "rename_q": (
+            "Renomear {n} job(s) do cron que a 0.1.0 instalou ({pairs}); horário, entrega e "
+            "histórico continuam."
+        ),
+        "rename_pending": (
+            "Não instalei de novo: {keys} ainda roda com o nome da 0.1.0 (a renomeação falhou;"
+            " tento de novo na próxima vez)."
+        ),
     },
     "en": {
         "cron_unreadable": "Could not read the Hermes routines (cron). Nothing done.",
@@ -118,6 +149,14 @@ _TEXT: dict[str, dict[str, str]] = {
         "shim_failed": "could not write the script: {err}",
         "cron_refused": "the cron refused it",
         "missing": "Maintenance ({names}) does not exist in this plugin yet: skipped.",
+        "rename_q": (
+            "Rename {n} cron job(s) that 0.1.0 installed ({pairs}); schedule, delivery and "
+            "history stay."
+        ),
+        "rename_pending": (
+            "Not installed again: {keys} still runs under its 0.1.0 name (the rename failed; it"
+            " is tried again next time)."
+        ),
     },
 }
 
@@ -133,6 +172,7 @@ class RoutinesInstaller:
     # ------------------------------------------------------------------ Protocol
 
     def list(self, *, lang: str | None = None) -> list[T.RoutineInfo]:
+        """Read-only: a ``cronjob_manage list`` and nothing written (review B-02)."""
         jobs = self._jobs() if self._can_dispatch() else None
         code = self._lang(lang)
         out: list[T.RoutineInfo] = []
@@ -168,12 +208,15 @@ class RoutinesInstaller:
         maint = [m for m in MAINTENANCE if job_name(m.key) not in jobs]
         missing = [m for m in maint if not (self._plugin_dir() / "routines" / m.script).is_file()]
         maint = [m for m in maint if m not in missing]
+        # a routine still run by its 0.1.0 job counts as installed: it is renamed, not created
         todo = [s for s in wanted if not self._installed(s.key, jobs)]
         skipped = tuple(s.key for s in wanted if s not in todo)
-        if not todo and not maint:
-            return T.InstallReport(skipped=skipped, message=self._missing_note(missing, code))
+        legacy = self._legacy_present(jobs)
+        if not todo and not maint and not legacy:
+            message = self._missing_note(missing, code)
+            return T.InstallReport(skipped=skipped, message=message[:400])
 
-        question = self._install_question(todo, maint, code)
+        question = self._install_question(todo, maint, code, legacy)
         choices = [
             {"value": CANCEL, "label": _t(code, "cancel")},
             {"value": INSTALL, "label": _t(code, "install")},
@@ -182,6 +225,11 @@ class RoutinesInstaller:
             return T.InstallReport(
                 cancelled=True, skipped=skipped, message=_t(code, "nothing_installed")
             )
+        self._rename_legacy(jobs)  # B-02: only after the confirmation
+        # V02-F4: a routine whose 0.1.0 job could not be renamed is skipped (it counts as
+        # installed), so the old job and a new one never both run; the answer says so
+        stuck = [s.key for s in wanted if self._legacy_left(s.key, jobs)]
+        stuck_note = _t(code, "rename_pending", keys=", ".join(stuck)) if stuck else ""
 
         installed: list[str] = []
         problems: list[str] = []
@@ -195,7 +243,7 @@ class RoutinesInstaller:
             err = self._install_one(m.key, m.script, self._maintenance_args(m), jobs, code)
             if err:
                 problems.append(f"{m.key}: {err}")
-        notes = []
+        notes = [stuck_note] if stuck_note else []
         if problems:
             notes.append(_t(code, "failed", items="; ".join(problems)))
         note = self._missing_note(missing, code)
@@ -228,7 +276,11 @@ class RoutinesInstaller:
         jobs = self._jobs()
         if jobs is None:
             return T.InstallReport(message=_t(code, "cron_unreadable"))
-        present = [k for k in names if job_name(k) in jobs or self._shim(k).exists()]
+        present = [
+            k
+            for k in names
+            if job_name(k) in jobs or self._shim(k).exists() or self._legacy_left(k, jobs)
+        ]
         if not present:
             return T.InstallReport(message=_t(code, "none_installed"))
         question = _clip(
@@ -244,20 +296,52 @@ class RoutinesInstaller:
         problems: list[str] = []
         for key in present:
             err = None
-            for job_id in jobs.get(job_name(key), ()):
-                res = self._dispatch({"action": "remove", "job_id": job_id})
-                if not res.get("success"):
-                    err = _short(res.get("error") or _t(code, "remove_failed"))
+            # a 0.1.0 job whose rename failed goes too, with its shim (V02-F4)
+            olds = [old for old, new in LEGACY_KEYS.items() if new == key]
+            for name in (key, *olds):
+                for job_id in jobs.get(job_name(name), ()):
+                    res = self._dispatch({"action": "remove", "job_id": job_id})
+                    if not res.get("success"):
+                        err = _short(res.get("error") or _t(code, "remove_failed"))
             try:
-                self._shim(key).unlink(missing_ok=True)
+                for name in (key, *olds):
+                    self._shim(name).unlink(missing_ok=True)
             except OSError as exc:
                 err = err or _short(str(exc))
             if err:
                 problems.append(f"{key}: {err}")
             else:
                 removed.append(key)
+        self._forget(removed)
         msg = _t(code, "failed", items="; ".join(problems)) if problems else ""
         return T.InstallReport(installed=tuple(removed), message=msg[:400])
+
+    def _forget(self, keys: Sequence[str]) -> None:
+        """What a removed routine leaves behind: its marks (``routine.<key>.mark``/``.pending``,
+        so a later reinstall starts with the first-run window instead of reporting everything
+        since the old mark) and, with ``favorites-alert``, the covers folder. Best effort: a
+        failure is logged and the removal still counts."""
+        assert self.home is not None
+        routine_keys = [k for k in keys if k in BY_KEY]
+        if not routine_keys:
+            return
+        if COVER_ROUTINE in routine_keys:
+            try:
+                _remove_covers(covers_dir(self.home))
+            except OSError:
+                logger.warning("%s: could not delete the routine covers", PLUGIN_ID, exc_info=True)
+        db_file = self.home / "plugin-data" / PLUGIN_ID / DB_FILE
+        if not db_file.is_file():
+            return
+        rows = [mark_key(k) for k in routine_keys] + [pending_key(k) for k in routine_keys]
+        try:
+            conn = sqlite3.connect(str(db_file), timeout=5.0, isolation_level=None)
+            try:
+                conn.execute(f"DELETE FROM meta WHERE key IN ({','.join('?' for _ in rows)})", rows)
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            logger.warning("%s: could not delete the routine marks", PLUGIN_ID, exc_info=True)
 
     # ------------------------------------------------------------------ internals
 
@@ -267,6 +351,7 @@ class RoutinesInstaller:
     def _wanted(self, keys: Sequence[str] | None, code: str = lang_rule.EN) -> list[RoutineSpec]:
         if keys is None:
             return list(ROUTINES)
+        keys = [canonical_key(k) if isinstance(k, str) else k for k in keys]  # 0.1.0 keys too
         unknown = [k for k in keys if k not in BY_KEY]
         if unknown:
             raise T.ValidationError(_t(code, "unknown", keys=", ".join(map(str, unknown))))
@@ -294,9 +379,23 @@ class RoutinesInstaller:
         return self.home / "scripts" / shim_name(key)
 
     def _installed(self, key: str, jobs: dict[str, list[str]] | None) -> bool:
-        if self.home is None or not self._shim(key).is_file():
+        if self.home is None:
+            return False
+        if jobs is not None and self._legacy_left(key, jobs):
+            return True  # the 0.1.0 job whose rename failed still runs this routine
+        if not self._shim(key).is_file():
             return False
         return jobs is None or job_name(key) in jobs
+
+    @staticmethod
+    def _legacy_present(jobs: dict[str, list[str]]) -> list[tuple[str, str]]:
+        """``(0.1.0 key, key)`` of every 0.1.0 job still in the cron under its old name."""
+        return [(old, new) for old, new in LEGACY_KEYS.items() if job_name(old) in jobs]
+
+    @staticmethod
+    def _legacy_left(key: str, jobs: dict[str, list[str]]) -> bool:
+        """A 0.1.0 job of *key* is still in the cron (its rename failed; V02-F4)."""
+        return any(new == key and job_name(old) in jobs for old, new in LEGACY_KEYS.items())
 
     def _dispatch(self, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -331,6 +430,58 @@ class RoutinesInstaller:
                 out.setdefault(name, []).append(jid)
         return out
 
+    def _rename_legacy(self, jobs: dict[str, list[str]]) -> None:
+        """Rename the jobs and shims 0.1.0 installed under Portuguese keys (module docstring);
+        updates *jobs* in place. Best effort per routine: a failure is logged, the old job keeps
+        working (its shim stays) and the next call tries again."""
+        if self.home is None:
+            return
+        for old, new in LEGACY_KEYS.items():
+            old_ids = jobs.get(job_name(old), [])
+            old_shim = self._shim(old)
+            if not old_ids:
+                if old_shim.is_file() and job_name(new) in jobs:
+                    self._unlink(old_shim)  # leftover of an earlier rename
+                continue
+            spec = BY_KEY[new]
+            try:
+                self._write_shim(new, spec.script)
+            except OSError:
+                logger.warning("%s: could not write the %s shim", PLUGIN_ID, new, exc_info=True)
+                continue
+            left: list[str] = []
+            for job_id in old_ids:
+                if job_name(new) in jobs:  # both exist: keep the new one
+                    res = self._dispatch({"action": "remove", "job_id": job_id})
+                else:
+                    res = self._dispatch(
+                        {
+                            "action": "update",
+                            "job_id": job_id,
+                            "name": job_name(new),
+                            "script": shim_name(new),
+                        }
+                    )
+                    if res.get("success"):
+                        jobs.setdefault(job_name(new), []).append(job_id)
+                if not res.get("success"):
+                    logger.warning(
+                        "%s: could not rename the job %s: %s", PLUGIN_ID, job_id, res.get("error")
+                    )
+                    left.append(job_id)
+            if left:
+                jobs[job_name(old)] = left
+                continue
+            jobs.pop(job_name(old), None)
+            self._unlink(old_shim)
+
+    @staticmethod
+    def _unlink(path: Path) -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("%s: could not delete %s", PLUGIN_ID, path.name, exc_info=True)
+
     def _ask(self, confirm: T.AskChoice, question: str, choices: list[dict[str, str]]) -> Any:
         try:
             return confirm(question, choices)
@@ -339,15 +490,22 @@ class RoutinesInstaller:
             return None
 
     def _install_question(
-        self, todo: list[RoutineSpec], maint: list[MaintenanceSpec], code: str
+        self,
+        todo: list[RoutineSpec],
+        maint: list[MaintenanceSpec],
+        code: str,
+        legacy: Sequence[tuple[str, str]] = (),
     ) -> str:
-        lines = [_t(code, "install_q", n=len(todo))]
+        lines = [_t(code, "install_q", n=len(todo))] if todo or maint else []
         for spec in todo:
             cost = _t(code, "uses_model" if spec.kind is T.RoutineKind.agent else "no_ai")
             title, when, _ = spec.text(code)
             lines.append(f"- {spec.key} ({title}): {when}, {cost}")
         if maint:
             lines.append(_t(code, "maintenance"))
+        if legacy:
+            pairs = ", ".join(f"{old} -> {new}" for old, new in legacy)
+            lines.append(_t(code, "rename_q", n=len(legacy), pairs=pairs))
         lines.append(_t(code, "install_tail"))
         return _clip("\n".join(lines), QUESTION_MAX)
 
@@ -425,6 +583,20 @@ def _exact(answer: Any, value: str) -> bool:
 
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _remove_covers(folder: Path) -> None:
+    """Delete the covers folder: its files (never following a link), then the folder."""
+    if folder.is_symlink():
+        folder.unlink()
+        return
+    if not folder.is_dir():
+        return
+    for entry in folder.iterdir():
+        if entry.is_symlink() or entry.is_file():
+            entry.unlink(missing_ok=True)
+    with contextlib.suppress(OSError):  # something else inside: keep the folder
+        folder.rmdir()
 
 
 def _short(text: str, limit: int = 120) -> str:

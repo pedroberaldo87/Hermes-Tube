@@ -1,7 +1,7 @@
 // Playwright config for the public screenshot of the YouTube sidebar (docs/screenshots/youtube-sidebar.png).
 // Same browser setup as the extension scenarios (extension/e2e/playwright.config.ts); only the test file differs.
 //
-//   source .unit-env    # or any TMPDIR
+//   export TMPDIR=/path/to/a/scratch/folder    # any writable folder (macOS already sets one)
 //   EXT_DIST_DIR=$TMPDIR/ext-docs npx playwright test -c scripts/docs-sidebar.config.ts
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'

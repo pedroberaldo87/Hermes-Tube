@@ -13,7 +13,8 @@ import ptCleanup from '../locales/pt-BR/cleanup.json'
 import enCommon from '../locales/en/common.json'
 import { setPluginContext } from '../lib/ctx'
 import { $dialogStack } from '../lib/dialogs'
-import { interpolate, registerLocales } from '../lib/i18n'
+import { interpolate } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { CleanupPage, QUEUE_POLL_MS, UNDO_MS } from '../pages/cleanup'
 import { isPluginUnavailable, pickBanner } from '../pages/cleanup/model'
 import { TubeApiError } from '../lib/rest'
@@ -682,6 +683,52 @@ describe('approval (RPC only)', () => {
 })
 
 // ------------------------------------------------------------------ queue and undo
+
+// plan B16 (R2DSK): the retention the card and the Ex section state is the real setting (`ex_retention_days` from
+// GET /cleanup), and the texts say the run needs a "Run now" click in the extension popup (decision D7)
+describe('retention and Run now', () => {
+  async function review(v: Awaited<ReturnType<typeof mount>>) {
+    for (const g of ['stale', 'ignored']) click(q(group(v.container, g)!, '[data-part="group-select"]'))
+    click(q(v.container, '[data-part="review"]'))
+    await flush()
+    return q(v.container, '[data-part="approval"]')!
+  }
+
+  it('cleanup_card_uses_setting_days', async () => {
+    routes['GET /cleanup'] = () => ({ ...view(), ex_retention_days: 45 })
+    routes['GET /channels'] = (req) => {
+      if (req.query.relation === 'ex') return { items: [], total: 0 }
+      if (req.query.ids) return { items: rowsFor(req.query.ids.split(',')), total: req.query.ids.split(',').length }
+      return { items: [{ channel: channel(99), new_count: 0, watched_90d: 4 }], total: 40 }
+    }
+    const v = await mount()
+    const ex = q(v.container, '[data-part="cleanup-ex"]')!
+    expect(ex.textContent).toContain(en('ex.description', { days: '45' }))
+    expect(ex.textContent).toContain(en('ex.empty', { days: '45' }))
+    const card = await review(v)
+    expect(card.textContent).toContain(en('approve.effect_resubscribe', { days: '45' }))
+    expect(card.textContent).toContain('45 days')
+    expect(card.textContent).not.toContain('30 days')
+  })
+
+  it('queue_status_mentions_run_now', async () => {
+    routes['GET /queue'] = () => ({ items: [qitem('q_1', 7, 'approved')], pending: 1 })
+    const v = await mount()
+    expect(q(v.container, '[data-part="cleanup-queue"]')?.textContent).toContain('Run now')
+    const card = await review(v)
+    expect(card.textContent).toContain('Run now')
+    // offline: still says the click is needed, not that it runs when the browser opens
+    routes['GET /status'] = () => status({ devices_online: 0, queue_pending: 1 })
+    const off = await mount()
+    expect(q(off.container, '[data-part="cleanup-queue"]')?.textContent).toContain('Run now')
+    for (const tree of [enCleanup, ptCleanup]) {
+      const run = tree === enCleanup ? 'Run now' : 'Executar agora'
+      for (const k of ['run_now.effect', 'approve.effect_offline', 'queue.status.approved', 'queue.status.approved_offline']) {
+        expect(pick(tree as unknown as Tree, k)).toContain(run)
+      }
+    }
+  })
+})
 
 describe('live queue and undo', () => {
   it('approved → in progress → done/failed with a readable reason; polls every 2 s while pending', async () => {

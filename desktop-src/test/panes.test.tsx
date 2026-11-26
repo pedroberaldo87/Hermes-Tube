@@ -11,7 +11,8 @@ import enPanes from '../locales/en/panes.json'
 import ptPanes from '../locales/pt-BR/panes.json'
 import { setPluginContext } from '../lib/ctx'
 import { $dialogStack } from '../lib/dialogs'
-import { interpolate, registerLocales } from '../lib/i18n'
+import { interpolate } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { currentSection } from '../lib/nav'
 import { PaneView, SubscriptionsPane } from '../panes'
 import { buildTree, filterTree, folderCounts, isInside, parseDrag } from '../panes/model'
@@ -755,7 +756,10 @@ describe('preview scenarios (panes/preview.scenarios.tsx)', () => {
     'pane-rss-down': '[data-part="banner"][data-tone="warning"]',
     'pane-narrow': '[role="tree"]',
     'pane-search': '[data-slot="search-field"]',
-    'pane-lone-zone': '[data-part="pane-head"] [data-part="pane-head-count"]'
+    'pane-lone-zone': '[data-part="pane-head"] [data-part="pane-head-count"]',
+    'pane-favorite-folders': '[role="treeitem"][aria-level="1"][data-id="folder:f_science"] [data-icon="star-full"]',
+    'pane-only-favorites': '[data-part="pane-only-favorites"][aria-pressed="true"]',
+    'pane-only-favorites-empty': '[data-part="empty"]'
   }
 
   it('each panel scenario renders the state it promises, with no raw key', async () => {

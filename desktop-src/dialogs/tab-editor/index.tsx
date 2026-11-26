@@ -10,7 +10,7 @@
 // On create, the new tab becomes Home's active one (same path as the pane: `home.tab` in ctx.storage, re-read by Home).
 // Built-in tab: filters only. Rules: only lib/, components/ and shared/; all text through useT('tab-editor').
 import { Button, Codicon, Input, host } from '@hermes/plugin-sdk'
-import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiError, Channel, RestRouteKey, Tab } from '../../../shared/api-types'
 import { DESKTOP_ROUTES, type DialogProps } from '../../../shared/ids'
 import { DialogFrame, EmptyView, GridSkeleton, TreeItemSkeleton, useFormatCount } from '../../components'
@@ -48,7 +48,7 @@ import {
   toggleFolder
 } from './model'
 import { ChannelPicker, ConfirmStrip, FilterRows, FolderTree, Group, PreviewPane, type PreviewState, TagList, chipLabel, plural } from './parts'
-import { ensureTabEditorStyles } from './styles'
+import { useTabEditorStyles } from './styles'
 
 export { HOME_TAB_KEY } from './model'
 
@@ -76,7 +76,7 @@ export function TabEditorDialog({ tabId, preset, onClose, initial }: TabEditorDi
   const t = useT('tab-editor')
   const tc = useT()
   const fmt = useFormatCount()
-  useLayoutEffect(() => ensureTabEditorStyles(), [])
+  useTabEditorStyles()
 
   const editing = !!tabId
   const tabsQ = useRest('GET /tabs', {})

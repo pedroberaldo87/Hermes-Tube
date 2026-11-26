@@ -20,7 +20,7 @@
 import { type PluginContext, type PluginContribution, PALETTE_AREA, PANES_AREA, icons } from '@hermes/plugin-sdk'
 import type { ReactNode } from 'react'
 import { PANE_ID, PLUGIN_ID } from '../../shared/ids'
-import { BUNDLES, LOCALES, tNow, useT } from '../lib/i18n'
+import { EMBEDDED, LOCALES, tNow, useT } from '../lib/i18n'
 import { paneControlsAvailable, showPane } from '../lib/pane-visibility'
 
 /** Same widths as Files (app: store/layout.ts FILE_BROWSER_*): the column does not change when the panel joins. */
@@ -73,7 +73,7 @@ export function subscriptionsPane(render: () => ReactNode, opts: { enforceDock: 
 type PaletteBundle = { palette?: Record<string, { label?: string; keywords?: string }> }
 
 function keywords(): string[] {
-  const words = LOCALES.flatMap((loc) => ((BUNDLES[loc].panes as unknown as PaletteBundle).palette?.show?.keywords ?? '').split(/\s+/))
+  const words = LOCALES.flatMap((loc) => (((EMBEDDED[loc].panes ?? {}) as unknown as PaletteBundle).palette?.show?.keywords ?? '').split(/\s+/))
   return [...new Set(words.filter(Boolean))]
 }
 

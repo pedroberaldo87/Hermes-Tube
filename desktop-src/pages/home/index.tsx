@@ -1,5 +1,5 @@
 // Subscriptions: the screen that opens the demo video. Built only from the kit (docs/design/DESIGN.md).
-//   header     title · "N new · updated X ago" (live, from /status) · Extras · Refresh (Subscriptions is read-only:
+//   header     title · "N new · updated X ago" (live, from /status) · Refresh (Subscriptions is read-only:
 //              no accent button)
 //   bar        TabBar from GET /tabs + "Watch later" + "Playlists" (./playlists), counters from /status.new_by_tab;
 //              remembered tab (ctx.storage);
@@ -22,7 +22,7 @@ import {
   Tip,
   host
 } from '@hermes/plugin-sdk'
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FeedItem, StatusResponse, Tab } from '../../../shared/api-types'
 import {
   Banner,
@@ -56,13 +56,13 @@ import {
   useStandardQuickActions
 } from '../../components'
 import { PlaylistPicker } from '../../components/PlaylistPicker'
+import { useDemoLoaded, withDemoNotice } from '../../components/welcome'
 import { openDialog } from '../../lib/dialogs'
 import { useNeverPaired } from '../../lib/ext-notice'
-import { EXTRAS_PAGE_READY } from '../../lib/extras'
 import { type ThemeBuildEnd, formatElapsed, retryThemeBuild, useAiStatus, useNowTicker, useThemeBuild } from '../../lib/jobs'
 import { isVideoId, openVideo } from '../../lib/format'
 import { type Translate, errorText, useT } from '../../lib/i18n'
-import { showSection, useNavDetail, useNavRestore } from '../../lib/nav'
+import { useNavDetail, useNavRestore } from '../../lib/nav'
 import { togglePane, usePaneShown } from '../../lib/pane-visibility'
 import { OpenModeSwitch } from '../../lib/player'
 import { invalidateRest, restCall, toApiError, useRest } from '../../lib/rest'
@@ -199,15 +199,6 @@ export function sinceText(ts: number, locale: string, now: number = Date.now()):
   } catch {
     return d.toISOString()
   }
-}
-
-function useNow(ms: number): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), ms)
-    return () => clearInterval(id)
-  }, [ms])
-  return now
 }
 
 /** Element width below `limit`? (without ResizeObserver, as in jsdom: never narrow). */
@@ -563,7 +554,7 @@ export function HomeView({
   const t = useT('home')
   const tc = useT()
   const locale = useLocale()
-  const now = useNow(CLOCK_MS)
+  const now = useNowTicker(true, CLOCK_MS)
   const fmt = useCallback((n: number) => formatNumber(n, locale), [locale])
 
   // ---------------------------------------------------------------- preferences
@@ -603,7 +594,6 @@ export function HomeView({
     },
     [observeWidth]
   )
-  const rssRef = useRef<HTMLSpanElement>(null)
 
   const resetFilters = () => {
     setQuery('')
@@ -1002,6 +992,8 @@ export function HomeView({
   // ---------------------------------------------------------------- strip
   // no browser ever paired → an early "connect the extension" (not on the Welcome card, which already offers it)
   const neverPaired = useNeverPaired(!isWelcome)
+  const demoLoaded = useDemoLoaded()
+  // (an older extension in a recent browser: the update strip above every tab, components/ext-update.tsx)
   const bannerKind = pickBanner({ status, subscribed: subscribedCount, arriving: !!arriving, neverPaired })
   const rssDetail = bannerKind === 'rss_down' && status && status.rss_fallback_channels > 0 ? t('banner.rss_fallback', { count: fmt(status.rss_fallback_channels) }) : null
   let banner: ReactNode = null
@@ -1015,8 +1007,9 @@ export function HomeView({
     )
   } else if (bannerKind === 'rss_down' && status?.rss_down_since != null) {
     banner = (
-      <Banner tone="warning" action={{ label: t('banner.retry'), onClick: refresh }}>
-        <span ref={rssRef} data-part="rss-down">
+      // the technical detail (how many channels come through the channel page) goes in the "Try again" tooltip
+      <Banner tone="warning" action={{ label: t('banner.retry'), onClick: refresh, title: rssDetail ?? undefined }}>
+        <span data-part="rss-down">
           {t(status.rss_fallback_channels > 0 ? 'banner.rss_down' : 'banner.rss_down_stale', { time: sinceText(status.rss_down_since, locale, now) })}
         </span>
       </Banner>
@@ -1034,21 +1027,16 @@ export function HomeView({
       </Banner>
     )
   }
-  // the technical detail (how many channels come through the channel page) goes in the "Try again" tooltip
-  // (the kit's `Banner` does not pass `title` to the action)
-  useLayoutEffect(() => {
-    const action = rssRef.current?.closest('[data-part="banner"]')?.querySelector('[data-part="banner-action"]')
-    if (!action) return
-    if (rssDetail) action.setAttribute('title', rssDetail)
-    else action.removeAttribute('title')
-  })
+
+  // demo loaded → a small notice on top of the strip, with "Clear the demo" (asks first)
+  const strip = withDemoNotice(demoLoaded, banner)
 
   // ---------------------------------------------------------------- welcome (zero channels)
   if (isWelcome && !(!tabs && tabsQ.error)) {
     return (
       <SectionFrame current="home">
-        <Page narrow banner={banner}>
-          <Welcome onArriving={setArriving} />
+        <Page narrow banner={strip}>
+          <Welcome onArriving={setArriving} connected={(status?.devices_online ?? 0) > 0} />
         </Page>
       </SectionFrame>
     )
@@ -1070,12 +1058,6 @@ export function HomeView({
   const headerActions = (
     <>
       <PaneToggle />
-      {EXTRAS_PAGE_READY ? (
-        <Button variant="ghost" size="sm" onClick={() => showSection('extras')}>
-          <Codicon name="sparkle" size={14} />
-          {t('actions.extras')}
-        </Button>
-      ) : null}
       <Button variant="outline" size="sm" loading={refreshing} onClick={refresh} aria-label={t('actions.refresh')}>
         <Codicon name="refresh" size={14} />
         {t('actions.refresh')}
@@ -1323,7 +1305,7 @@ export function HomeView({
   return (
     // section selector (Subscriptions · Manage · Cleanup), the same on all three screens
     <SectionFrame current="home">
-      <Page title={t('title')} subtitle={subtitle} actions={headerActions} toolbar={toolbar} banner={banner}>
+      <Page title={t('title')} subtitle={subtitle} actions={headerActions} toolbar={toolbar} banner={strip}>
         {body}
         <PlaylistPicker />
         <ConfirmDialog

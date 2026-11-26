@@ -1,7 +1,7 @@
 // Parts of New theme tab, built only from the kit: field with examples and options, progress by
 // step (StepProgress), preview (VideoCard Grid + seed channels) and the preview skeleton with the same geometry.
 import { Button, Checkbox, Codicon, Input, Switch } from '@hermes/plugin-sdk'
-import { type KeyboardEvent, type ReactNode, type RefObject, useId, useLayoutEffect, useRef } from 'react'
+import { type KeyboardEvent, type ReactNode, type RefObject, useId } from 'react'
 import type { ThemeItem, ThemePreview, ThemeSeed } from '../../../shared/api-types'
 import {
   ChannelAvatar,
@@ -18,7 +18,7 @@ import {
 } from '../../components'
 import type { Translate } from '../../lib/i18n'
 import { openVideo } from '../../lib/format'
-import { cssVar, cx } from '../../lib/style'
+import { cx } from '../../lib/style'
 import {
   type Detail,
   LANGUAGES,
@@ -232,43 +232,10 @@ export interface PreviewBodyProps {
   readOnly?: boolean
 }
 
-/**
- * The AI's reason ("why is this here") in up to 2 lines in the preview grid, instead of cut off on one.
- * The kit's `Why` is one line (`white-space: nowrap` in styles/misc.css) and has no 2-line option: until the kit gains
- * `lines={2}`, this adapter adjusts only the cards of this grid, after every
- * render (a card that comes back through "undo" too). It reserves the 2 lines on all of them, so titles stay
- * aligned on the same grid row. React does not control `style` on those nodes, so it never undoes anything.
- */
-function useTwoLineWhy(ref: RefObject<HTMLElement | null>): void {
-  useLayoutEffect(() => {
-    const root = ref.current
-    if (!root) return
-    for (const why of root.querySelectorAll<HTMLElement>('[data-part="card"] [data-part="why"]')) {
-      if (why.getAttribute('data-lines') === '2') continue
-      why.setAttribute('data-lines', '2')
-      why.style.whiteSpace = 'normal'
-      why.style.alignItems = 'flex-start'
-      why.style.minHeight = `calc(2 * var(${cssVar('lh-label')}))`
-      const label = why.querySelector<HTMLElement>(`.${cx('why-label')}`)
-      if (label) {
-        label.style.whiteSpace = 'normal'
-        label.style.overflowWrap = 'anywhere'
-        label.style.display = '-webkit-box'
-        label.style.setProperty('-webkit-box-orient', 'vertical')
-        label.style.setProperty('-webkit-line-clamp', '2')
-      }
-      const icon = why.querySelector<HTMLElement>(`.${cx('why-icon')}`)
-      if (icon) icon.style.marginTop = '2px'
-    }
-  })
-}
-
 export function PreviewBody(props: PreviewBodyProps) {
   const { t, preview, about, name, onName, problem, createFolder, onCreateFolder, choices, onChoice, onChoiceAll, inList, thumbs, removed, onDown, banner, empty, disabled, readOnly } = props
   const fmt = useFormatCount()
   const nameId = useId()
-  const gridRef = useRef<HTMLDivElement>(null)
-  useTwoLineWhy(gridRef)
   const gone = new Set(removed)
   const sourceLabel = (s: ThemeItem['source']) => t(`preview.reason_${s}`)
   const items = preview.items
@@ -305,7 +272,7 @@ export function PreviewBody(props: PreviewBodyProps) {
       {/* read-only (theme already saved): without the 👎 hint, which no longer applies */}
       <Section title={t('preview.videos')} count={items.length} description={items.length && !readOnly ? t('preview.videos_desc') : undefined}>
         {items.length ? (
-          <div ref={gridRef} data-part="theme-grid">
+          <div data-part="theme-grid">
           <Grid
             items={items}
             getKey={(it) => it.video.id}
@@ -320,6 +287,7 @@ export function PreviewBody(props: PreviewBodyProps) {
               <VideoCard
                 item={it}
                 variant="compact"
+                whyLines={2}
                 actions={
                   readOnly ? undefined : (
                     <QuickActions actions={[{ id: 'down', label: t('preview.down'), icon: 'thumbsdown', shortcut: DOWN_KEY, onSelect: () => !disabled && onDown(it.video.id) }]} />

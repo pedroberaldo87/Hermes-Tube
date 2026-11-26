@@ -132,15 +132,24 @@ export class MockQuery {
     for (const l of [...this.listeners]) l()
   }
 
-  fetch(queryFn: ((ctx: AnyProps) => unknown) | undefined): Promise<void> {
+  fetch(queryFn: ((ctx: AnyProps) => unknown) | undefined, retry?: unknown, retryDelay?: unknown): Promise<void> {
     if (this.promise) return this.promise
     if (!queryFn) return Promise.resolve()
     this.fetchCount += 1
-    this.state = { ...this.state, fetchStatus: 'fetching' }
+    // like TanStack Query v5 (`fetchState`): a fetch with no data yet goes back to `pending` and drops the last error
+    this.state = { ...this.state, fetchStatus: 'fetching', ...(this.state.data === undefined ? { error: null, status: 'pending' as const } : {}) }
     this.notify()
     const signal = new AbortController().signal
-    this.promise = Promise.resolve()
-      .then(() => queryFn({ queryKey: this.queryKey, signal, meta: undefined }))
+    const run = () => Promise.resolve().then(() => queryFn({ queryKey: this.queryKey, signal, meta: undefined }))
+    // `retry` is honoured only with `sdkMock.queryRetries` on (the app retries with a growing wait; most tests do not
+    // want to wait for it)
+    const attempt = (failures: number): Promise<unknown> =>
+      run().catch((error: unknown) => {
+        if (!sdkMock.queryRetries || !shouldRetry(retry, failures, error)) throw error
+        const ms = typeof retryDelay === 'function' ? Number(retryDelay(failures, error)) : typeof retryDelay === 'number' ? retryDelay : Math.min(1000 * 2 ** failures, 30_000)
+        return new Promise((resolve) => setTimeout(resolve, ms)).then(() => attempt(failures + 1))
+      })
+    this.promise = attempt(0)
       .then(
         (data) => {
           this.state = {
@@ -166,12 +175,27 @@ export class MockQuery {
   }
 
   firstQueryFn(): ((ctx: AnyProps) => unknown) | undefined {
+    return this.firstOptions()?.queryFn
+  }
+
+  firstOptions(): AnyProps | undefined {
     for (const o of this.observers) {
       const opts = o.options()
-      if (opts.enabled !== false && opts.queryFn) return opts.queryFn
+      if (opts.enabled !== false && opts.queryFn) return opts
     }
     return undefined
   }
+
+  /** Fetches with the options of an enabled observer (its `queryFn`, `retry`, `retryDelay`). */
+  fetchWith(opts: AnyProps | undefined): Promise<void> {
+    return this.fetch(opts?.queryFn, opts?.retry, opts?.retryDelay)
+  }
+}
+
+function shouldRetry(retry: unknown, failures: number, error: unknown): boolean {
+  if (typeof retry === 'function') return Boolean(retry(failures, error))
+  if (typeof retry === 'number') return failures < retry
+  return retry === true
 }
 
 export function hashKey(key: readonly unknown[]): string {
@@ -218,12 +242,27 @@ export class MockQueryClient {
     return next
   }
 
+  /** Like the app's: the updater runs on every query matched by the key prefix; `undefined` leaves the data as is. */
+  setQueriesData<T>(
+    filters: { queryKey?: readonly unknown[]; predicate?: (q: MockQuery) => boolean },
+    updater: T | ((old: T | undefined) => T | undefined)
+  ): void {
+    for (const q of [...this.queries.values()]) {
+      if (!keyMatches(filters.queryKey, q.queryKey)) continue
+      if (filters.predicate && !filters.predicate(q)) continue
+      const next = typeof updater === 'function' ? (updater as (old: T | undefined) => T | undefined)(q.state.data as T | undefined) : updater
+      if (next === undefined) continue
+      q.state = { ...q.state, data: next, status: 'success', error: null, dataUpdatedAt: Date.now() }
+      q.notify()
+    }
+  }
+
   invalidateQueries(filters: { queryKey?: readonly unknown[] } = {}): Promise<void> {
     const runs: Promise<void>[] = []
     for (const q of this.queries.values()) {
       if (!keyMatches(filters.queryKey, q.queryKey)) continue
       q.state = { ...q.state, isInvalidated: true }
-      if (q.observers.size > 0) runs.push(q.fetch(q.firstQueryFn()))
+      if (q.observers.size > 0) runs.push(q.fetchWith(q.firstOptions()))
     }
     return Promise.all(runs).then(() => undefined)
   }
@@ -288,7 +327,7 @@ export function useQuery(options: AnyProps): AnyProps {
         const ms = intervalOf(opts, query)
         if (ms === false) return
         timer = setTimeout(() => {
-          void query.fetch(optionsRef.current.queryFn)
+          void query.fetchWith(optionsRef.current)
         }, ms)
       }
     }
@@ -300,7 +339,7 @@ export function useQuery(options: AnyProps): AnyProps {
         query.state.status === 'success' &&
         !query.state.isInvalidated &&
         Date.now() - query.state.dataUpdatedAt < staleTime
-      if (!fresh) void query.fetch(optionsRef.current.queryFn)
+      if (!fresh) void query.fetchWith(optionsRef.current)
       else observer.schedule()
     }
     return () => {
@@ -327,7 +366,7 @@ export function useQuery(options: AnyProps): AnyProps {
     isError: s.status === 'error',
     isSuccess: s.status === 'success',
     dataUpdatedAt: s.dataUpdatedAt,
-    refetch: () => query.fetch(optionsRef.current.queryFn).then(() => ({ data: query.state.data })),
+    refetch: () => query.fetchWith(optionsRef.current).then(() => ({ data: query.state.data })),
     queryKey: options.queryKey
   }
 }
@@ -411,6 +450,8 @@ interface MockState {
   /** Answers `host.requestProfile(route, …)`; default: rejects (no per-route backend). */
   profileRequestHandler: (route: MockProfileRoute | string, method: string, params?: Record<string, unknown>) => unknown
   profileRequests: { route: MockProfileRoute | string; method: string; params?: Record<string, unknown> }[]
+  /** The query mock honours `retry`/`retryDelay` (timers, like the app); default off: an error shows at once. */
+  queryRetries: boolean
   /** Answers `ctx.rest`; default: rejects (no backend). */
   restHandler: (path: string, opts?: AnyProps) => unknown
   eventListeners: Map<string, Set<EventListener>>
@@ -456,6 +497,7 @@ function freshState(): MockState {
     profileRequestHandler: (_route, method) =>
       Promise.reject(Object.assign(new Error(`unknown method: ${method}`), { code: -32601 })),
     profileRequests: [],
+    queryRetries: false,
     restHandler: (path) => Promise.reject(new Error(`no rest handler for ${path}`)),
     eventListeners: new Map(),
     i18nBundles: new Map(),
@@ -648,12 +690,27 @@ function translate(pluginId: string, key: string, args: unknown[]): string {
   return key
 }
 
+/** Bumped on every bundle registration/removal (like the app's `$version`): a late registration re-renders. */
+const i18nVersion = atom(0)
+
+/** Merges bundles like the app (`mergeMessages`: nested objects merge, leaves are replaced). */
+function mergeMessages(base: AnyProps, overrides: AnyProps): AnyProps {
+  const out: AnyProps = { ...base }
+  for (const [key, value] of Object.entries(overrides)) {
+    const prev = out[key]
+    const isObj = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v)
+    out[key] = isObj(prev) && isObj(value) ? mergeMessages(prev as AnyProps, value as AnyProps) : value
+  }
+  return out
+}
+
 export function usePluginI18n(pluginId: string): (key: string, ...args: unknown[]) => string {
   const locale = useValue(sdkMock.locale)
-  // the translator changes identity when the language changes (like in the app)
-  const ref = useRef<{ locale: string; t: (key: string, ...args: unknown[]) => string } | null>(null)
-  if (!ref.current || ref.current.locale !== locale) {
-    ref.current = { locale, t: (key, ...args) => translate(pluginId, key, args) }
+  const version = useValue(i18nVersion)
+  // the translator changes identity when the language changes or a bundle lands (like in the app)
+  const ref = useRef<{ locale: string; version: number; t: (key: string, ...args: unknown[]) => string } | null>(null)
+  if (!ref.current || ref.current.locale !== locale || ref.current.version !== version) {
+    ref.current = { locale, version, t: (key, ...args) => translate(pluginId, key, args) }
   }
   return ref.current.t
 }
@@ -761,9 +818,13 @@ export function createMockCtx(pluginId = 'mock-plugin'): MockCtxHandle {
       register: (bundles: AnyProps) => {
         const prev = sdkMock.i18nBundles.get(pluginId) ?? {}
         const merged: AnyProps = { ...prev }
-        for (const [loc, tree] of Object.entries(bundles)) merged[loc] = { ...(prev[loc] ?? {}), ...(tree ?? {}) }
+        for (const [loc, tree] of Object.entries(bundles)) if (tree) merged[loc] = mergeMessages(prev[loc] ?? {}, tree)
         sdkMock.i18nBundles.set(pluginId, merged)
-        return track(() => sdkMock.i18nBundles.delete(pluginId))
+        i18nVersion.set(i18nVersion.get() + 1)
+        return track(() => {
+          sdkMock.i18nBundles.delete(pluginId)
+          i18nVersion.set(i18nVersion.get() + 1)
+        })
       },
       t: (key: string, ...args: unknown[]) => translate(pluginId, key, args),
       onLocaleChange: (listener: () => void) => track(sdkMock.locale.listen(() => listener())),
@@ -1080,5 +1141,6 @@ export function isSubmitEnter(event: { key?: string; isComposing?: boolean }): b
 }
 
 export function useI18n(): AnyProps {
-  return { t: {}, locale: sdkMock.locale.get() }
+  // reactive like the app's provider: a language switch re-renders its users
+  return { t: {}, locale: useValue(sdkMock.locale) }
 }

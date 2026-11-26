@@ -25,7 +25,8 @@ import {
 import { createBackground } from '../src/lib/background'
 import { QUEUE_RELEASE_KEY, QUEUE_WAITING_KEY, releaseQueue, snoozeQueue, type QueueRelease, type QueueWaiting } from '../src/lib/queue-release'
 import { ExtClient, chromeConnectionStore } from '../src/lib/client'
-import { EXT_STATE_EXAMPLE } from '../src/lib/stubs'
+import { queueView } from '../src/popup/queue-view'
+import { EXT_STATE_EXAMPLE } from './contract-examples'
 import { chromeFake } from './setup-chrome'
 import { FakeNet, errorBody, type FakeResponse } from './setup-net'
 
@@ -228,7 +229,7 @@ async function world(opts: WorldOpts = {}) {
      * "Run now" for every approved item first (the release the popup writes).
      */
     async tick() {
-      if (!opts.manual) await releaseQueue([...items.keys()], Date.now())
+      if (!opts.manual) await releaseQueue([...items.values()].map((x) => x.item), Date.now())
       await bg.refreshState()
       await mod.idle()
     }
@@ -394,20 +395,28 @@ describe('one at a time, pause, cap', () => {
     await w.bg.refreshState()
     await w.mod.idle()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    // every request is sealed: WebCrypto settles off the faked timers, so the clock moves in 10 ms steps with a
+    // real turn of the event loop between them
+    const advance = async (ms: number) => {
+      for (let t = 0; t < ms; t += 10) {
+        await vi.advanceTimersByTimeAsync(10)
+        await new Promise((r) => (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate(() => r(undefined)))
+      }
+    }
     try {
       const running = () => w.posts.filter((p) => p.status === 'running').map((p) => p.id)
-      await releaseQueue(['q_1', 'q_2'])
+      await releaseQueue([item(1), item(2)])
       void w.bg.refreshState()
-      await vi.advanceTimersByTimeAsync(300)
+      await advance(300)
       expect(w.executed).toHaveLength(1)
       expect(running()).toEqual(['q_1'])
-      await vi.advanceTimersByTimeAsync(4000)
+      await advance(4000)
       expect(w.executed).toHaveLength(1)
       expect(running()).toEqual(['q_1'])
-      await vi.advanceTimersByTimeAsync(1000)
+      await advance(1000)
       expect(running()).toEqual(['q_1', 'q_2'])
       expect(w.executed).toHaveLength(2)
-      await vi.advanceTimersByTimeAsync(10_000)
+      await advance(10_000)
       expect(w.executed).toHaveLength(2)
       expect(w.sleeps).toEqual([]) // real pause, not the injected one
     } finally {
@@ -425,7 +434,7 @@ describe('one at a time, pause, cap', () => {
         return { status: 'done', error: null }
       }
     })
-    await releaseQueue(['q_1', 'q_2'])
+    await releaseQueue([item(1), item(2)])
     await w.bg.refreshState()
     await w.bg.refreshState()
     await w.bg.refreshState()
@@ -713,7 +722,7 @@ describe('visible tab, focus and progress', () => {
   })
 })
 
-describe('a human click before each round ("Run now")', () => {
+describe('a human click releases the listed queue ("Run now", up to 100 ids, 2 hours)', () => {
   const waiting = () => chromeFake().session.get(QUEUE_WAITING_KEY) as QueueWaiting | undefined
   const release = () => chromeFake().session.get(QUEUE_RELEASE_KEY) as QueueRelease | undefined
   const state = async (w: Awaited<ReturnType<typeof world>>) => {
@@ -737,14 +746,14 @@ describe('a human click before each round ("Run now")', () => {
   it('"Run now" releases exactly the listed ids; an item approved afterwards waits for a new click', async () => {
     const w = await world({ items: [item(1), item(2)], manual: true })
     await state(w)
-    await releaseQueue(waiting()!.items.map((i) => i.id))
+    await releaseQueue(waiting()!.items)
     // approved after the click (also older than nothing: it is just not in the list the user saw)
     const late = item(3)
     w.items.set(late.id, { item: late, status: 'approved' })
     await state(w)
     expect(w.executed.map((e) => e.payload.queue_id)).toEqual(['q_1', 'q_2'])
     expect(w.items.get('q_3')!.status).toBe('approved')
-    expect(release()?.ids ?? []).toEqual([]) // used up
+    expect(release()?.items ?? []).toEqual([]) // used up
     expect(waiting()?.items.map((i) => i.id)).toEqual(['q_3'])
     expect(w.fake.badge.text).toBe('1')
     await state(w)
@@ -754,20 +763,59 @@ describe('a human click before each round ("Run now")', () => {
   it('an item the server hands out first but that the user never saw stops the round before any click', async () => {
     const w = await world({ items: [item(1)], manual: true })
     await state(w)
-    await releaseQueue(['q_1'])
+    await releaseQueue([item(1)])
     // written straight into the database with an old approval: it comes out first
     w.setGet(() => ({ body: { ok: true, data: { items: [item(0)], channels: {} } } }))
     await state(w)
     expect(w.executed).toHaveLength(0)
     expect(w.posts).toHaveLength(0)
-    expect(release()?.ids).toEqual(['q_1'])
+    expect(release()?.items.map((i) => i.id)).toEqual(['q_1'])
+  })
+
+  it('the server hands out a released id with another channel: not run, the click no longer covers it (C-11)', async () => {
+    const w = await world({ items: [item(1)], manual: true })
+    await state(w)
+    await releaseQueue([{ id: 'q_1', channel_id: uc(1), action: 'unsubscribe' }])
+    const swapped = { ...item(1), channel_id: uc(2) }
+    w.setGet(() => ({ body: { ok: true, data: { items: [swapped], channels: {} } } }))
+    await state(w)
+    expect(w.executed).toHaveLength(0)
+    expect(w.posts).toHaveLength(0)
+    expect(release()?.items ?? []).toEqual([])
+    expect(await ledger()).toEqual({}) // skipped, not burned: a new click on what the server shows now can run it
+    // the next round still does not run it without a new click
+    w.setGet(null)
+    await state(w)
+    expect(w.executed).toHaveLength(0)
+    // a new click on what the server says now runs it, once
+    await releaseQueue([{ id: 'q_1', channel_id: uc(2), action: 'unsubscribe' }])
+    w.setGet(() => ({ body: { ok: true, data: { items: [swapped], channels: {} } } }))
+    await state(w)
+    expect(w.executed.map((e) => e.payload.channel_id)).toEqual([uc(2)])
+  })
+
+  it('the server hands out a released id with another action: not run (C-11)', async () => {
+    const w = await world({ items: [item(1)], manual: true })
+    await state(w)
+    await releaseQueue([{ id: 'q_1', channel_id: uc(1), action: 'unsubscribe' }])
+    w.setGet(() => ({ body: { ok: true, data: { items: [item(1, 'resubscribe')], channels: {} } } }))
+    await state(w)
+    expect(w.executed).toHaveLength(0)
+    expect(w.posts).toHaveLength(0)
+    expect(release()?.items ?? []).toEqual([])
+    await releaseQueue([{ id: 'q_1', channel_id: uc(1), action: 'resubscribe' }])
+    await state(w)
+    expect(w.executed.map((e) => e.payload.action)).toEqual(['resubscribe'])
   })
 
   it('a release written anywhere but chrome.storage.session (where content scripts cannot write) is ignored', async () => {
     const w = await world({ items: [item(1)], manual: true })
     await chrome.storage.local.set({ [QUEUE_RELEASE_KEY]: { ids: ['q_1'], at: Date.now() } })
+    // a content script cannot even ask: queue.resume is popup-only (B24)
     const r = await w.bg.router.dispatch({ type: 'queue.resume', payload: { ids: ['q_1'] } }, { id: chrome.runtime.id, tab: { id: 5 } as chrome.tabs.Tab })
-    expect(r.ok).toBe(true)
+    expect(r).toMatchObject({ ok: false, error: { code: 'origin_forbidden', reason: 'sender' } })
+    // and from the popup, the release written to storage.local still does not count
+    expect((await w.bg.router.dispatch({ type: 'queue.resume', payload: { ids: ['q_1'] } })).ok).toBe(true)
     await state(w)
     expect(w.executed).toHaveLength(0)
     expect(w.fake.sessionAccessLevels).toEqual([]) // never opened to content scripts
@@ -776,7 +824,7 @@ describe('a human click before each round ("Run now")', () => {
   it('closing the browser or reloading the extension drops the release (session storage is cleared)', async () => {
     const w = await world({ items: [item(1)], manual: true })
     await state(w)
-    await releaseQueue(['q_1'])
+    await releaseQueue([item(1)])
     w.fake.session.clear()
     await state(w)
     expect(w.executed).toHaveLength(0)
@@ -785,7 +833,7 @@ describe('a human click before each round ("Run now")', () => {
   it('an old release expires', async () => {
     const w = await world({ items: [item(1)], manual: true })
     await state(w)
-    await releaseQueue(['q_1'], Date.now() - 3 * 3600_000)
+    await releaseQueue([item(1)], Date.now() - 3 * 3600_000)
     await state(w)
     expect(w.executed).toHaveLength(0)
   })
@@ -808,13 +856,69 @@ describe('a human click before each round ("Run now")', () => {
     const many = Array.from({ length: ROUND_CAP + 2 }, (_, i) => item(i + 1))
     const w = await world({ items: many, manual: true })
     await state(w)
-    await releaseQueue(waiting()!.items.map((i) => i.id))
+    await releaseQueue(waiting()!.items)
     await state(w)
     expect(w.executed).toHaveLength(ROUND_CAP)
-    expect(release()?.ids).toHaveLength(2)
+    expect(release()?.items).toHaveLength(2)
     await resumeQueue()
     await state(w)
     expect(w.executed).toHaveLength(ROUND_CAP + 2)
     expect(new Set(w.executed.map((e) => e.payload.queue_id)).size).toBe(ROUND_CAP + 2)
+  })
+})
+
+describe('service worker restart: a finished round keeps its time', () => {
+  const HOUR = 3600_000
+  function finishedRound(updatedAt: number): QueueProgress {
+    return {
+      state: 'idle',
+      action: 'resubscribe',
+      index: 1,
+      total: 1,
+      channel_id: null,
+      channel_title: null,
+      done: 1,
+      failed: 0,
+      last: { queue_id: 'q_old', status: 'done', error: null },
+      consecutive_failures: 0,
+      hold_reason: null,
+      hold_until: null,
+      started_at: updatedAt - 60_000,
+      updated_at: updatedAt,
+      message: '',
+      tab_id: null,
+      origin_tab_id: null,
+      current: null
+    }
+  }
+  const view = (run: QueueProgress | undefined) =>
+    queueView({ run: run ?? null, ctl: null, ledger: null, pending: null, now: Date.now(), stopRequested: false, resuming: false })
+
+  it('a round that finished 25 hours ago: recovery writes nothing, updated_at stays, the card is not shown', async () => {
+    const old = finishedRound(Date.now() - 25 * HOUR)
+    await chrome.storage.local.set({ [QUEUE_RUN_KEY]: old })
+    const writes: unknown[] = []
+    const set = chrome.storage.local.set.bind(chrome.storage.local)
+    vi.spyOn(chrome.storage.local, 'set').mockImplementation(((items: Record<string, unknown>) => {
+      if (QUEUE_RUN_KEY in items) writes.push(items[QUEUE_RUN_KEY])
+      return set(items)
+    }) as typeof chrome.storage.local.set)
+    const w = await world({ items: [] })
+    await w.mod.idle()
+    expect(writes).toEqual([])
+    expect((await progress())?.updated_at).toBe(old.updated_at)
+    expect(view(await progress())).toBeNull()
+  })
+
+  it('a round the service worker left half done: the repair is written, at the repair time', async () => {
+    const before = Date.now()
+    const left = { ...finishedRound(before - 25 * HOUR), state: 'running' as const, current: null, tab_id: 77 }
+    await chrome.storage.local.set({ [QUEUE_RUN_KEY]: left })
+    const w = await world({ items: [] })
+    await w.mod.idle()
+    const now = await progress()
+    expect(now?.state).toBe('idle')
+    expect(now?.tab_id).toBeNull()
+    expect(now?.updated_at).toBeGreaterThanOrEqual(before)
   })
 })

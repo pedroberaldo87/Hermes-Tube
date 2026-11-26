@@ -58,8 +58,6 @@ from tube_pkg.core.types import (
 
 log = logging.getLogger(__name__)
 
-ENV_DB_PATH = "TUBE_DB_PATH"
-"""Database path outside Hermes (tests, scripts)."""
 MIN_BUSY_TIMEOUT_MS = 5000
 """Minimum ``busy_timeout`` (gateway, plugin host, scripts and ``hermes chat`` on the same file)."""
 LOCK_TIMEOUT_S = 60.0
@@ -89,9 +87,10 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+-- base version 1: core/db.py runs migrate_2.. on top, up to SCHEMA_VERSION
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1');
 
--- folders · TaxonomyService · nested folders
+-- folders · TaxonomyService · nested folders; `favorite` since schema 3 (migrate_3 adds it last)
 CREATE TABLE IF NOT EXISTS folders (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL CHECK (length(trim(name)) > 0),
@@ -99,6 +98,7 @@ CREATE TABLE IF NOT EXISTS folders (
     color      TEXT,
     sort       INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
+    favorite   INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
     CHECK (parent_id IS NULL OR parent_id <> id)
 );
 CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders (parent_id, sort);
@@ -124,7 +124,9 @@ CREATE TABLE IF NOT EXISTS channels (
     videos_per_week REAL,
     shorts_ratio    REAL CHECK (shorts_ratio IS NULL OR (shorts_ratio >= 0 AND shorts_ratio <= 1)),
     ai_note         TEXT,
-    updated_at      INTEGER
+    updated_at      INTEGER,
+    title_custom    INTEGER NOT NULL DEFAULT 0 CHECK (title_custom IN (0, 1))
+                    -- 1 = the user edited the title: RSS and sync leave it alone (schema 4)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_channels_handle ON channels (handle) WHERE handle IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_channels_folder ON channels (folder_id);
@@ -456,7 +458,61 @@ def migrate_2(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
-_ALL_MIGRATIONS: list[Migration] = [migrate_1, migrate_2]
+FOLDER_FAVORITE_SQL = (
+    "ALTER TABLE folders ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1))"
+)
+"""Favorite folders (``migrate_3``); same column definition as ``SCHEMA_SQL``."""
+
+
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def migrate_3(conn: sqlite3.Connection) -> None:
+    """v2 → v3: ``folders.favorite`` (additive, idempotent: only when the column is missing).
+    Existing folders come out as not favorite."""
+    if not _has_column(conn, "folders", "favorite"):
+        conn.execute(FOLDER_FAVORITE_SQL)
+
+
+CHANNEL_TITLE_CUSTOM_SQL = (
+    "ALTER TABLE channels ADD COLUMN title_custom INTEGER NOT NULL DEFAULT 0"
+    " CHECK (title_custom IN (0, 1))"
+)
+"""A title the user edited (``migrate_4``); same column definition as ``SCHEMA_SQL``."""
+
+
+def migrate_4(conn: sqlite3.Connection) -> None:
+    """v3 → v4: ``channels.title_custom`` (additive, idempotent: only when the column is
+    missing). Existing channels come out as not edited: the feed keeps updating their title."""
+    if not _has_column(conn, "channels", "title_custom"):
+        conn.execute(CHANNEL_TITLE_CUSTOM_SQL)
+
+
+def migrate_5(conn: sqlite3.Connection) -> None:
+    """v4 → v5: English stored defaults (plan B26, decision D8). Data only, idempotent:
+
+    - a built-in tab whose name is still the 0.1.0 default (``tabs.LEGACY_BUILTIN_NAMES``) gets
+      the English one; a name the user changed stays. Ids do not change (already English).
+    - routine marks ``routine.<0.1.0 key>.mark``/``.pending`` move to the English key
+      (``T.LEGACY_ROUTINE_KEYS``); when the new key already has a value, it wins and the old row
+      is only deleted (a 0.1.0 script that ran after the move never rewinds a mark).
+    """
+    from tube_pkg.core import tabs  # the tabs SQL stays in its owner
+    from tube_pkg.core.types import LEGACY_ROUTINE_KEYS
+
+    tabs.rename_legacy_builtin_names(conn)
+    for old_key, new_key in LEGACY_ROUTINE_KEYS:
+        for suffix in ("mark", "pending"):
+            old_row, new_row = f"routine.{old_key}.{suffix}", f"routine.{new_key}.{suffix}"
+            conn.execute(
+                "INSERT OR IGNORE INTO meta (key, value) SELECT ?, value FROM meta WHERE key = ?",
+                (new_row, old_row),
+            )
+            conn.execute("DELETE FROM meta WHERE key = ?", (old_row,))
+
+
+_ALL_MIGRATIONS: list[Migration] = [migrate_1, migrate_2, migrate_3, migrate_4, migrate_5]
 
 MIGRATIONS: list[Migration] = _ALL_MIGRATIONS[:SCHEMA_VERSION]
 """``MIGRATIONS[n - 1]`` migrates to version ``n``. ``len(MIGRATIONS) == SCHEMA_VERSION``."""
@@ -496,9 +552,28 @@ def _write_version(conn: sqlite3.Connection, version: int) -> None:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """Versioned migrations, then the additive steps not versioned yet."""
+    """Versioned migrations, then the additive steps not versioned yet, then the retired ``meta``
+    keys."""
     _migrate_versioned(conn)
     _apply_pending(conn)
+    _drop_retired_meta(conn)
+
+
+RETIRED_META_KEYS: tuple[str, ...] = ("ext_remote",)
+"""``meta`` keys an earlier version wrote and nothing reads any more (a withdrawn build kept the
+state of a feature that no longer exists under ``ext_remote``). Deleted on open, without a schema
+bump."""
+
+
+def _drop_retired_meta(conn: sqlite3.Connection) -> None:
+    """Deletes ``RETIRED_META_KEYS`` from ``meta``; a no-op (and no write) when none is there."""
+    marks = ", ".join("?" for _ in RETIRED_META_KEYS)
+    found = conn.execute(
+        f"SELECT 1 FROM meta WHERE key IN ({marks}) LIMIT 1", RETIRED_META_KEYS
+    ).fetchone()
+    if found is None:
+        return  # common path: nothing to do, no write lock
+    conn.execute(f"DELETE FROM meta WHERE key IN ({marks})", RETIRED_META_KEYS)
 
 
 def _missing_tables(conn: sqlite3.Connection, names: Sequence[str]) -> list[str]:
@@ -573,7 +648,7 @@ def _apply_pragmas(conn: sqlite3.Connection, *, force_wal: bool) -> None:
     if force_wal and mode not in ("wal", "memory"):
         mode = str(conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]).lower()
         if mode != "wal":
-            log.warning("SQLite recusou journal_mode=WAL (ficou %s)", mode)
+            log.warning("SQLite refused journal_mode=WAL (left as %s)", mode)
     elif mode not in ("wal", "memory"):
         log.warning("database opened without WAL (journal_mode=%s), kept as is", mode)
 
@@ -775,12 +850,12 @@ def from_connection(conn: sqlite3.Connection, *, force_wal: bool = False) -> Sql
 
 
 def resolve_path(path: str | os.PathLike[str] | None = None) -> str:
-    """Explicit *path*, else ``TUBE_DB_PATH``; absolute path (or ``:memory:``)."""
-    raw = os.fspath(path) if path is not None else os.environ.get(ENV_DB_PATH, "").strip()
+    """*path* as an absolute path (or ``:memory:``). Required: the environment is never read
+    (plan B4); inside Hermes use ``adapters/storage.open_db``."""
+    raw = os.fspath(path).strip() if path is not None else ""
     if not raw:
         raise RuntimeError(
-            f"database path missing: pass path=... or set {ENV_DB_PATH} "
-            "(inside Hermes use adapters/storage.open_db)"
+            "database path missing: pass path=... (inside Hermes use adapters/storage.open_db)"
         )
     if raw == MEMORY:
         return MEMORY
@@ -788,7 +863,7 @@ def resolve_path(path: str | os.PathLike[str] | None = None) -> str:
 
 
 def build(*, path: str | None = None) -> Db:
-    """Open (creating if needed) the database at *path* or ``TUBE_DB_PATH``, with WAL,
+    """Open (creating if needed) the database at *path* (required), with WAL,
     ``busy_timeout`` ≥ 5 s, ``foreign_keys=ON`` and a migrated schema. No Hermes; no network,
     no thread."""
     target = resolve_path(path)
@@ -804,13 +879,13 @@ def schema_version(db: Db) -> int:
 assert len(MIGRATIONS) == SCHEMA_VERSION, "MIGRATIONS out of sync with SCHEMA_VERSION"
 
 __all__ = [
-    "ENV_DB_PATH",
     "MIGRATIONS",
     "MIN_BUSY_TIMEOUT_MS",
     "PENDING_MIGRATIONS",
     "PENDING_TABLES",
     "PLAYLISTS_SQL",
     "PLAYLIST_TABLES",
+    "RETIRED_META_KEYS",
     "SCHEMA_SQL",
     "SqliteDb",
     "build",
@@ -818,6 +893,9 @@ __all__ = [
     "from_connection",
     "migrate_1",
     "migrate_2",
+    "migrate_3",
+    "migrate_4",
+    "migrate_5",
     "resolve_path",
     "schema_version",
     "split_sql",

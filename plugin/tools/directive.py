@@ -83,14 +83,14 @@ def _session_value(name: str) -> str:
 
 def session_platform(kwargs: Mapping[str, Any] | None = None) -> tuple[str, str]:
     """``(platform, source)`` of the session that called the tool, lowercase. An explicit
-    ``platform`` in the call *kwargs* (if Hermes ever passes one) wins over the session variable."""
+    ``platform`` in the call *kwargs* (if Hermes ever passes one) wins over the session variable.
+
+    The process-wide ``HERMES_PLATFORM`` is never read (plan C8): one gateway process serves many
+    sessions, so only the calling session's value says where the answer goes. ``_session_value``
+    already falls back to the process environment outside Hermes."""
     given = (kwargs or {}).get("platform")
     platform = given if isinstance(given, str) else ""
-    platform = (
-        platform
-        or os.environ.get("HERMES_PLATFORM", "")
-        or _session_value("HERMES_SESSION_PLATFORM")
-    )
+    platform = platform or _session_value("HERMES_SESSION_PLATFORM")
     source = _session_value("HERMES_SESSION_SOURCE")
     return platform.strip().lower(), source.strip().lower()
 

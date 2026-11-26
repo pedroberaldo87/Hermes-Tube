@@ -10,7 +10,7 @@ Remember that channel you liked that stopped showing up in your feed?<br>And all
 
 **English** · [Português](README.pt-BR.md)
 
-[![GitHub stars](https://img.shields.io/github/stars/pedroberaldo87/hermes-tube?style=for-the-badge&logo=github)](https://github.com/pedroberaldo87/hermes-tube/stargazers)
+[![GitHub stars](https://img.shields.io/github/stars/pedroberaldo87/Hermes-Tube?style=for-the-badge&logo=github)](https://github.com/pedroberaldo87/Hermes-Tube/stargazers)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 ![Hermes Agent ≥ 0.23.1](https://img.shields.io/badge/Hermes%20Agent-%E2%89%A5%200.23.1-blueviolet?style=for-the-badge)
 ![Chrome 120+, Manifest V3](https://img.shields.io/badge/Chrome-120%2B%20%C2%B7%20Manifest%20V3-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white)
@@ -59,7 +59,7 @@ Remember that channel you liked that stopped showing up in your feed?<br>And all
 | Add a page to Hermes Desktop, tools for the agent, a `/tube` command and optional routines | Unsubscribe on its own: the AI, the tools and the routines only build lists |
 | Touch your YouTube account only through a Chrome extension that you load | Use a cloud, an account, an API key of its own or telemetry |
 | Work in English and Brazilian Portuguese | Download videos |
-| Help most if you already use Hermes with a model set up | Come from the Chrome Web Store yet: the plugin ships the extension |
+| Help most if you already use Hermes with a model set up | Come from the Chrome Web Store: the plugin ships the extension |
 
 > [!WARNING]
 > HermesTube does not use the official YouTube API. YouTube's Terms of Service may not allow this kind of automated access: use it at your own risk.
@@ -148,7 +148,7 @@ Remember that channel you liked that stopped showing up in your feed?<br>And all
 <h3>Mirrored in your browser</h3>
 <p>Your folders, in Hermes and on youtube.com.</p>
 <ul><li>Edit your folders from the bar, with Undo</li><li>A card on channel pages to follow or file</li></ul>
-<p><kbd>Desktop</kbd> <kbd>Extension</kbd> <kbd>New in 0.2.0</kbd></p>
+<p><kbd>Desktop</kbd> <kbd>Extension</kbd> <kbd>Since 0.2.1</kbd></p>
 </td>
 <td width="50%" valign="top">
 <p align="center">
@@ -194,15 +194,37 @@ Remember that channel you liked that stopped showing up in your feed?<br>And all
 - The bar on youtube.com goes in YouTube's menu, docks on the right or stays hidden, collapses, and opens with a keyboard shortcut. You choose its place in the bar, in the extension's popup or in Hermes, under In the browser.
 - Edit mode in the bar: reorder folders, move channels and mark favorites, with Undo.
 - A card on channel pages to follow the channel in HermesTube, mark it as a favorite or put it in a folder; on video pages, also Watch later and Add to playlist.
-- Hermes warns when a connected browser still runs an older copy of the extension.
+- Hermes tells you when the browser is using extension files that differ from those included with the plugin, even if the version number matches.
 - English and Brazilian Portuguese for `/tube`, the routines, the extension and the names the AI writes. The Desktop pages follow the app and are in English today.
+
+**In 0.2.2**
+
+- A browser on another computer of the same local network: turn on **Another computer** in the pairing screen, download the extension as a zip, and pair it with the address and the code Hermes shows. Hermes lists first the address this computer uses on its network, and the others below it. Off by default.
+- Every request of the extension is signed and its body and answer encrypted (a sealed channel); the token reaches the browser encrypted at pairing. Your pairing from an earlier version keeps working.
+- No automation blueprints any more: jobs you made from them stay in Hermes's cron until you remove them, and `tube_status` lists them.
+- The cache cleanup (finished AI jobs, expired searches, unsaved previews) runs for everyone, once a day.
+
+**Hardening in 0.2.1**
+
+- Cleanup is approved only in Hermes Desktop or at the `/tube cleanup` prompt of the local Hermes CLI. On Telegram and other chat apps, `/tube cleanup` only lists.
+- The extension records nothing before pairing and keeps its token where youtube.com cannot read it.
+- A daily maintenance job trims old jobs, searches, previews and history.
+- Routine names are English (`hermes-tube-morning-digest` and the others). Jobs from 0.1.0 are renamed the first time `/tube routines` runs.
 
 **What has been run end to end**
 
-- **In real Chrome on macOS, on one signed-in YouTube account with the interface in Brazilian Portuguese and one to three subscriptions:** reading subscriptions, unsubscribing and resubscribing through the extension, and, for 0.2.0, the bar in its three places, collapsing it, its keyboard shortcut, Edit mode with reordering and Undo, favorites and Only favorites, the channel card (follow, favorite, move, new folder), History with the undo of a change made in the browser, and Export backup.
-- **On one real Telegram chat:** `/tube` status and tabs, triage with its buttons, cleanup with an empty list, installing the routines, and the morning digest message.
-- **Not yet run in a real app:** Import backup, drag and drop in the bar, typing a folder name with an input method editor (IME), and Windows.
-- **Built and covered by automated tests but not yet run end to end either:** the other four routines' messages, `/tube topic` on Telegram, the video cards in the Desktop chat, adding a channel by link, other YouTube interface languages and long subscription lists.
+- **0.2.2, in Google Chrome 158 on macOS, on one real signed-in YouTube account, with the plugin installed from scratch through Hermes Desktop's Install from Git:**
+  - On the same Mac: the folder dragged onto the Extensions page; the extension connected by itself with the invitation, read 882 channels and showed the bar in YouTube's menu.
+  - On a second Mac of the same local network: **Another computer** turned on, the zip saved with **Download the extension (.zip)**, the folder loaded, and pairing with the first address Hermes listed and the code; then the same 882 channels read in that browser and the bar on youtube.com.
+  - On both: after Hermes restarted, the extension reconnected by itself once the HermesTube page was open in Desktop; removing the extension disconnected its device in Hermes.
+  - The extension's own client also sent 70 sealed requests with a body and 8 in parallel.
+  - Not run in 0.2.2: a second computer on Windows or Linux.
+- **0.2.1, in Google Chrome 158 on macOS, on one real signed-in YouTube account with the interface in Brazilian Portuguese:** installing the plugin from its repository with Hermes open; Set up the extension, after which the extension connected by itself with the invitation in its folder, in under 10 seconds, with no code to type; nothing recorded before that, then the subscriptions read without a click (879 channels, not yet compared with the count YouTube shows); a cleanup list, then unsubscribing from one channel and resubscribing to it through the extension, each released with Run now; the bar in YouTube's menu, showing a channel as subscribed; and an update with the same version number but other files: Hermes saw that the folder held older files, offered **Update the files**, and after **Reload** on the HermesTube card the browser reported the new files.
+- **Earlier versions, in real Chrome on macOS, on one signed-in YouTube account with the interface in Brazilian Portuguese:** reading subscriptions (one to three in 0.1.0, 877 in 0.2.0); unsubscribing and resubscribing through the extension with one to three subscriptions (0.1.0 and 0.2.0); and, for 0.2.0, the bar in its three places, collapsing it, its keyboard shortcut, Edit mode with reordering and Undo, favorites and Only favorites, the channel card (follow, favorite, move, new folder), History with the undo of a change made in the browser, and Export backup.
+- **On one real Telegram chat, for 0.1.0:** `/tube` status and tabs, triage with its buttons, cleanup with an empty list, installing the routines, and the morning digest message.
+- **Not yet run on a real computer in 0.2.1, covered by automated tests:** the bar's other parts (its shortcut, Edit mode, favorites, the channel card), a setting changed in Hermes showing in the bar, and `/tube` on Telegram.
+- **Not yet run in a real app:** Import backup, drag and drop in the bar, typing a folder name with an input method editor (IME), the update page's folder button in Chrome, updating in Edge, Brave, Vivaldi, Opera and Arc, Linux with a screen, and Windows.
+- **Built and covered by automated tests but not yet run end to end either:** the other four routines' messages, `/tube topic` on Telegram, the video cards in the Desktop chat, adding a channel by link and other YouTube interface languages.
 - Treat all of them as experimental.
 
 </details>
@@ -215,28 +237,30 @@ Remember that channel you liked that stopped showing up in your feed?<br>And all
 | **A model** set up in Hermes | only for the AI features |
 | **A Chromium browser** signed in to YouTube | Chrome 120 or newer, Edge, Brave, Vivaldi, Opera, Arc |
 | **macOS or Linux** | Windows: looking for testers |
+| **One computer, or two on the same local network** | the browser with the extension on the computer where Hermes runs, or on another one of the same local network (**Another computer** in the pairing screen) |
 | **git** | the install clones the repository |
-
-> [!IMPORTANT]
-> Install HermesTube in the Hermes on the computer where your browser is: the extension only talks to the Hermes on its own computer.
 
 1. **Install the plugin.**
 
    ```bash
-   hermes plugins install pedroberaldo87/hermes-tube/plugin --enable
+   hermes plugins install pedroberaldo87/Hermes-Tube/plugin --enable
    ```
 
-   Hermes warns that this is a "custom (unreviewed) source": expected for a plugin installed from a repository.
+   Hermes warns that this is a "custom (unreviewed) source": expected for a plugin installed from a repository. In Hermes Desktop, Plugins > Install from Git does the same, with no restart.
 
-2. **Open HermesTube** in the sidebar: load the demo, paste a channel or connect the extension.
+2. **Open HermesTube** in the sidebar: load the demo, paste a channel or choose Connect the browser extension.
 
-3. **Set up the extension.** Press **Set up the extension**, then turn on Developer mode in your browser and drag the folder onto its Extensions page.
+3. **Install the extension.** It does not come from the Chrome Web Store: the plugin ships it. Press **Set up the extension**. Hermes puts a `HermesTube Extension` folder in your home folder and opens the browser's Extensions page. Turn on Developer mode and drag the folder onto the page.
 
-4. **Pair it.** Type the 6-digit code from Hermes into the tab the extension opens, and press Connect.
+4. **It connects by itself** with a one-time invitation inside the folder, then reads your subscriptions. If it asks for a code, open **Connect another way** in Hermes.
+
+5. **A browser on another computer?** In the pairing screen, turn on **Another computer** and press **Download the extension (.zip)**. On that computer, unzip it and load the folder the same way, then in the extension open **Connect another way** and type the address and port and the code Hermes shows. Hermes lists first the address this computer uses on its network; if that one doesn't connect, try the others listed below it.
 
 <p align="center">
-<img src="docs/screenshots/connect-pairing.png" alt="HermesTube's connect screen with sample data: a pairing code to type into the browser extension, and the three steps (open the extension, reading your subscriptions, ready)" width="620">
+<img src="docs/screenshots/connect-pairing.png" alt="HermesTube's connect screen with sample data: the Set up the extension steps, the wait for the extension to connect by itself, and the three steps (load the extension in Chrome, reading your subscriptions, ready)" width="620">
 </p>
+
+**Updates.** When a new version ships, Hermes shows a notice at the top of Subscriptions. Coming from 0.1, press **Update the extension** in the notice, then **Reload** on the HermesTube card in the browser. From 0.2.1 on, the extension's popup and its bar on YouTube also show **Update**: click it, drop the `HermesTube Extension` folder onto the page that opens (or choose it with the button), and click **Save changes** when Chrome asks. Chrome asks on every update; keep Developer mode on.
 
 - The full guide, with troubleshooting and how to remove everything, is in [docs/user/install.md](docs/user/install.md).
 - To remove the plugin: `hermes plugins remove hermes-tube` (remove the routines first if you installed them).
@@ -246,15 +270,14 @@ Remember that channel you liked that stopped showing up in your feed?<br>And all
 
 **The steps in full**
 
-- If your Hermes Desktop is connected to a gateway on another computer, switch it to This device before you open HermesTube.
-- Set up the browser extension: in HermesTube choose "Connect the browser extension", pick your browser if Hermes found more than one, and press **Set up the extension**.
-- The plugin ships the extension built; Hermes copies it to a `HermesTube Extension` folder in your home folder and opens that browser's Extensions page and the folder.
-- The browser then needs two clicks from you: turn on Developer mode, and drag the folder onto the page (or choose Load unpacked and pick it).
-- The screen always shows these steps, the address and the folder path with copy buttons, so you can also do it by hand; if you get stuck, **Ask Hermes to help** opens a chat with a ready request that you read and send.
-- Later, the same button updates the extension.
+- In HermesTube choose "Connect the browser extension", pick your browser if Hermes found more than one and press **Set up the extension**.
+  - The plugin ships the extension built; Hermes copies it, with a one-time invitation, to a `HermesTube Extension` folder in your home folder and opens that browser's Extensions page and the folder.
+  - On the Extensions page, turn on Developer mode, and drag the folder onto the page (or choose Load unpacked and pick it).
+  - The screen always shows these steps, the address and the folder path with copy buttons; if you get stuck, **Ask Hermes to help** opens a chat with a ready request that you read and send.
+- The extension connects by itself with the invitation (single use, 30 minutes). If it asks for a code, open **Connect another way** in Hermes: a 6-digit code (5 minutes, single use) to type in the extension.
+- To update from 0.2.1 on, click **Update** in the extension. Drop the `HermesTube Extension` folder onto the page that opens, or choose it with the button (for a folder Hermes wrote, the page shows where it is). Then click **Save changes**; Chrome asks on every update.
+- The other way, and the one to use coming from 0.1: the button of the Hermes notice (**Update the extension** or **Update another way**) rewrites the folder; then press Reload on the HermesTube card in `chrome://extensions`.
 - If you are updating from 0.1, restart Hermes once ([how to update](docs/user/install.md#updating)).
-- Pair it: on the same screen a 6-digit code appears (valid for 5 minutes, single use).
-- Type it in the tab the extension opens when it is loaded (or in its popup) and press Connect.
 
 **If something does not show up**
 
@@ -262,8 +285,11 @@ Remember that channel you liked that stopped showing up in your feed?<br>And all
 - Without `--enable`, answer yes to "Enable now?", or switch the plugin on in Hermes Desktop under Capabilities → Plugins.
 - If HermesTube does not show up in the Desktop sidebar, open Capabilities → Plugins and turn on the Desktop switch of the HermesTube row.
 - If the tools or `/tube` do not show up, restart the gateway: `hermes gateway restart`.
-- If it goes wrong: "The plugin isn't on in …" (in the side panel or on the main screen), or a connect dialog that says you're connected to another computer, means the Desktop is on a profile or a gateway without the plugin.
-- Switch the Desktop to This device, go back to the profile where you installed it, or turn the plugin on in Capabilities → Plugins.
+- If the extension says Hermes is closed after a restart, open the HermesTube page in Desktop: the plugin's server comes back and the extension reconnects by itself.
+- "The plugin isn't on in …" (in the side panel or on the main screen) means the Desktop is on a profile without the plugin: go back to the profile where you installed it, or turn the plugin on in Capabilities → Plugins.
+- "HermesTube is not installed on the Hermes this window is connected to" means that Hermes has no plugin: install it there, or switch the connection.
+- If every YouTube request fails with "non-public address", your system answers YouTube's names with addresses in `198.18.0.0/15`, which the plugin refuses by default. Add `security.fake_ip_ranges: [198.18.0.0/15]` to the profile's `config.yaml`.
+- After an update, an open HermesTube screen may say "HermesTube was updated. To use the new version, open the command palette and run “Reload desktop plugins”." Do that.
 
 **Requirements in detail**
 
@@ -271,8 +297,8 @@ Remember that channel you liked that stopped showing up in your feed?<br>And all
   - `hermes --version` shows yours; the [Hermes docs](https://hermes-agent.nousresearch.com/docs) say how to install or update it.
 - An AI model set up in Hermes for the AI features (organize, cleanup reasons, topic tabs, the folder summary routine).
   - Everything else works without one.
-- For the extension: a Chromium browser on the same computer as Hermes, signed in to YouTube — Chrome 120 or newer, Edge, Brave, Chromium, Vivaldi, Opera or (on macOS) Arc.
-  - Day-to-day testing is in Chrome on macOS; the install guide says what has been tried on each system.
+- For the extension: a Chromium browser signed in to YouTube — Chrome 120 or newer, Edge, Brave, Chromium, Vivaldi, Opera or (on macOS) Arc.
+  - Day-to-day testing is in Chrome on macOS; the install guide says what has been tried on each system. Updating from the extension has run only in Chrome on macOS.
 - Systems: macOS (day to day) and Linux (run in a Debian container, also without a screen).
   - Windows, with Hermes inside WSL 2 (the usual way) or installed natively, is checked only by automated tests and a Linux container that imitates WSL: it has not yet run on a real Windows machine.
   - We are looking for Windows testers: if you run it on Windows, open an issue with what worked and what broke.
@@ -285,8 +311,8 @@ Remember that channel you liked that stopped showing up in your feed?<br>And all
 **Build the extension yourself**
 
 ```bash
-git clone https://github.com/pedroberaldo87/hermes-tube
-cd hermes-tube
+git clone https://github.com/pedroberaldo87/Hermes-Tube
+cd Hermes-Tube
 npm ci
 EXT_DIST_DIR=extension/dist npm run build:ext
 ```
@@ -325,7 +351,7 @@ EXT_DIST_DIR=extension/dist npm run build:ext
 | **Telegram** | `/tube` · `/tube triage` · `/tube cleanup`<br>`/tube topic <subject>` · `/tube routines` |
 | **youtube.com** | Your folders in a HermesTube bar, and a card on every channel page |
 
-**Guides:** [install](docs/user/install.md) · [Telegram](docs/user/telegram.md)
+**Guides:** [install](docs/user/install.md) · [the bar, History and backup](docs/user/browser.md) · [Telegram](docs/user/telegram.md)
 
 <details>
 <summary><b>Usage, in full</b></summary>
@@ -346,18 +372,21 @@ EXT_DIST_DIR=extension/dist npm run build:ext
 
 - A summary in any chat.
 - On Telegram (or another Hermes messaging platform with buttons): `/tube triage`, `/tube cleanup`, `/tube topic <subject>`, `/tube routines`.
+- On Telegram, `/tube cleanup` only lists the candidates. Approve them in Cleanup in Hermes Desktop, or with `/tube cleanup` in the local Hermes CLI.
 - Use it in a direct chat with your bot, not in a group.
 - See [docs/user/telegram.md](docs/user/telegram.md).
 
 **Routines**
 
-- Five scheduled routines (morning digest, favorites, folder summary, monthly cleanup list, new channels without a folder), installed from Telegram with one confirmation.
+- Five scheduled routines (morning digest, favorites, folder summary, monthly cleanup list, new channels without a folder), installed from Telegram with one confirmation, plus a daily maintenance job that uses no model.
+- In `hermes cron list` they are named `hermes-tube-morning-digest`, `-favorites-alert`, `-folder-digest`, `-cleanup-monthly`, `-new-without-folder` and `-maintenance`.
 - On Telegram, each new favorite video arrives as one message with the video's cover, the channel, the title and the link (tested on Telegram; other platforms keep the plain cron delivery).
 - Routines never mention demo channels.
 
 **Extension**
 
-- Syncs your subscriptions on pairing, every 6 hours and on Sync now; records the videos you watch; adds a HermesTube bar to YouTube, where you can also organize your folders and channels; runs the unsubscribes you approved, one at a time, in a visible tab, with a Stop button.
+- Syncs your subscriptions on pairing, every 6 hours and on Sync now; records the videos you watch, from pairing on; adds a HermesTube bar to YouTube, where you can also organize your folders and channels; runs the unsubscribes you approved after one Run now click in its popup (up to 100 items, for 2 hours), one at a time, in a visible tab, with a Stop button.
+- How to use the bar, History and backup: [docs/user/browser.md](docs/user/browser.md).
 
 </details>
 
@@ -368,7 +397,7 @@ EXT_DIST_DIR=extension/dist npm run build:ext
 | **Your library** | One SQLite database in your Hermes profile |
 | **What the plugin reads** | Public `www.youtube.com` pages, without login |
 | **What the AI sends** | Channel names, video titles and folder names, to your Hermes model |
-| **The extension** | Talks only to the plugin on `127.0.0.1`, in your signed-in browser |
+| **The extension** | Talks only to your Hermes's plugin, in your signed-in browser |
 | **Telemetry** | None: no analytics, no server of ours |
 
 - Every action, with the file behind it: [Disclosure in plugin/README.md](plugin/README.md#disclosure).
@@ -379,8 +408,8 @@ EXT_DIST_DIR=extension/dist npm run build:ext
 - The plugin reads only public `www.youtube.com` pages (and, for the favorites cover, `i.ytimg.com` images), without login: channel RSS feeds, channel pages, the uploads and Shorts playlists of each channel, `/shorts/<id>` and `/watch` pages to learn each recent video's length and whether it is a Short, and the search page for topic tabs.
   - The Desktop pages load thumbnails from `i.ytimg.com` and channel avatars from the addresses YouTube gives.
 - Your data is one SQLite database in the Hermes profile (`<HERMES_HOME>/plugin-data/hermes-tube/`).
-  - The AI features send channel names, video titles and your folder names to the model you set up in Hermes, also from scheduled jobs made from the plugin's automation blueprints, which run with nobody present.
-- The extension talks only to the plugin's local server on `127.0.0.1` (ports 47615 to 47624) and acts only in your signed-in browser.
+  - The AI features send channel names, video titles and your folder names to the model you set up in Hermes.
+- The extension talks only to the plugin's own server (ports 47615 to 47624): on `127.0.0.1` by default, and on this computer's local network only if you turn on **Another computer** in the pairing screen. Every authenticated request is signed and its body and answer sealed; the token reaches the browser encrypted, and a token in a header is accepted only on this computer, for older extensions. It acts only in your signed-in browser.
 - No telemetry, no analytics, no server of ours.
 
 </details>
@@ -389,7 +418,7 @@ EXT_DIST_DIR=extension/dist npm run build:ext
 
 | **youtube.com** | ⇄ **Extension** | ⇄ **HermesTube plugin** | ⇄ **Hermes Desktop, chat, Telegram** |
 |:-:|:-:|:-:|:-:|
-| in your browser | paired, talks only to 127.0.0.1 | Python, inside Hermes | page, tools, /tube, routines |
+| in your browser | connected, talks only to your Hermes | Python, inside Hermes | page, tools, /tube, routines |
 
 - **Stores:** one SQLite database in your Hermes profile
 - **Thinks with:** your Hermes model, only for the AI features
@@ -400,7 +429,7 @@ EXT_DIST_DIR=extension/dist npm run build:ext
 
 **Plugin** (`plugin/`, Python, runs inside Hermes)
 
-- REST routes for the Desktop pages (`plugin/dashboard/plugin_api.py`, `plugin/api/`), RPC methods for long jobs and approvals (`plugin/rpc/`), agent tools (`plugin/tools/`), the `/tube` command (`plugin/commands.py`), routines and blueprints (`plugin/routines/`, `plugin/blueprints.py`) and a `pre_llm_call` hook for the chat video card.
+- REST routes for the Desktop pages (`plugin/dashboard/plugin_api.py`, `plugin/api/`), RPC methods for long jobs and approvals (`plugin/rpc/`), agent tools (`plugin/tools/`), the `/tube` command (`plugin/commands.py`), routines (`plugin/routines/`) and a `pre_llm_call` hook for the chat video card.
 - Data goes to SQLite through Hermes's plugin storage (`plugin/adapters/storage.py`)
 - YouTube pages are read with the standard library (`plugin/core/youtube.py`, `plugin/core/http.py`)
 - model calls go through Hermes (`plugin/adapters/hermes_llm.py`).
@@ -411,7 +440,7 @@ EXT_DIST_DIR=extension/dist npm run build:ext
 
 **Extension** (`extension/`, Manifest V3, Preact, built with Vite)
 
-- reads youtube.com in your browser and talks to a small HTTP server the plugin starts on demand on `127.0.0.1` (`plugin/ext/_server.py`), after pairing with a code.
+- reads youtube.com in your browser and talks to a small HTTP server the plugin starts on demand (`plugin/ext/_server.py`): on `127.0.0.1`, or also on the local network when you turn on **Another computer**, with every authenticated route on a sealed channel. It connects with a one-time invitation or a code.
 
 **Shared contract**
 

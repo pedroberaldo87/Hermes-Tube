@@ -263,10 +263,145 @@ n = w$1.slice, l$1 = { __e: function(n, l, u, t) {
 }, C$1.prototype.render = S, i$2 = [], o$1 = "function" == typeof Promise ? Promise.prototype.then.bind(Promise.resolve()) : setTimeout, e$1 = function(n, l) {
 	return n.__v.__b - l.__v.__b;
 }, H.__r = 0, f$2 = Math.random().toString(8), c$1 = "__d" + f$2, a$1 = "__a" + f$2, s$1 = /(PointerCapture)$|Capture$/i, h$1 = 0, p$2 = V(!1), v$1 = V(!0);
+// shared/api-types.ts
+/** Every error code, in x-error-codes order. */
+var ERROR_CODES = [
+	"not_found",
+	"conflict",
+	"invalid",
+	"unauthorized",
+	"undo_refused",
+	"approval_refused",
+	"timeout",
+	"busy",
+	"llm_unavailable",
+	"llm_invalid",
+	"youtube_error",
+	"http_error",
+	"origin_forbidden",
+	"origin_required",
+	"origin_mismatch",
+	"host_forbidden",
+	"plugin_disabled",
+	"no_active_code",
+	"invalid_code",
+	"expired",
+	"used",
+	"locked",
+	"invite_refused",
+	"ext_endpoint_down",
+	"internal"
+];
+// extension/src/lib/envelope.ts
+function fail(code, message, extra = {}) {
+	const error = {
+		code,
+		message
+	};
+	if (extra.reason !== void 0) error.reason = extra.reason;
+	if (extra.details !== void 0) error.details = extra.details;
+	return {
+		ok: false,
+		error
+	};
+}
+var CODES = new Set(ERROR_CODES);
+/** Does the value have the shape of a contract envelope? (decided by the body, not the HTTP status) */
+function isEnvelope(v) {
+	if (!v || typeof v !== "object") return false;
+	const e = v;
+	if (e.ok === true) return "data" in e;
+	if (e.ok !== false || !e.error || typeof e.error !== "object") return false;
+	const err = e.error;
+	return typeof err.code === "string" && CODES.has(err.code) && typeof err.message === "string";
+}
+/** Short message for any exception (no stack). */
+function errorMessage(e) {
+	if (e instanceof Error) return e.message || e.name;
+	return String(e);
+}
+// extension/src/lib/routes.ts
+var exhaustive = () => (list) => list;
+exhaustive()([
+	"GET /health",
+	"POST /pair/complete",
+	"POST /pair/invite",
+	"GET /ext/package",
+	"POST /ext/unpair",
+	"POST /ext/uninstall-key",
+	"GET /ext/uninstalled",
+	"GET /ext/state",
+	"POST /ext/sync/subscriptions",
+	"POST /ext/sync/watch",
+	"GET /ext/feed",
+	"POST /ext/videos/state",
+	"POST /ext/read",
+	"GET /ext/queue",
+	"POST /ext/queue/{id}/result",
+	"GET /ext/search-jobs",
+	"POST /ext/search-jobs/{id}/result",
+	"GET /ext/library",
+	"GET /ext/channels/{id}",
+	"PATCH /ext/channels/{id}",
+	"POST /ext/channels/follow",
+	"POST /ext/folders",
+	"PATCH /ext/folders/{id}",
+	"POST /ext/folders/reorder",
+	"POST /ext/changes/{id}/undo",
+	"GET /ext/prefs",
+	"PATCH /ext/prefs",
+	"GET /ext/playlists",
+	"POST /ext/playlists/{id}/items"
+]);
+exhaustive()([
+	"pair.submit",
+	"pair.invite",
+	"pair.unpair",
+	"update.open",
+	"update.fetch",
+	"conn.status",
+	"state.get",
+	"feed.get",
+	"videos.state",
+	"read.mark",
+	"sync.subscriptions",
+	"sync.watch",
+	"sync.now",
+	"queue.stop",
+	"queue.resume",
+	"library.get",
+	"channel.get",
+	"channel.update",
+	"channel.follow",
+	"folder.create",
+	"folder.update",
+	"folders.reorder",
+	"change.undo",
+	"prefs.get",
+	"prefs.set",
+	"playlists.get",
+	"playlist.add"
+]);
+exhaustive()([
+	"queue.execute",
+	"search.extract",
+	"scrape.subscriptions"
+]);
+// extension/src/background/update.ts
+/** `true` when the popup page was opened as the update page (by its query string). */
+function isUpdateSurface(search) {
+	return new URLSearchParams(search).get("update") === "1";
+}
 // shared/ext-messages.ts
-/** Keys in chrome.storage.local (Hermes is the source of truth; here only cache and credential). */
+/**
+* Keys in chrome.storage.local (Hermes is the source of truth; here only cache and the connection's non-secret
+* fields). The pairing's token is not here: it lives in the extension's own IndexedDB (`extension/src/lib/token-store.ts`).
+*/
 var STORAGE_KEYS = {
-	/** `{ port, token, device_id, paired_at }` — never log the token. */
+	/**
+	* `{ port, device_id, paired_at, auth?, cred, status? }` (`StoredRecord`, `extension/src/lib/client.ts`): the connection
+	* without its token; `cred` is the non-secret id of the token kept in `lib/token-store`. Never log the token.
+	*/
 	connection: "conn",
 	/** last `ExtState` + `fetched_at` (ms). */
 	stateCache: "state_cache",
@@ -291,7 +426,17 @@ var STORAGE_KEYS = {
 	/** items already started: never run again. */
 	queueLedger: "queue_ledger",
 	/** folders open in the youtube.com sidebar (`{expanded: string[]}`). */
-	sidebarTree: "sidebar_tree"
+	sidebarTree: "sidebar_tree",
+	/**
+	* `BarUiState`: what only this browser remembers about the bar (block collapsed, dock open). The synced preferences
+	* (position, only favorites) live in the plugin (`ExtState.prefs`), never here.
+	*/
+	barUi: "bar_ui",
+	/**
+	* `InviteRecord`: what became of the invitation in the extension package (a short hash of the ticket, never the
+	* ticket), so a used or refused one is never sent again.
+	*/
+	invite: "invite_state"
 };
 // extension/src/background/welcome.ts
 /** `true` when the popup page was opened as the first-load tab (by its query string). */
@@ -456,62 +601,27 @@ var DESKTOP_ROUTES = {
 	extras: `/${PLUGIN_ID}/extras`
 };
 var EXT_PORT_BASE = 47615;
-Array.from({ length: 10 }, (_, i) => EXT_PORT_BASE + i);
-// shared/api-types.ts
-/** Every error code, in x-error-codes order. */
-var ERROR_CODES = [
-	"not_found",
-	"conflict",
-	"invalid",
-	"unauthorized",
-	"undo_refused",
-	"approval_refused",
-	"timeout",
-	"busy",
-	"llm_unavailable",
-	"llm_invalid",
-	"youtube_error",
-	"http_error",
-	"origin_forbidden",
-	"origin_required",
-	"origin_mismatch",
-	"host_forbidden",
-	"plugin_disabled",
-	"no_active_code",
-	"invalid_code",
-	"expired",
-	"used",
-	"locked",
-	"ext_endpoint_down",
-	"internal"
-];
-// extension/src/lib/envelope.ts
-function fail(code, message, extra = {}) {
-	const error = {
-		code,
-		message
-	};
-	if (extra.reason !== void 0) error.reason = extra.reason;
-	if (extra.details !== void 0) error.details = extra.details;
-	return {
-		ok: false,
-		error
-	};
+/** The 10 ports the extension scans with `GET /health` (keeps `service === PLUGIN_ID`). */
+var EXT_PORTS = Array.from({ length: 10 }, (_, i) => EXT_PORT_BASE + i);
+/** This computer, as the extension names it (`127.0.0.1`, or `localhost` typed by the person). */
+function isLoopback(host) {
+	return host === "127.0.0.1" || host === "localhost";
 }
-var CODES = new Set(ERROR_CODES);
-/** Does the value have the shape of a contract envelope? (decided by the body, not the HTTP status) */
-function isEnvelope(v) {
-	if (!v || typeof v !== "object") return false;
-	const e = v;
-	if (e.ok === true) return "data" in e;
-	if (e.ok !== false || !e.error || typeof e.error !== "object") return false;
-	const err = e.error;
-	return typeof err.code === "string" && CODES.has(err.code) && typeof err.message === "string";
-}
-/** Short message for any exception (no stack). */
-function errorMessage(e) {
-	if (e instanceof Error) return e.message || e.name;
-	return String(e);
+/**
+* A literal private IPv4 address (10/8, 172.16/12, 192.168/16) in plain dotted decimal: four parts of 0–255, no
+* leading zero, nothing around it. Never a name, never a shortened or hex form (the browser would read those as
+* another address).
+*/
+function isPrivateIPv4(host) {
+	if (typeof host !== "string" || !/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host)) return false;
+	const [a, b, c, d] = host.split(".").map(Number);
+	if ([
+		a,
+		b,
+		c,
+		d
+	].some((n) => n > 255)) return false;
+	return a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168;
 }
 // extension/src/lib/i18n.ts
 var CATALOGS = {
@@ -527,10 +637,11 @@ var CATALOGS = {
 			invalid_response: "Unexpected answer from Hermes",
 			server_unverified: "The program answering on this port could not prove it is your Hermes, so the extension did not send anything. Open Hermes, or pair again.",
 			server_outdated: "Hermes needs a newer version of the HermesTube plugin to pair with this extension.",
-			code_mismatch: "The code did not match the one Hermes is showing."
+			code_mismatch: "The code did not match the one Hermes is showing.",
+			plugin_absent: "HermesTube is not installed or is turned off in the Hermes this browser connects to."
 		},
 		popup: {
-			app_name: "Hermes · Subscriptions",
+			app_name: "HermesTube",
 			loading: "Loading…",
 			pill_connected: "Connected",
 			pill_checking: "Checking…",
@@ -545,27 +656,28 @@ var CATALOGS = {
 			pairing: "Looking for Hermes…",
 			where_code: "Where do I find the code?",
 			where_step1: "Open the Hermes desktop app.",
-			where_step2: "Go to the plugin page (YouTube subscriptions).",
-			where_step3: "Click “Connect extension”. A 6-digit code appears; it is valid for 5 minutes.",
-			advanced: "Advanced",
+			where_step2: "Open HermesTube in the Hermes sidebar.",
+			where_step3: "Click “Pair now”. If you don't see it, open Manage, click “Connect a browser” and then “Connect”. A 6-digit code appears; it is valid for 5 minutes.",
+			advanced: "Connect another way",
+			another_computer: "Hermes on another computer: type the address and port that Hermes shows, then the code.",
 			address_label: "Hermes address",
 			address_placeholder: "automatic",
-			address_hint: "Leave empty: the extension finds Hermes on this computer by itself.",
-			address_invalid: "Use an address on this computer, like http://127.0.0.1:47615",
+			address_hint: "Leave empty to find Hermes on this computer by itself.",
+			address_invalid: "Use the address Hermes shows, like 192.168.1.20:47615, or one on this computer, like 127.0.0.1:47615.",
 			err_invalid_code_one: "Wrong code. {count} attempt left.",
 			err_invalid_code_other: "Wrong code. {count} attempts left.",
 			err_invalid_code: "Wrong code. Check the digits in Hermes.",
 			err_expired: "This code has expired (each code lasts 5 minutes). Get a new one in Hermes.",
 			err_used: "This code was already used. Get a new one in Hermes.",
 			err_locked: "Too many wrong tries, so the code was blocked. Get a new one in Hermes.",
-			err_no_active_code: "Hermes is open but has no active code. Click “Connect extension” on the plugin page.",
-			err_ext_endpoint_down: "Can't find Hermes on this computer. Open Hermes and the plugin page, then try again.",
+			err_no_active_code: "Hermes is open but has no active code. Open HermesTube and click “Pair now”, or “Connect a browser” in Manage.",
+			err_ext_endpoint_down: "Can't find Hermes. Open Hermes and the plugin page, then try again. If Hermes is on another computer, check the address and that Hermes is open to your network.",
 			err_invalid: "The code has 6 digits.",
 			err_timeout: "Hermes took too long to answer. Try again.",
 			err_plugin_disabled: "The plugin is turned off in Hermes. Turn it on and try again.",
 			err_refused: "Hermes refused this browser. Get a new code and try again.",
 			err_other: "Couldn't connect. Try again.",
-			err_server_unverified: "Something on this computer answered instead of Hermes, so the code was not used. Open Hermes Desktop on the pairing screen and try again.",
+			err_server_unverified: "Something at that address answered instead of Hermes, so the code was not used. Open Hermes Desktop on the pairing screen and try again.",
 			err_server_outdated: "Update the HermesTube plugin in Hermes, then pair again.",
 			this_browser: "This browser",
 			paired_on: "Paired {date}",
@@ -622,6 +734,7 @@ var CATALOGS = {
 			problem_closed_body: "Open Hermes and the plugin page. The extension reconnects by itself.",
 			problem_unauthorized_title: "Hermes no longer recognizes this browser",
 			problem_unauthorized_body: "The pairing was removed in Hermes. Pair again with a new code.",
+			problem_unverified_title: "Hermes couldn't be confirmed",
 			problem_logged_out_title: "Sign in to YouTube",
 			problem_logged_out_body: "To read your subscriptions, sign in to your YouTube account in this browser. Then sync again.",
 			problem_error_title: "Something is off with Hermes",
@@ -631,7 +744,7 @@ var CATALOGS = {
 			pair_again: "Pair again",
 			open_youtube: "Open YouTube",
 			seen_last: "Hermes last answered {when}",
-			queue_label: "Unsubscribe queue",
+			queue_label: "Subscription changes",
 			queue_waiting_one: "{count} approved unsubscribe is waiting",
 			queue_waiting_other: "{count} approved unsubscribes are waiting",
 			queue_waiting_changes_one: "{count} approved change is waiting",
@@ -642,7 +755,7 @@ var CATALOGS = {
 			queue_run_now: "Run now",
 			queue_not_now: "Not now",
 			queue_starting: "Starting the approved queue…",
-			queue_running_unsubscribe: "Cancelling {index} of {total} · {channel}",
+			queue_running_unsubscribe: "Unsubscribing {index} of {total} · {channel}",
 			queue_running_resubscribe: "Resubscribing {index} of {total} · {channel}",
 			queue_running_note: "Only what you approved in Hermes. A YouTube tab stays in view and closes by itself.",
 			queue_stop: "Stop",
@@ -687,7 +800,49 @@ var CATALOGS = {
 			queue_reason_tab_closed: "The tab was closed before the end.",
 			queue_reason_invalid_item: "Invalid item; nothing was done.",
 			queue_reason_page_error: "The YouTube page looked different than expected.",
-			queue_reason_other: "Something unexpected happened on the page."
+			queue_reason_other: "Something unexpected happened on the page.",
+			bar_title: "On YouTube",
+			bar_position: "Where the bar goes",
+			bar_left: "In YouTube's menu",
+			bar_right: "Dock on the right",
+			bar_off: "Hidden",
+			bar_only_favorites: "Only favorites",
+			bar_only_favorites_hint: "Shows only your favorite folders and the Favorites tab.",
+			bar_error: "Couldn't save.",
+			bar_shortcut: "Shortcut to open and close the bar: {keys}",
+			bar_shortcut_none: "No shortcut set for the bar.",
+			bar_shortcut_change: "Change shortcut",
+			bar_error_unreachable: "Couldn't save: Hermes isn't answering. Check that it's open.",
+			bar_error_plugin_absent: "Couldn't save: HermesTube isn't installed or is off in Hermes.",
+			bar_error_unpaired: "Couldn't save: this browser isn't connected to Hermes.",
+			invite_connecting: "Connecting to Hermes…",
+			invite_failed: "The automatic connection didn't work. Connect with the code shown in Hermes.",
+			invite_unreachable: "Hermes isn't answering yet. Open it and try again, or connect with the code.",
+			invite_retry: "Try again",
+			update_available: "Version {version} is ready.",
+			update_button: "Update",
+			update_title: "Update the extension",
+			update_intro: "The new version is written into this extension's folder. Chrome asks for permission to save changes there on every update.",
+			update_pick: "Choose the folder in Downloads",
+			update_pick_hint: "A window opens in Downloads. Click the HermesTube Extension folder once (the one you dragged into Chrome), then click Select. When Chrome asks to save changes, click Save changes. Your connection and settings stay.",
+			update_pick_here: "Choose the folder",
+			update_pick_hint_here: "A window opens. Go to the HermesTube Extension folder at {path}, click it once, then click Select. When Chrome asks to save changes, click Save changes. Your connection and settings stay.",
+			update_drop: "Or drag the HermesTube Extension folder onto this page.",
+			update_dropped: "That's the right folder. Click Update now, then Save changes.",
+			update_not_a_folder: "That's a file. Drag the HermesTube Extension folder (the one that appears when you open the .zip), not the .zip.",
+			update_go: "Update now",
+			update_checking: "Downloading and checking…",
+			update_writing: "Updating…",
+			update_done: "Updated. Restarting the extension…",
+			update_wrong_folder: "That isn't this extension's folder. Choose the HermesTube Extension folder you dragged into Chrome. Nothing was changed.",
+			update_denied: "Chrome didn't get permission to save changes. Nothing was changed. Try again and click Save changes.",
+			update_bad_package: "The download didn't match what Hermes sent. Nothing was changed. Try again.",
+			update_not_newer: "This extension is already up to date.",
+			update_download_failed: "Couldn't get the new version from Hermes. Nothing was changed. Check that Hermes is open and try again.",
+			update_write_failed: "The update stopped halfway. In Hermes, click Update the extension, then click Reload in chrome://extensions.",
+			update_permissions_grow: "This version asks for more access than the extension has now, so it was not installed. Nothing was changed. To accept it, click Set up the extension in Hermes and load its folder in Chrome, which shows what it asks for.",
+			update_unsupported: "This browser can't update the folder. In Hermes, click Update the extension, then click Reload in chrome://extensions.",
+			update_retry: "Try again"
 		},
 		sync: {
 			running: "Syncing subscriptions…",
@@ -714,7 +869,7 @@ var CATALOGS = {
 		queue: {
 			overlay_title_unsubscribe: "Hermes is cancelling subscriptions you approved",
 			overlay_title_resubscribe: "Hermes is resubscribing to channels you approved",
-			progress_unsubscribe: "Cancelling {index} of {total} · {channel}",
+			progress_unsubscribe: "Unsubscribing {index} of {total} · {channel}",
 			progress_resubscribe: "Resubscribing {index} of {total} · {channel}",
 			overlay_note: "Only items you approved in Hermes. Keep this tab in view; it closes by itself.",
 			overlay_stop: "Stop",
@@ -744,9 +899,10 @@ var CATALOGS = {
 			reason_invalid_item: "invalid item",
 			reason_page_error: "unexpected page"
 		},
-		search: {},
 		sidebar: {
 			title: "HermesTube",
+			tab_all_new: "All new",
+			tab_favorites: "Favorites",
 			tree_label: "HermesTube tabs and folders",
 			refreshing: "Checking for new videos…",
 			new_count_one: "{count} new",
@@ -770,9 +926,84 @@ var CATALOGS = {
 			feed_empty_hint: "New videos from these channels will show up here.",
 			feed_error: "Couldn't load the videos",
 			feed_error_hint: "Check that Hermes is open.",
-			retry: "Try again"
-		},
-		home: {}
+			retry: "Try again",
+			settings: "Bar settings",
+			settings_title: "Where the bar goes",
+			pos_left: "In YouTube's menu",
+			pos_right: "Dock on the right",
+			pos_off: "Hidden",
+			only_favorites: "Only favorites",
+			off_note: "Hidden turns the bar off. You can turn it back on from the extension icon or in Hermes.",
+			saving: "Saving…",
+			save_failed: "Couldn't save.",
+			fav_empty: "No favorite folders yet",
+			fav_empty_hint: "Star a folder with Edit in this bar, or in Hermes, and it shows up here.",
+			show_all: "Show everything",
+			open_bar: "Open HermesTube",
+			close_bar: "Close HermesTube",
+			card_label: "This channel",
+			card_unknown: "Not in HermesTube yet",
+			rel_subscribed: "Subscribed",
+			rel_followed: "Followed in HermesTube",
+			follow: "Follow in HermesTube",
+			following: "Following…",
+			follow_hint: "This does not subscribe you on YouTube.",
+			star_label: "Favorite: {name}",
+			folder_label: "Folder",
+			no_folder: "No folder",
+			new_folder: "New folder…",
+			new_folder_name: "New folder name",
+			create: "Create",
+			cancel: "Cancel",
+			watch_later: "Watch later",
+			add_playlist: "Add to playlist",
+			playlists_label: "Your playlists",
+			playlists_loading: "Loading playlists…",
+			playlists_empty: "No playlists yet. Create one in Hermes.",
+			playlists_error: "Couldn't load the playlists. Check that Hermes is open.",
+			card_offline: "Open Hermes to use these actions.",
+			card_unauthorized: "Pair this browser again from the extension icon to use these actions.",
+			card_error: "Hermes couldn't look up this channel.",
+			edit: "Edit",
+			edit_title: "Edit folders and channels",
+			edit_hint: "Drag a folder to reorder it, or a channel to move it. Alt and the arrow keys move a folder too.",
+			edit_loading: "Loading your folders…",
+			edit_error: "Couldn't load your folders. Check that Hermes is open.",
+			move_up: "Move {name} up",
+			move_down: "Move {name} down",
+			move_to: "Move to…",
+			move_to_label: "Move {name} to a folder",
+			channels_one: "{count} channel",
+			channels_other: "{count} channels",
+			n_followed: "Following {name} in HermesTube.",
+			n_starred: "{name} is now a favorite.",
+			n_unstarred: "{name} is no longer a favorite.",
+			n_moved: "Moved {name} to {folder}.",
+			n_unfiled: "Moved {name} out of its folder.",
+			n_created: "Created {folder} with {name} in it.",
+			n_reordered: "Folders reordered.",
+			n_later: "Saved to Watch later.",
+			n_later_already: "Already in Watch later.",
+			n_playlist: "Added to {name}.",
+			n_playlist_already: "Already in {name}.",
+			n_undone: "Change undone.",
+			err_offline: "Nothing changed because Hermes is closed or not answering.",
+			err_unauthorized: "Nothing changed because Hermes no longer accepts this browser.",
+			err_not_found: "Nothing changed because this item is no longer in Hermes.",
+			err_busy: "Nothing changed because Hermes is busy. Try again in a moment.",
+			err_refused: "Nothing changed because Hermes refused the change.",
+			err_video_unknown: "This video is not in HermesTube yet, so it can't go in a playlist.",
+			undo_refused: "This change can only be undone in Hermes.",
+			undo_not_undoable: "This was changed again since. Undo it in Hermes.",
+			undo_other_actor: "This change was made in another browser. Undo it in Hermes.",
+			pos_enter_hint: "With the keyboard, pick a place with the arrow keys and press Enter.",
+			playlist_member: "{name}, already has this video",
+			save_failed_unreachable: "Couldn't save: Hermes isn't answering. Check that it's open.",
+			save_failed_plugin_absent: "Couldn't save: HermesTube isn't installed or is off in Hermes.",
+			save_failed_unpaired: "Couldn't save: this browser isn't connected to Hermes. Open the extension to connect.",
+			update_available: "A new version of the extension is ready ({version}).",
+			update_button: "Update"
+		}
 	},
 	"pt-BR": {
 		common: {
@@ -786,10 +1017,11 @@ var CATALOGS = {
 			invalid_response: "Resposta inesperada do Hermes",
 			server_unverified: "O programa que respondeu nesta porta não provou que é o seu Hermes, então a extensão não enviou nada. Abra o Hermes ou pareie de novo.",
 			server_outdated: "O Hermes precisa de uma versão mais nova do plugin HermesTube para parear com esta extensão.",
-			code_mismatch: "O código não bateu com o que o Hermes está mostrando."
+			code_mismatch: "O código não bateu com o que o Hermes está mostrando.",
+			plugin_absent: "O HermesTube não está instalado ou está desligado no Hermes ao qual este navegador se conecta."
 		},
 		popup: {
-			app_name: "Hermes · Inscrições",
+			app_name: "HermesTube",
 			loading: "Carregando…",
 			pill_connected: "Conectado",
 			pill_checking: "Verificando…",
@@ -804,27 +1036,28 @@ var CATALOGS = {
 			pairing: "Procurando o Hermes…",
 			where_code: "Onde acho o código?",
 			where_step1: "Abra o Hermes Desktop.",
-			where_step2: "Entre na página do plugin (inscrições do YouTube).",
-			where_step3: "Clique em “Conectar extensão”. Aparece um código de 6 dígitos, que vale por 5 minutos.",
-			advanced: "Avançado",
+			where_step2: "Abra o HermesTube na barra lateral do Hermes.",
+			where_step3: "Clique em “Parear agora”. Se não aparecer, abra Gerenciar, clique em “Conectar um navegador” e depois em “Conectar”. Aparece um código de 6 dígitos, que vale por 5 minutos.",
+			advanced: "Conectar de outro jeito",
+			another_computer: "Hermes em outro computador: digite o endereço e a porta que o Hermes mostra e depois o código.",
 			address_label: "Endereço do Hermes",
 			address_placeholder: "automático",
-			address_hint: "Deixe vazio: a extensão acha o Hermes sozinha neste computador.",
-			address_invalid: "Use um endereço deste computador, como http://127.0.0.1:47615",
+			address_hint: "Deixe vazio para a extensão achar o Hermes sozinha neste computador.",
+			address_invalid: "Use o endereço que o Hermes mostra, como 192.168.1.20:47615, ou um deste computador, como 127.0.0.1:47615.",
 			err_invalid_code_one: "Código errado. Resta {count} tentativa.",
 			err_invalid_code_other: "Código errado. Restam {count} tentativas.",
 			err_invalid_code: "Código errado. Confira os dígitos no Hermes.",
 			err_expired: "Esse código expirou (cada código vale 5 minutos). Gere um novo no Hermes.",
 			err_used: "Esse código já foi usado. Gere um novo no Hermes.",
 			err_locked: "Muitas tentativas erradas: o código foi bloqueado. Gere um novo no Hermes.",
-			err_no_active_code: "O Hermes está aberto, mas sem código ativo. Clique em “Conectar extensão” na página do plugin.",
-			err_ext_endpoint_down: "Não achei o Hermes neste computador. Abra o Hermes e a página do plugin, e tente de novo.",
+			err_no_active_code: "O Hermes está aberto, mas sem código ativo. Abra o HermesTube e clique em “Parear agora”, ou em “Conectar um navegador” em Gerenciar.",
+			err_ext_endpoint_down: "Não achei o Hermes. Abra o Hermes e a página do plugin, e tente de novo. Se o Hermes estiver em outro computador, confira o endereço e se o Hermes está aberto para a sua rede.",
 			err_invalid: "O código tem 6 dígitos.",
 			err_timeout: "O Hermes demorou para responder. Tente de novo.",
 			err_plugin_disabled: "O plugin está desligado no Hermes. Ligue-o e tente de novo.",
 			err_refused: "O Hermes recusou este navegador. Gere um código novo e tente de novo.",
 			err_other: "Não deu para conectar. Tente de novo.",
-			err_server_unverified: "Outro programa neste computador respondeu no lugar do Hermes, então o código não foi usado. Abra o Hermes Desktop na tela de pareamento e tente de novo.",
+			err_server_unverified: "Outro programa nesse endereço respondeu no lugar do Hermes, então o código não foi usado. Abra o Hermes Desktop na tela de pareamento e tente de novo.",
 			err_server_outdated: "Atualize o plugin HermesTube no Hermes e pareie de novo.",
 			this_browser: "Este navegador",
 			paired_on: "Pareado em {date}",
@@ -881,6 +1114,7 @@ var CATALOGS = {
 			problem_closed_body: "Abra o Hermes e a página do plugin. A extensão reconecta sozinha.",
 			problem_unauthorized_title: "O Hermes não reconhece mais este navegador",
 			problem_unauthorized_body: "O pareamento foi desfeito no Hermes. Pareie de novo com um código novo.",
+			problem_unverified_title: "Não deu para confirmar que é o seu Hermes",
 			problem_logged_out_title: "Entre no YouTube",
 			problem_logged_out_body: "Para ler suas inscrições, entre na sua conta do YouTube neste navegador. Depois, sincronize de novo.",
 			problem_error_title: "Algo não vai bem com o Hermes",
@@ -890,7 +1124,7 @@ var CATALOGS = {
 			pair_again: "Parear de novo",
 			open_youtube: "Abrir o YouTube",
 			seen_last: "Última resposta do Hermes {when}",
-			queue_label: "Fila de cancelamento",
+			queue_label: "Mudanças nas inscrições",
 			queue_waiting_one: "{count} cancelamento aprovado está esperando",
 			queue_waiting_other: "{count} cancelamentos aprovados estão esperando",
 			queue_waiting_changes_one: "{count} alteração aprovada está esperando",
@@ -901,7 +1135,7 @@ var CATALOGS = {
 			queue_run_now: "Executar agora",
 			queue_not_now: "Agora não",
 			queue_starting: "Começando a fila aprovada…",
-			queue_running_unsubscribe: "Cancelando {index} de {total} · {channel}",
+			queue_running_unsubscribe: "Cancelando a inscrição {index} de {total} · {channel}",
 			queue_running_resubscribe: "Reinscrevendo {index} de {total} · {channel}",
 			queue_running_note: "Só o que você aprovou no Hermes. Uma aba do YouTube fica à vista e fecha sozinha.",
 			queue_stop: "Parar",
@@ -946,7 +1180,49 @@ var CATALOGS = {
 			queue_reason_tab_closed: "A aba foi fechada antes do fim.",
 			queue_reason_invalid_item: "Item inválido; nada foi feito.",
 			queue_reason_page_error: "A página do YouTube estava diferente do esperado.",
-			queue_reason_other: "Algo inesperado aconteceu na página."
+			queue_reason_other: "Algo inesperado aconteceu na página.",
+			bar_title: "No YouTube",
+			bar_position: "Onde fica a barra",
+			bar_left: "No menu do YouTube",
+			bar_right: "Painel à direita",
+			bar_off: "Escondida",
+			bar_only_favorites: "Só favoritos",
+			bar_only_favorites_hint: "Mostra só as suas pastas favoritas e a aba Favoritos.",
+			bar_error: "Não deu para salvar.",
+			bar_shortcut: "Atalho para abrir e fechar a barra: {keys}",
+			bar_shortcut_none: "Nenhum atalho definido para a barra.",
+			bar_shortcut_change: "Trocar atalho",
+			bar_error_unreachable: "Não deu para salvar: o Hermes não responde. Confira se ele está aberto.",
+			bar_error_plugin_absent: "Não deu para salvar: o HermesTube não está instalado ou está desligado no Hermes.",
+			bar_error_unpaired: "Não deu para salvar: este navegador não está conectado ao Hermes.",
+			invite_connecting: "Conectando ao Hermes…",
+			invite_failed: "A conexão automática não funcionou. Conecte com o código que o Hermes mostra.",
+			invite_unreachable: "O Hermes ainda não responde. Abra-o e tente de novo, ou conecte com o código.",
+			invite_retry: "Tentar de novo",
+			update_available: "A versão {version} está pronta.",
+			update_button: "Atualizar",
+			update_title: "Atualizar a extensão",
+			update_intro: "A versão nova é gravada na pasta desta extensão. O Chrome pede permissão para salvar alterações nela a cada atualização.",
+			update_pick: "Escolher a pasta em Downloads",
+			update_pick_hint: "Abre uma janela em Downloads. Clique uma vez na pasta HermesTube Extension (a que você arrastou para o Chrome) e depois em Selecionar. Quando o Chrome pedir para salvar alterações, clique em Salvar alterações. A conexão e as preferências continuam.",
+			update_pick_here: "Escolher a pasta",
+			update_pick_hint_here: "Abre uma janela. Vá até a pasta HermesTube Extension em {path}, clique uma vez nela e depois em Selecionar. Quando o Chrome pedir para salvar alterações, clique em Salvar alterações. A conexão e as preferências continuam.",
+			update_drop: "Ou arraste a pasta HermesTube Extension para esta página.",
+			update_dropped: "É essa a pasta. Clique em Atualizar agora e depois em Salvar alterações.",
+			update_not_a_folder: "Isso é um arquivo. Arraste a pasta HermesTube Extension (a que aparece ao abrir o .zip), não o .zip.",
+			update_go: "Atualizar agora",
+			update_checking: "Baixando e conferindo…",
+			update_writing: "Atualizando…",
+			update_done: "Atualizada. Reiniciando a extensão…",
+			update_wrong_folder: "Essa não é a pasta desta extensão. Escolha a pasta HermesTube Extension que você arrastou para o Chrome. Nada foi alterado.",
+			update_denied: "O Chrome não recebeu permissão para salvar alterações. Nada foi alterado. Tente de novo e clique em Salvar alterações.",
+			update_bad_package: "O download não bateu com o que o Hermes mandou. Nada foi alterado. Tente de novo.",
+			update_not_newer: "Esta extensão já está atualizada.",
+			update_download_failed: "Não deu para pegar a versão nova no Hermes. Nada foi alterado. Confira se o Hermes está aberto e tente de novo.",
+			update_write_failed: "A atualização parou no meio. No Hermes, clique em Atualizar a extensão e depois em Recarregar em chrome://extensions.",
+			update_permissions_grow: "Esta versão pede mais acesso do que a extensão tem hoje, por isso não foi instalada. Nada foi alterado. Para aceitar, clique em Configurar a extensão no Hermes e carregue a pasta dela no Chrome, que mostra o que ela pede.",
+			update_unsupported: "Este navegador não consegue atualizar a pasta. No Hermes, clique em Atualizar a extensão e depois em Recarregar em chrome://extensions.",
+			update_retry: "Tentar de novo"
 		},
 		sync: {
 			running: "Sincronizando inscrições…",
@@ -973,8 +1249,8 @@ var CATALOGS = {
 		queue: {
 			overlay_title_unsubscribe: "Hermes está cancelando inscrições que você aprovou",
 			overlay_title_resubscribe: "Hermes está reinscrevendo em canais que você aprovou",
-			progress_unsubscribe: "cancelando {index} de {total} · {channel}",
-			progress_resubscribe: "reinscrevendo {index} de {total} · {channel}",
+			progress_unsubscribe: "Cancelando a inscrição {index} de {total} · {channel}",
+			progress_resubscribe: "Reinscrevendo {index} de {total} · {channel}",
 			overlay_note: "Só itens que você aprovou no Hermes. Deixe esta aba à vista; ela fecha sozinha.",
 			overlay_stop: "Parar",
 			overlay_stopped: "Parando. Nada mais será alterado.",
@@ -1003,9 +1279,10 @@ var CATALOGS = {
 			reason_invalid_item: "item inválido",
 			reason_page_error: "página inesperada"
 		},
-		search: {},
 		sidebar: {
 			title: "HermesTube",
+			tab_all_new: "Tudo novo",
+			tab_favorites: "Favoritos",
 			tree_label: "Abas e pastas do HermesTube",
 			refreshing: "Procurando vídeos novos…",
 			new_count_one: "{count} novo",
@@ -1029,9 +1306,84 @@ var CATALOGS = {
 			feed_empty_hint: "Os vídeos novos destes canais aparecem aqui.",
 			feed_error: "Não deu para carregar os vídeos",
 			feed_error_hint: "Confira se o Hermes está aberto.",
-			retry: "Tentar de novo"
-		},
-		home: {}
+			retry: "Tentar de novo",
+			settings: "Ajustes da barra",
+			settings_title: "Onde fica a barra",
+			pos_left: "No menu do YouTube",
+			pos_right: "Painel à direita",
+			pos_off: "Escondida",
+			only_favorites: "Só favoritos",
+			off_note: "Escondida desliga a barra. Dá para ligar de novo pelo ícone da extensão ou no Hermes.",
+			saving: "Salvando…",
+			save_failed: "Não deu para salvar.",
+			fav_empty: "Nenhuma pasta favorita ainda",
+			fav_empty_hint: "Marque uma pasta com estrela em Editar, nesta barra, ou no Hermes, e ela aparece aqui.",
+			show_all: "Mostrar tudo",
+			open_bar: "Abrir o HermesTube",
+			close_bar: "Fechar o HermesTube",
+			card_label: "Este canal",
+			card_unknown: "Ainda não está no HermesTube",
+			rel_subscribed: "Inscrito",
+			rel_followed: "Seguido no HermesTube",
+			follow: "Seguir no HermesTube",
+			following: "Seguindo…",
+			follow_hint: "Isso não faz inscrição no YouTube.",
+			star_label: "Favorito: {name}",
+			folder_label: "Pasta",
+			no_folder: "Sem pasta",
+			new_folder: "Nova pasta…",
+			new_folder_name: "Nome da nova pasta",
+			create: "Criar",
+			cancel: "Cancelar",
+			watch_later: "Ver depois",
+			add_playlist: "Adicionar à playlist",
+			playlists_label: "Suas playlists",
+			playlists_loading: "Carregando playlists…",
+			playlists_empty: "Nenhuma playlist ainda. Crie uma no Hermes.",
+			playlists_error: "Não deu para carregar as playlists. Confira se o Hermes está aberto.",
+			card_offline: "Abra o Hermes para usar estas ações.",
+			card_unauthorized: "Pareie este navegador de novo pelo ícone da extensão para usar estas ações.",
+			card_error: "O Hermes não conseguiu achar este canal.",
+			edit: "Editar",
+			edit_title: "Editar pastas e canais",
+			edit_hint: "Arraste uma pasta para mudar a ordem, ou um canal para mudar de pasta. Alt e as setas também movem uma pasta.",
+			edit_loading: "Carregando suas pastas…",
+			edit_error: "Não deu para carregar suas pastas. Confira se o Hermes está aberto.",
+			move_up: "Subir {name}",
+			move_down: "Descer {name}",
+			move_to: "Mover para…",
+			move_to_label: "Mover {name} para uma pasta",
+			channels_one: "{count} canal",
+			channels_other: "{count} canais",
+			n_followed: "Seguindo {name} no HermesTube.",
+			n_starred: "{name} agora é favorito.",
+			n_unstarred: "{name} não é mais favorito.",
+			n_moved: "{name} foi para {folder}.",
+			n_unfiled: "{name} saiu da pasta.",
+			n_created: "Pasta {folder} criada com {name} dentro.",
+			n_reordered: "Ordem das pastas mudada.",
+			n_later: "Salvo em Ver depois.",
+			n_later_already: "Já está em Ver depois.",
+			n_playlist: "Adicionado a {name}.",
+			n_playlist_already: "Já está em {name}.",
+			n_undone: "Mudança desfeita.",
+			err_offline: "Nada mudou porque o Hermes está fechado ou não responde.",
+			err_unauthorized: "Nada mudou porque o Hermes não aceita mais este navegador.",
+			err_not_found: "Nada mudou porque este item não está mais no Hermes.",
+			err_busy: "Nada mudou porque o Hermes está ocupado. Tente de novo daqui a pouco.",
+			err_refused: "Nada mudou porque o Hermes recusou a mudança.",
+			err_video_unknown: "Este vídeo ainda não está no HermesTube, então não pode entrar numa playlist.",
+			undo_refused: "Esta mudança só pode ser desfeita no Hermes.",
+			undo_not_undoable: "Isso mudou de novo depois. Desfaça no Hermes.",
+			undo_other_actor: "Esta mudança foi feita em outro navegador. Desfaça no Hermes.",
+			pos_enter_hint: "Pelo teclado, escolha o lugar com as setas e aperte Enter.",
+			playlist_member: "{name}, já tem este vídeo",
+			save_failed_unreachable: "Não deu para salvar: o Hermes não responde. Confira se ele está aberto.",
+			save_failed_plugin_absent: "Não deu para salvar: o HermesTube não está instalado ou está desligado no Hermes.",
+			save_failed_unpaired: "Não deu para salvar: este navegador não está conectado ao Hermes. Abra a extensão para conectar.",
+			update_available: "Há uma versão nova da extensão ({version}).",
+			update_button: "Atualizar"
+		}
 	}
 };
 function pickLanguage(tag) {
@@ -1039,10 +1391,26 @@ function pickLanguage(tag) {
 }
 var browserLanguage = () => typeof navigator === "undefined" ? void 0 : navigator.language;
 var current = pickLanguage(browserLanguage());
-/** `ExtState.language` is `auto` when the user has not chosen: then the browser language applies. */
+var languageListeners = /* @__PURE__ */ new Set();
+/**
+* `ExtState.language` is `auto` when the user has not chosen: then the browser language applies. Surfaces do not call
+* this directly: they go through the shared rule in lib/language.ts.
+*/
 function setLanguage(tag) {
-	current = pickLanguage(!tag || tag === "auto" ? browserLanguage() : tag);
+	const next = pickLanguage(!tag || tag === "auto" ? browserLanguage() : tag);
+	const changed = next !== current;
+	current = next;
+	if (changed) for (const cb of [...languageListeners]) try {
+		cb(next);
+	} catch (e) {
+		console.warn("[tube] language listener failed", e);
+	}
 	return current;
+}
+/** Called whenever the current language changes (to redraw text already on screen). Returns the unsubscribe. */
+function onLanguageChange(cb) {
+	languageListeners.add(cb);
+	return () => languageListeners.delete(cb);
 }
 function getLanguage() {
 	return current;
@@ -1053,8 +1421,18 @@ function t(ns, key, vars) {
 	if (!vars) return raw;
 	return raw.replace(/\{(\w+)\}/g, (m, name) => name in vars ? String(vars[name]) : m);
 }
+new TextEncoder();
 (BigInt(`0xFFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3BE39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA051015728E5A8AACAA68FFFFFFFFFFFFFFFF`) - 1n) / 2n;
 new TextEncoder();
+Promise.resolve();
+// extension/src/lib/package-files.ts
+/** The marker of the folder Hermes makes (plugin/core/extension_setup.py `MARKER_NAME`). */
+var FOLDER_MARKER_FILE = `${PLUGIN_ID}-folder.json`;
+// extension/src/lib/ports.ts
+/** `true` only for an integer that is one of `EXT_PORTS`. */
+function isExtPort(v) {
+	return typeof v === "number" && Number.isInteger(v) && EXT_PORTS.includes(v);
+}
 // extension/src/background/pairing.ts
 /** `{device_name, paired_at}` of the current pairing (the popup shows the name). */
 var PAIR_INFO_KEY = STORAGE_KEYS.pairInfo;
@@ -1065,8 +1443,11 @@ function normalizeCode(raw) {
 	return (raw ?? "").replace(/[^0-9]/g, "").slice(0, 6);
 }
 /**
-* "Advanced" address: empty = automatic; `47630`, `127.0.0.1:47630`, `http://127.0.0.1:47630` or `localhost`.
-* Loopback only (the manifest only allows `http://127.0.0.1/*`; the server never listens outside it).
+* The address typed in "Connect another way": empty = automatic; this computer as `47616`, `127.0.0.1:47616`,
+* `http://127.0.0.1:47616` or `localhost:47616`; or Hermes on another computer of the local network as a literal
+* private IPv4 address with its port (`192.168.4.3:47616`, optionally after `http://`). The port is always one of
+* `EXT_PORTS` (`lib/ports`). Never a name, a public address, `https`, a path, or a form the browser would rewrite into
+* another address (the host is checked as typed, before any URL parsing).
 */
 function parseAddress(raw) {
 	const s = (raw ?? "").trim();
@@ -1074,20 +1455,23 @@ function parseAddress(raw) {
 		ok: true,
 		port: null
 	};
-	const validPort = (n) => Number.isInteger(n) && n >= 1024 && n <= 65535 ? {
+	if (/^\d+$/.test(s)) return isExtPort(Number(s)) ? {
 		ok: true,
-		port: n
+		port: Number(s)
 	} : { ok: false };
-	if (/^\d+$/.test(s)) return validPort(Number(s));
-	let url;
-	try {
-		url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `http://${s}`);
-	} catch {
-		return { ok: false };
-	}
-	if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname) || !url.port) return { ok: false };
-	if (url.pathname !== "/" || url.search || url.hash || url.username) return { ok: false };
-	return validPort(Number(url.port));
+	const m = /^(?:http:\/\/)?([A-Za-z0-9.-]+):(\d{1,5})\/?$/i.exec(s);
+	if (!m || !isExtPort(Number(m[2]))) return { ok: false };
+	const host = m[1].toLowerCase();
+	const port = Number(m[2]);
+	if (isLoopback(host)) return {
+		ok: true,
+		port
+	};
+	return isPrivateIPv4(host) ? {
+		ok: true,
+		port,
+		host
+	} : { ok: false };
 }
 /** "Chrome — macOS": the name Hermes shows in the device list. Nothing that identifies the person. */
 function deviceName(nav = globalThis.navigator ?? {}) {
@@ -1095,6 +1479,431 @@ function deviceName(nav = globalThis.navigator ?? {}) {
 	const browser = nav.brave ? "Brave" : / Edg\//.test(ua) ? "Edge" : / OPR\//.test(ua) ? "Opera" : / Vivaldi\//.test(ua) ? "Vivaldi" : "Chrome";
 	const os = /CrOS/.test(ua) ? "ChromeOS" : /Mac OS X|Macintosh/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /Linux/.test(ua) ? "Linux" : null;
 	return os ? `${browser} — ${os}` : browser;
+}
+// extension/src/lib/bar.ts
+/** Defaults of `BrowserPrefs`: what an `ExtState` without `prefs` (an older plugin) means. */
+var BROWSER_PREFS_DEFAULTS = {
+	bar_position: "left",
+	only_favorites: false,
+	home_enabled: false,
+	home_replaces_youtube: false,
+	updated_at: null
+};
+/** The three positions, in the order the settings show them. */
+var BAR_POSITIONS = [
+	"left",
+	"right",
+	"off"
+];
+/** Where Chrome lets the person change extension shortcuts. */
+var SHORTCUTS_URL = "chrome://extensions/shortcuts";
+var isBarPosition = (v) => typeof v === "string" && BAR_POSITIONS.includes(v);
+var BOOL_KEYS = [
+	"only_favorites",
+	"home_enabled",
+	"home_replaces_youtube"
+];
+/** Untrusted preferences (cache, server, older plugin) → always a full `BrowserPrefs`; anything odd = the default. */
+function normalizePrefs(raw) {
+	const r = raw && typeof raw === "object" ? raw : {};
+	const out = { ...BROWSER_PREFS_DEFAULTS };
+	if (isBarPosition(r.bar_position)) out.bar_position = r.bar_position;
+	for (const k of BOOL_KEYS) if (typeof r[k] === "boolean") out[k] = r[k];
+	out.updated_at = typeof r.updated_at === "number" && Number.isFinite(r.updated_at) ? r.updated_at : null;
+	return out;
+}
+// extension/src/lib/failure.ts
+var UNREACHABLE = /* @__PURE__ */ new Set(["ext_endpoint_down", "timeout"]);
+var UNPAIRED$1 = /* @__PURE__ */ new Set(["unauthorized", "not_paired"]);
+function failureKind(err) {
+	if (!err) return "other";
+	const code = String(err.code);
+	if (err.reason === "plugin_absent" || code === "plugin_disabled") return "plugin_absent";
+	if (UNPAIRED$1.has(code) || err.reason === "not_paired" || err.reason === "revoked") return "unpaired";
+	if (UNREACHABLE.has(code) || err.reason === "reconnect_needed") return "unreachable";
+	return "other";
+}
+/** The locale key for a failed save: `<base>_unreachable` and so on; `other` keeps `<base>`. */
+function failureKey(base, err) {
+	const kind = failureKind(err);
+	return kind === "other" ? base : `${base}_${kind}`;
+}
+// extension/src/lib/permission-growth.ts
+var strings = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+var record = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : {};
+/** JSON with sorted keys (the same policy written in another order is the same policy); `null` when absent. */
+function canonical(v) {
+	if (v === void 0 || v === null) return null;
+	const sort = (x) => Array.isArray(x) ? x.map(sort) : x && typeof x === "object" ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, sort(x[k])])) : x;
+	return JSON.stringify(sort(v));
+}
+function reachOf(s) {
+	const r = record(s);
+	return {
+		matches: strings(r.matches),
+		excludeMatches: strings(r.exclude_matches),
+		includeGlobs: strings(r.include_globs),
+		excludeGlobs: strings(r.exclude_globs),
+		allFrames: r.all_frames === true,
+		matchAboutBlank: r.match_about_blank === true,
+		matchOriginAsFallback: r.match_origin_as_fallback === true,
+		world: typeof r.world === "string" ? r.world.toUpperCase() : "ISOLATED"
+	};
+}
+function connectableOf(v) {
+	if (v === void 0 || v === null) return [];
+	const r = record(v);
+	const out = [...strings(r.matches).map((m) => `matches ${m}`), ...strings(r.ids).map((id) => `ids ${id}`)];
+	if (r.accepts_tls_channel_id === true) out.push("accepts_tls_channel_id");
+	return out.length || Object.keys(r).length === 0 ? out : [`entry ${canonical(v)}`];
+}
+function resourcesOf(v) {
+	const out = /* @__PURE__ */ new Set();
+	for (const e of Array.isArray(v) ? v : []) {
+		const r = record(e);
+		for (const res of strings(r.resources)) {
+			for (const m of strings(r.matches)) out.add(`${res} for ${m}`);
+			for (const id of strings(r.extension_ids)) out.add(`${res} for extension ${id}`);
+		}
+	}
+	return [...out];
+}
+/** The sets of a parsed `manifest.json` (or `chrome.runtime.getManifest()`). */
+function permissionSetsOf(manifest) {
+	const m = manifest ?? {};
+	const scripts = (Array.isArray(m.content_scripts) ? m.content_scripts : []).map(reachOf);
+	return {
+		permissions: strings(m.permissions),
+		optionalPermissions: strings(m.optional_permissions),
+		hostPermissions: strings(m.host_permissions),
+		optionalHostPermissions: strings(m.optional_host_permissions),
+		contentMatches: [...new Set(scripts.flatMap((s) => s.matches))],
+		contentScripts: scripts,
+		externallyConnectable: connectableOf(m.externally_connectable),
+		webAccessibleResources: resourcesOf(m.web_accessible_resources),
+		contentSecurityPolicy: canonical(m.content_security_policy),
+		sandbox: canonical(m.sandbox),
+		key: typeof m.key === "string" ? m.key : canonical(m.key)
+	};
+}
+var SETS = [
+	["permissions", "permissions"],
+	["optionalPermissions", "optional_permissions"],
+	["hostPermissions", "host_permissions"],
+	["optionalHostPermissions", "optional_host_permissions"],
+	["contentMatches", "content_scripts"],
+	["externallyConnectable", "externally_connectable"],
+	["webAccessibleResources", "web_accessible_resources"]
+];
+var sameSet = (a, b) => a.every((x) => b.includes(x)) && b.every((x) => a.includes(x));
+/** What script *s* may do that the running script *r* may not (empty = it fits). New matches are the set check's. */
+function scriptGrowth(s, r) {
+	const out = [];
+	if (s.world !== r.world) out.push(`world ${s.world}`);
+	if (s.allFrames && !r.allFrames) out.push("all_frames");
+	if (s.matchAboutBlank && !r.matchAboutBlank) out.push("match_about_blank");
+	if (s.matchOriginAsFallback && !r.matchOriginAsFallback) out.push("match_origin_as_fallback");
+	for (const x of r.excludeMatches) if (!s.excludeMatches.includes(x)) out.push(`exclude_matches ${x}`);
+	for (const x of r.excludeGlobs) if (!s.excludeGlobs.includes(x)) out.push(`exclude_globs ${x}`);
+	if (!sameSet(s.includeGlobs, r.includeGlobs)) out.push("include_globs");
+	return out;
+}
+function scriptsGrowth(running, next) {
+	const out = [];
+	for (const s of next) {
+		const near = running.filter((r) => s.matches.some((m) => r.matches.includes(m)));
+		const best = (near.length ? near : running).map((r) => scriptGrowth(s, r)).sort((a, b) => a.length - b.length)[0] ?? scriptGrowth(s, reachOf({}));
+		for (const g of best) if (!out.includes(`content_scripts: ${g}`)) out.push(`content_scripts: ${g}`);
+	}
+	return out;
+}
+/** `["permissions: cookies", "content_scripts: world MAIN", "key"]`; empty = no growth. */
+function permissionGrowth(running, next) {
+	const n = permissionSetsOf(next);
+	const out = [];
+	for (const [key, field] of SETS) {
+		const have = new Set(running[key] ?? []);
+		for (const entry of n[key]) if (!have.has(entry)) out.push(`${field}: ${entry}`);
+	}
+	out.push(...scriptsGrowth(running.contentScripts ?? [], n.contentScripts));
+	if (n.contentSecurityPolicy !== (running.contentSecurityPolicy ?? null)) out.push("content_security_policy");
+	if (n.sandbox !== (running.sandbox ?? null)) out.push("sandbox");
+	if (n.key !== (running.key ?? null)) out.push("key");
+	return out;
+}
+// extension/src/lib/self-update.ts
+var UpdateError = class extends Error {
+	problem;
+	detail;
+	constructor(problem, message = problem, detail) {
+		super(message);
+		this.problem = problem;
+		this.detail = detail;
+	}
+};
+var MANIFEST = "manifest.json";
+var WINDOWS_DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;
+/** The parts of a plain relative path (`assets/popup.js` → `['assets', 'popup.js']`), or `null`. */
+function pathParts(path) {
+	if (typeof path !== "string" || !path || path.length > 200) return null;
+	if (path.startsWith("/") || path.includes("\\") || path.includes(":")) return null;
+	const parts = path.split("/");
+	for (const part of parts) {
+		if (!part || part === "." || part === "..") return null;
+		if ([...part].some((c) => c.charCodeAt(0) < 32 || c === "" || "<>\"|?*".includes(c))) return null;
+		if (part.endsWith(".") || part.endsWith(" ") || WINDOWS_DEVICE.test(part)) return null;
+	}
+	return parts;
+}
+function versionKey(version) {
+	return [
+		...String(version ?? "").split(".").map((p) => /^\d+$/.test(p) ? Number(p) : 0),
+		0,
+		0,
+		0,
+		0
+	].slice(0, 4);
+}
+/** `a` newer than `b`. */
+function isNewer(a, b) {
+	if (!a || !b) return false;
+	const x = versionKey(a);
+	const y = versionKey(b);
+	for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] > y[i];
+	return false;
+}
+async function readText(dir, path) {
+	const parts = pathParts(path);
+	if (!parts) return null;
+	try {
+		let cur = dir;
+		for (const p of parts.slice(0, -1)) cur = await cur.getDirectoryHandle(p);
+		return await (await (await cur.getFileHandle(parts[parts.length - 1])).getFile()).text();
+	} catch {
+		return null;
+	}
+}
+/** `Running` from `chrome.runtime.getManifest()`. */
+function runningFromManifest(manifest) {
+	return {
+		name: manifest.name,
+		version: manifest.version,
+		...permissionSetsOf(manifest)
+	};
+}
+/** The files the folder's marker lists (only plain relative paths), when the folder is this extension's. */
+async function checkFolder(dir, running) {
+	let manifest = null;
+	let marker = null;
+	try {
+		manifest = JSON.parse(await readText(dir, "manifest.json") ?? "null");
+		marker = JSON.parse(await readText(dir, FOLDER_MARKER_FILE) ?? "null");
+	} catch {
+		throw new UpdateError("wrong_folder", "unreadable manifest or marker");
+	}
+	if (!manifest || manifest.name !== running.name || manifest.version !== running.version) throw new UpdateError("wrong_folder", "the folder holds another extension or another version");
+	if (!marker || marker.created_by !== "hermes-tube" || marker.kind !== "chrome-extension-folder") throw new UpdateError("wrong_folder", "the folder has no marker made by Hermes");
+	return (Array.isArray(marker.files) ? marker.files : []).filter((f) => pathParts(f) !== null);
+}
+function fromBase64(data) {
+	const bin = atob(data);
+	const out = new Uint8Array(bin.length);
+	for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+	return out;
+}
+async function sha256Hex(bytes) {
+	const digest = await crypto.subtle.digest("SHA-256", bytes);
+	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+/** Every file of the package, checked (paths, duplicates, manifest, marker, hashes). Throws `UpdateError`. */
+async function checkPackage(pkg, running) {
+	if (!pkg || !Array.isArray(pkg.files) || typeof pkg.version !== "string") throw new UpdateError("bad_package", "no file list");
+	if (pkg.name !== running.name) throw new UpdateError("bad_package", "another extension");
+	if (pkg.marker !== FOLDER_MARKER_FILE) throw new UpdateError("bad_package", "unexpected marker");
+	if (!isNewer(pkg.version, running.version)) throw new UpdateError("not_newer", "not a newer version");
+	const seen = /* @__PURE__ */ new Set();
+	const files = [];
+	for (const f of pkg.files) {
+		if (!f || pathParts(f.path) === null || seen.has(f.path.toLowerCase())) throw new UpdateError("bad_package", "a path that is not plain", String(f?.path));
+		seen.add(f.path.toLowerCase());
+		if (typeof f.data !== "string" || typeof f.sha256 !== "string") throw new UpdateError("bad_package", "a file without data");
+		let bytes;
+		try {
+			bytes = fromBase64(f.data);
+		} catch {
+			throw new UpdateError("bad_package", "undecodable data", f.path);
+		}
+		if (bytes.length !== f.size || await sha256Hex(bytes) !== f.sha256.toLowerCase()) throw new UpdateError("hash_mismatch", "a file does not match its hash", f.path);
+		files.push({
+			path: f.path,
+			bytes
+		});
+	}
+	const manifest = files.find((f) => f.path === MANIFEST);
+	if (!manifest || !files.some((f) => f.path === FOLDER_MARKER_FILE)) throw new UpdateError("bad_package", "no manifest or marker");
+	let parsed = null;
+	try {
+		parsed = JSON.parse(new TextDecoder().decode(manifest.bytes));
+	} catch {
+		throw new UpdateError("bad_package", "unreadable manifest");
+	}
+	if (!parsed || parsed.name !== running.name || parsed.version !== pkg.version) throw new UpdateError("bad_package", "the manifest does not match");
+	const grown = permissionGrowth(running, parsed);
+	if (grown.length) throw new UpdateError("permissions_grow", `the new manifest asks for more than this extension has: ${grown.join(", ")}`, grown.join(", "));
+	return {
+		version: pkg.version,
+		files
+	};
+}
+async function parentOf(dir, parts, create) {
+	let cur = dir;
+	for (const p of parts.slice(0, -1)) cur = await cur.getDirectoryHandle(p, { create });
+	return cur;
+}
+async function writeOne(dir, file) {
+	const parts = pathParts(file.path);
+	if (!parts) throw new UpdateError("bad_package", "a path that is not plain", file.path);
+	const w = await (await (await parentOf(dir, parts, true)).getFileHandle(parts[parts.length - 1], { create: true })).createWritable();
+	try {
+		await w.write(file.bytes);
+		await w.close();
+	} catch (e) {
+		await w.abort?.().catch(() => void 0);
+		throw e;
+	}
+}
+/** The order the files are written in: everything else, then the marker, then the manifest. */
+function writeOrder(files) {
+	const rank = (p) => p === "manifest.json" ? 2 : p === FOLDER_MARKER_FILE ? 1 : 0;
+	return [...files].sort((a, b) => rank(a.path) - rank(b.path));
+}
+/**
+* Writes the checked files into the folder (the manifest last) and removes the old marker's files the new build no
+* longer ships. Returns the paths removed. A failure throws `UpdateError('write_failed')`: the folder may then hold a
+* mix of both versions under the old manifest.
+*/
+async function writeUpdate(dir, files, oldFiles) {
+	const ordered = writeOrder(files);
+	const keep = new Set(files.map((f) => f.path));
+	const removed = [];
+	try {
+		for (const f of ordered.filter((x) => x.path !== "manifest.json" && x.path !== FOLDER_MARKER_FILE)) await writeOne(dir, f);
+		for (const old of oldFiles) {
+			const parts = pathParts(old);
+			if (!parts || keep.has(old) || old === "manifest.json" || old === FOLDER_MARKER_FILE) continue;
+			try {
+				const parent = await parentOf(dir, parts, false);
+				const name = parts[parts.length - 1];
+				await parent.getFileHandle(name);
+				await parent.removeEntry(name);
+				removed.push(old);
+			} catch {}
+		}
+		for (const f of ordered.filter((x) => x.path === FOLDER_MARKER_FILE || x.path === "manifest.json")) await writeOne(dir, f);
+	} catch (e) {
+		if (e instanceof UpdateError) throw e;
+		throw new UpdateError("write_failed", "a file could not be written", e instanceof Error ? e.message : String(e));
+	}
+	return removed;
+}
+/** Read and write permission on the folder: kept (`granted`) or asked now (Chrome's "Save changes?"). */
+async function ensureWrite(dir, ask) {
+	try {
+		if (await dir.queryPermission?.({ mode: "readwrite" }) === "granted") return true;
+		if (!ask || !dir.requestPermission) return false;
+		return await dir.requestPermission({ mode: "readwrite" }) === "granted";
+	} catch {
+		return false;
+	}
+}
+/**
+* The update, start to end. Returns `null` when it cannot go on without a click (no folder kept, or the permission
+* not granted yet) — nothing was written. Throws `UpdateError` on any refusal; before `writing`, nothing in the folder
+* changed.
+*/
+async function performUpdate(deps, run) {
+	deps.onPhase?.("folder");
+	if (run.dropped) {
+		const dropped = run.dropped;
+		await checkFolder(dropped, deps.running);
+		await deps.handles.put(dropped).catch(() => void 0);
+		if (!await ensureWrite(dropped, true)) return null;
+		return finishUpdate(deps, dropped);
+	}
+	let dir = run.repick ? null : await deps.handles.get();
+	if (dir) {
+		if (!await ensureWrite(dir, run.fromClick)) {
+			if (!run.fromClick) return null;
+			throw new UpdateError("permission_denied");
+		}
+	} else {
+		if (!run.fromClick) return null;
+		try {
+			dir = await deps.pick();
+		} catch (e) {
+			if (e instanceof DOMException && e.name === "AbortError") return null;
+			throw new UpdateError("permission_denied", "no folder", e instanceof Error ? e.message : String(e));
+		}
+		if (!await ensureWrite(dir, true)) throw new UpdateError("permission_denied");
+	}
+	return finishUpdate(deps, dir);
+}
+/** The folder is reachable and writable: check it, download and check everything, write, reload. */
+async function finishUpdate(deps, dir) {
+	const oldFiles = await checkFolder(dir, deps.running);
+	await deps.handles.put(dir).catch(() => void 0);
+	deps.onPhase?.("checking");
+	let res;
+	try {
+		res = await deps.fetchPackage();
+	} catch {
+		throw new UpdateError("download_failed");
+	}
+	if (!res.ok) throw new UpdateError("download_failed", res.error.code);
+	const checked = await checkPackage(res.data, deps.running);
+	deps.onPhase?.("writing");
+	const removed = await writeUpdate(dir, checked.files, oldFiles);
+	deps.onPhase?.("done");
+	deps.reload();
+	return {
+		version: checked.version,
+		removed
+	};
+}
+/** Where the handle of the extension folder is kept (the extension's own IndexedDB; the same origin as its pages). */
+var HANDLE_DB = `${PLUGIN_ID}-update`;
+var HANDLE_STORE = "handles";
+var HANDLE_KEY = "folder";
+function indexedDbHandleStore(idb) {
+	const open = () => new Promise((resolve, reject) => {
+		const req = (idb ?? indexedDB).open(HANDLE_DB, 1);
+		req.onupgradeneeded = () => req.result.createObjectStore(HANDLE_STORE);
+		req.onsuccess = () => resolve(req.result);
+		req.onerror = () => reject(req.error);
+	});
+	return {
+		async get() {
+			try {
+				const db = await open();
+				return await new Promise((resolve) => {
+					const req = db.transaction(HANDLE_STORE).objectStore(HANDLE_STORE).get(HANDLE_KEY);
+					req.onsuccess = () => resolve(req.result ?? null);
+					req.onerror = () => resolve(null);
+				});
+			} catch {
+				return null;
+			}
+		},
+		async put(handle) {
+			const db = await open();
+			await new Promise((resolve, reject) => {
+				const tx = db.transaction(HANDLE_STORE, "readwrite");
+				tx.objectStore(HANDLE_STORE).put(handle, HANDLE_KEY);
+				tx.oncomplete = () => resolve();
+				tx.onerror = () => reject(tx.error);
+			});
+		}
+	};
 }
 // extension/src/lib/messaging.ts
 function normalize(res, what) {
@@ -1119,6 +1928,28 @@ function area() {
 	return (globalThis.chrome?.storage)?.session ?? null;
 }
 var idList = (v) => Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === "string" && x.length > 0 && x.length <= 200))].slice(0, 400) : [];
+var ACTIONS = ["unsubscribe", "resubscribe"];
+var text = (v) => typeof v === "string" && v.length > 0 && v.length <= 200;
+/** Same id, same channel, same action: what the executor got is what the person released. */
+var sameItem = (a, b) => a.id === b.id && a.channel_id === b.channel_id && a.action === b.action;
+/** Released entries still valid at `now` (known fields only; expired, future or malformed ones dropped). */
+function liveItems(v, now) {
+	const out = /* @__PURE__ */ new Map();
+	for (const raw of Array.isArray(v) ? v : []) {
+		const r = raw;
+		if (!r || typeof r !== "object" || !text(r.id) || !text(r.channel_id)) continue;
+		if (!ACTIONS.includes(r.action)) continue;
+		const at = Number(r.at);
+		if (!Number.isFinite(at) || now - at > 72e5 || at - now > 6e4 || out.has(r.id)) continue;
+		out.set(r.id, {
+			id: r.id,
+			channel_id: r.channel_id,
+			action: r.action,
+			at
+		});
+	}
+	return [...out.values()].slice(-400);
+}
 async function read(key) {
 	const s = area();
 	if (!s) return null;
@@ -1135,25 +1966,33 @@ async function readWaiting() {
 }
 /** Current release; `null` when absent, empty or expired. */
 async function readRelease(now = Date.now()) {
-	const r = await read(QUEUE_RELEASE_KEY);
-	if (!r) return null;
-	const at = Number(r.at);
-	const ids = idList(r.ids);
-	if (!Number.isFinite(at) || now - at > 72e5 || at - now > 6e4 || ids.length === 0) return null;
-	return {
-		ids,
-		at
-	};
+	const items = liveItems((await read(QUEUE_RELEASE_KEY))?.items, now);
+	return items.length ? { items } : null;
 }
-/** "Run now" (popup only): releases these ids, on top of what is still released. */
-async function releaseQueue(ids, now = Date.now()) {
+/**
+* "Run now" (popup only): releases what the card listed (at most `WAITING_MAX` per click), on top of what is still
+* released. An id already released with the same channel and action keeps its deadline (a new click never extends
+* it); one whose channel or action changed is released again as it is now.
+*/
+async function releaseQueue(items, now = Date.now()) {
 	const s = area();
 	if (!s) return;
-	const next = {
-		ids: idList([...(await readRelease(now))?.ids ?? [], ...ids]),
+	const byId = new Map((await readRelease(now))?.items.map((i) => [i.id, i]) ?? []);
+	const clicked = liveItems(items.map((i) => ({
+		id: i?.id,
+		channel_id: i?.channel_id,
+		action: i?.action,
 		at: now
-	};
-	await s.set({ [QUEUE_RELEASE_KEY]: next });
+	})), now).slice(0, 100);
+	for (const i of clicked) {
+		const old = byId.get(i.id);
+		if (old && sameItem(old, i)) continue;
+		byId.delete(i.id);
+		byId.set(i.id, i);
+	}
+	const next = liveItems([...byId.values()], now);
+	if (next.length) await s.set({ [QUEUE_RELEASE_KEY]: { items: next } });
+	else await s.remove(QUEUE_RELEASE_KEY);
 }
 /** "Not now" (popup only). */
 async function snoozeQueue(ids, now = Date.now()) {
@@ -1168,10 +2007,14 @@ async function snoozeQueue(ids, now = Date.now()) {
 async function readSnooze() {
 	return idList((await read(QUEUE_SNOOZE_KEY))?.ids);
 }
-/** Items that still need a click (not released, not snoozed). */
+/** Items that still need a click (not released as they are now, not snoozed). */
 function unreleased(w, release, snoozed = []) {
-	const skip = /* @__PURE__ */ new Set([...release?.ids ?? [], ...snoozed]);
-	return (w?.items ?? []).filter((i) => !skip.has(i.id));
+	const released = new Map((release?.items ?? []).map((i) => [i.id, i]));
+	const skip = new Set(snoozed);
+	return (w?.items ?? []).filter((i) => {
+		const r = released.get(i.id);
+		return !skip.has(i.id) && !(r && sameItem(r, i));
+	});
 }
 // extension/src/popup/text.ts
 var p = (key, vars) => t("popup", key, vars);
@@ -1311,6 +2154,109 @@ function syncLines(s, now) {
 		notes
 	};
 }
+// node_modules/preact/jsx-runtime/dist/jsxRuntime.module.js
+var f = 0;
+Array.isArray;
+function u(e, t, n, o, i, u) {
+	t || (t = {});
+	var a, c, p = t;
+	if ("ref" in p) for (c in p = {}, t) "ref" == c ? a = t[c] : p[c] = t[c];
+	var l = {
+		type: e,
+		props: p,
+		key: n,
+		ref: a,
+		__k: null,
+		__: null,
+		__b: 0,
+		__e: null,
+		__c: null,
+		constructor: void 0,
+		__v: --f,
+		__i: -1,
+		__u: 0,
+		__source: i,
+		__self: u
+	};
+	if ("function" == typeof e && (a = e.defaultProps)) for (c in a) void 0 === p[c] && (p[c] = a[c]);
+	return l$1.vnode && l$1.vnode(l), l;
+}
+// extension/src/popup/bar-settings.tsx
+var LABEL = {
+	left: "bar_left",
+	right: "bar_right",
+	off: "bar_off"
+};
+function BarSettings({ prefs, busy, error, shortcut, onChange, onShortcut }) {
+	if (!prefs) return null;
+	return /* @__PURE__ */ u("section", {
+		class: "card bar-settings",
+		"data-testid": "bar-settings",
+		"aria-labelledby": "bar-title",
+		children: [
+			/* @__PURE__ */ u("h2", {
+				id: "bar-title",
+				class: "label",
+				children: p("bar_title")
+			}),
+			/* @__PURE__ */ u("fieldset", {
+				class: "choices",
+				disabled: busy,
+				children: [/* @__PURE__ */ u("legend", {
+					class: "body",
+					children: p("bar_position")
+				}), BAR_POSITIONS.map((pos) => /* @__PURE__ */ u("label", {
+					class: "choice",
+					children: [/* @__PURE__ */ u("input", {
+						type: "radio",
+						name: "bar-position",
+						value: pos,
+						checked: prefs.bar_position === pos,
+						onChange: () => onChange({ bar_position: pos })
+					}), /* @__PURE__ */ u("span", { children: p(LABEL[pos]) })]
+				}, pos))]
+			}),
+			/* @__PURE__ */ u("label", {
+				class: "choice choice-check",
+				children: [/* @__PURE__ */ u("input", {
+					type: "checkbox",
+					checked: prefs.only_favorites,
+					disabled: busy,
+					"aria-describedby": "bar-fav-hint",
+					onChange: (e) => onChange({ only_favorites: e.currentTarget.checked })
+				}), /* @__PURE__ */ u("span", { children: p("bar_only_favorites") })]
+			}),
+			/* @__PURE__ */ u("p", {
+				id: "bar-fav-hint",
+				class: "meta choice-hint",
+				children: p("bar_only_favorites_hint")
+			}),
+			/* @__PURE__ */ u("p", {
+				class: "error",
+				"data-testid": "bar-error",
+				"aria-live": "assertive",
+				children: error ?? ""
+			}),
+			shortcut !== null ? /* @__PURE__ */ u("p", {
+				class: "meta bar-shortcut",
+				children: [
+					/* @__PURE__ */ u("span", {
+						"data-testid": "bar-shortcut",
+						children: shortcut ? p("bar_shortcut", { keys: shortcut }) : p("bar_shortcut_none")
+					}),
+					" ",
+					/* @__PURE__ */ u("button", {
+						type: "button",
+						class: "link",
+						"data-testid": "bar-shortcut-change",
+						onClick: onShortcut,
+						children: p("bar_shortcut_change")
+					})
+				]
+			}) : null
+		]
+	});
+}
 function waitingView(items) {
 	const count = items.length;
 	const allUnsub = items.every((i) => i.action === "unsubscribe");
@@ -1439,32 +2385,60 @@ function queueView(i) {
 	}
 	return null;
 }
-// node_modules/preact/jsx-runtime/dist/jsxRuntime.module.js
-var f = 0;
-Array.isArray;
-function u(e, t, n, o, i, u) {
-	t || (t = {});
-	var a, c, p = t;
-	if ("ref" in p) for (c in p = {}, t) "ref" == c ? a = t[c] : p[c] = t[c];
-	var l = {
-		type: e,
-		props: p,
-		key: n,
-		ref: a,
-		__k: null,
-		__: null,
-		__b: 0,
-		__e: null,
-		__c: null,
-		constructor: void 0,
-		__v: --f,
-		__i: -1,
-		__u: 0,
-		__source: i,
-		__self: u
+// extension/src/lib/language.ts
+/** The language Hermes reported, from the state cache value (`{state, fetched_at}`); `null` = none (not paired). */
+function cachedLanguage(cached) {
+	const lang = cached?.state?.language;
+	return typeof lang === "string" && lang.trim() ? lang : null;
+}
+/** Applies the rule to the state cache value (absent = not paired = the browser's language). */
+function applyCachedLanguage(cached) {
+	return setLanguage(cachedLanguage(cached));
+}
+/**
+* Reads the state cache now and follows its changes. Returns the function that stops following.
+* Never throws: an unreadable cache means the browser's language.
+*/
+async function followLanguage() {
+	const onChanged = (changes, area) => {
+		if (area === "local" && STORAGE_KEYS.stateCache in changes) applyCachedLanguage(changes[STORAGE_KEYS.stateCache].newValue);
 	};
-	if ("function" == typeof e && (a = e.defaultProps)) for (c in a) void 0 === p[c] && (p[c] = a[c]);
-	return l$1.vnode && l$1.vnode(l), l;
+	try {
+		chrome.storage.onChanged.addListener(onChanged);
+		applyCachedLanguage((await chrome.storage.local.get(STORAGE_KEYS.stateCache))[STORAGE_KEYS.stateCache]);
+	} catch {
+		applyCachedLanguage(null);
+	}
+	return () => {
+		try {
+			chrome.storage.onChanged.removeListener(onChanged);
+		} catch {}
+	};
+}
+// extension/src/popup/use-language.ts
+/** The current language; the page redraws (and `<html lang>` follows) whenever the rule gives another one. */
+function useLanguage() {
+	const [lang, setLang] = d(getLanguage());
+	h(() => {
+		let alive = true;
+		let stop = null;
+		const apply = () => {
+			document.documentElement.lang = getLanguage();
+			setLang(getLanguage());
+		};
+		const off = onLanguageChange(apply);
+		followLanguage().then((unfollow) => {
+			if (!alive) return unfollow();
+			stop = unfollow;
+			apply();
+		});
+		return () => {
+			alive = false;
+			off();
+			stop?.();
+		};
+	}, []);
+	return lang;
 }
 // extension/src/popup/views.tsx
 var svg = (d) => /* @__PURE__ */ u("svg", {
@@ -1544,12 +2518,14 @@ function Unpaired({ initialAddress, onSubmit }) {
 	const [advancedOpen, setAdvancedOpen] = d(Boolean(initialAddress));
 	const input = A(null);
 	const busyRef = A(false);
+	const addressRef = A(initialAddress);
+	addressRef.current = address;
 	h(() => {
 		input.current?.focus();
 	}, []);
 	async function submit(value) {
 		if (busyRef.current || value.length !== 6) return;
-		const parsed = parseAddress(address);
+		const parsed = parseAddress(addressRef.current);
 		if (!parsed.ok) {
 			setAddressError(true);
 			setAdvancedOpen(true);
@@ -1558,7 +2534,7 @@ function Unpaired({ initialAddress, onSubmit }) {
 		busyRef.current = true;
 		setBusy(true);
 		setError(null);
-		const err = await onSubmit(value, parsed.port);
+		const err = await onSubmit(value, parsed);
 		busyRef.current = false;
 		setBusy(false);
 		if (!err) return;
@@ -1669,44 +2645,54 @@ function Unpaired({ initialAddress, onSubmit }) {
 				"data-testid": "advanced",
 				open: advancedOpen,
 				onToggle: (e) => setAdvancedOpen(e.currentTarget.open),
-				children: [/* @__PURE__ */ u("summary", { children: p("advanced") }), /* @__PURE__ */ u("div", {
-					class: "field",
-					children: [
-						/* @__PURE__ */ u("label", {
-							class: "label",
-							for: "address-input",
-							children: p("address_label")
-						}),
-						/* @__PURE__ */ u("input", {
-							id: "address-input",
-							"data-testid": "address-input",
-							class: "text",
-							type: "text",
-							inputMode: "url",
-							spellcheck: false,
-							placeholder: p("address_placeholder"),
-							value: address,
-							"aria-invalid": addressError ? "true" : void 0,
-							"aria-describedby": "address-hint address-error",
-							onInput: (e) => {
-								setAddress(e.currentTarget.value);
-								setAddressError(false);
-							}
-						}),
-						/* @__PURE__ */ u("p", {
-							id: "address-hint",
-							class: "hint",
-							children: p("address_hint")
-						}),
-						/* @__PURE__ */ u("p", {
-							id: "address-error",
-							"data-testid": "address-error",
-							class: "error",
-							"aria-live": "assertive",
-							children: addressError ? p("address_invalid") : ""
-						})
-					]
-				})]
+				children: [
+					/* @__PURE__ */ u("summary", { children: p("advanced") }),
+					/* @__PURE__ */ u("p", {
+						class: "hint",
+						"data-testid": "another-computer",
+						children: p("another_computer")
+					}),
+					/* @__PURE__ */ u("div", {
+						class: "field",
+						children: [
+							/* @__PURE__ */ u("label", {
+								class: "label",
+								for: "address-input",
+								children: p("address_label")
+							}),
+							/* @__PURE__ */ u("input", {
+								id: "address-input",
+								"data-testid": "address-input",
+								class: "text",
+								type: "text",
+								inputMode: "url",
+								spellcheck: false,
+								placeholder: p("address_placeholder"),
+								value: address,
+								"aria-invalid": addressError ? "true" : void 0,
+								"aria-describedby": "address-hint address-error",
+								onInput: (e) => {
+									const next = e.currentTarget.value;
+									addressRef.current = next;
+									setAddress(next);
+									setAddressError(false);
+								}
+							}),
+							/* @__PURE__ */ u("p", {
+								id: "address-hint",
+								class: "hint",
+								children: p("address_hint")
+							}),
+							/* @__PURE__ */ u("p", {
+								id: "address-error",
+								"data-testid": "address-error",
+								class: "error",
+								"aria-live": "assertive",
+								children: addressError ? p("address_invalid") : ""
+							})
+						]
+					})
+				]
 			})
 		]
 	});
@@ -1716,7 +2702,7 @@ function seenLine(connected, lastOkAt, now) {
 	if (connected) return p("seen", { when: relTime(lastOkAt, now) });
 	return now - lastOkAt >= 6e4 ? p("seen_last", { when: relTime(lastOkAt, now) }) : null;
 }
-function Device({ name, pairedAt, lastOkAt, connected, port, deviceId, now }) {
+function Device({ name, pairedAt, lastOkAt, connected, port, host, deviceId, now }) {
 	const meta = [pairedAt ? p("paired_on", { date: shortDate(pairedAt) }) : null, seenLine(connected, lastOkAt, now)].filter(Boolean);
 	return /* @__PURE__ */ u("section", {
 		class: "card device",
@@ -1741,7 +2727,7 @@ function Device({ name, pairedAt, lastOkAt, connected, port, deviceId, now }) {
 				children: [/* @__PURE__ */ u("summary", { children: p("details") }), /* @__PURE__ */ u("p", {
 					class: "meta mono",
 					children: [
-						port ? p("details_address", { address: `127.0.0.1:${port}` }) : null,
+						port ? p("details_address", { address: `${host || "127.0.0.1"}:${port}` }) : null,
 						port && deviceId ? /* @__PURE__ */ u("br", {}) : null,
 						deviceId ? p("details_device", { id: deviceId }) : null
 					]
@@ -1934,7 +2920,7 @@ function QueueCard({ view, busy, error, onStop, onResume, onOpenYouTube, onRunNo
 		]
 	});
 }
-function Problem({ kind, body, children }) {
+function Problem({ kind, title, body, children }) {
 	const icon = kind === "closed" ? Icons.plug() : kind === "unauthorized" ? Icons.key() : kind === "logged_out" ? Icons.user() : Icons.alert();
 	return /* @__PURE__ */ u("section", {
 		class: "card problem",
@@ -1950,7 +2936,7 @@ function Problem({ kind, body, children }) {
 				}), /* @__PURE__ */ u("h2", {
 					id: "problem-title",
 					class: "head",
-					children: p(`problem_${kind}_title`)
+					children: title ?? p(`problem_${kind}_title`)
 				})]
 			}),
 			/* @__PURE__ */ u("p", {
@@ -1964,17 +2950,98 @@ function Problem({ kind, body, children }) {
 		]
 	});
 }
-function Footer({ onOpenHermes, onDisconnect }) {
-	const [confirming, setConfirming] = d(false);
+/** The one confirmation before the pairing is erased: Disconnect and Pair again ask the same, focus on Cancel. */
+function ConfirmDisconnect({ testid, labelId, onCancel, onConfirm }) {
 	const [busy, setBusy] = d(false);
-	const opener = A(null);
 	const safe = A(null);
+	h(() => {
+		safe.current?.focus();
+	}, []);
+	return /* @__PURE__ */ u("div", {
+		id: `${testid}-confirm`,
+		class: "card confirm",
+		"data-testid": `${testid}-confirm`,
+		role: "alertdialog",
+		"aria-labelledby": `${labelId}-title`,
+		"aria-describedby": `${labelId}-body`,
+		onKeyDown: (e) => {
+			if (e.key === "Escape" && !busy) {
+				e.preventDefault();
+				onCancel();
+			}
+		},
+		children: [
+			/* @__PURE__ */ u("p", {
+				id: `${labelId}-title`,
+				class: "head",
+				children: p("disconnect_title")
+			}),
+			/* @__PURE__ */ u("p", {
+				id: `${labelId}-body`,
+				class: "body",
+				children: p("disconnect_body")
+			}),
+			/* @__PURE__ */ u("div", {
+				class: "actions",
+				children: [/* @__PURE__ */ u("button", {
+					ref: safe,
+					type: "button",
+					class: "btn btn-secondary",
+					"data-testid": `${testid}-cancel`,
+					disabled: busy,
+					onClick: onCancel,
+					children: p("cancel")
+				}), /* @__PURE__ */ u("button", {
+					type: "button",
+					class: "btn btn-danger",
+					"data-testid": `${testid}-yes`,
+					disabled: busy,
+					onClick: async () => {
+						setBusy(true);
+						await onConfirm();
+					},
+					children: busy ? p("disconnecting") : p("disconnect_yes")
+				})]
+			})
+		]
+	});
+}
+/** Opens a confirmation and gives the focus back to its opener when it closes. */
+function useConfirm() {
+	const [confirming, setConfirming] = d(false);
+	const opener = A(null);
 	const wasConfirming = A(false);
 	h(() => {
-		if (confirming) safe.current?.focus();
-		else if (wasConfirming.current) opener.current?.focus();
+		if (!confirming && wasConfirming.current) opener.current?.focus();
 		wasConfirming.current = confirming;
 	}, [confirming]);
+	return [
+		confirming,
+		setConfirming,
+		opener
+	];
+}
+/** "Pair again" erases the pairing: it asks first, like Disconnect (review-022 C-13). */
+function PairAgain({ onConfirm }) {
+	const [confirming, setConfirming, opener] = useConfirm();
+	return /* @__PURE__ */ u(S, { children: [/* @__PURE__ */ u("button", {
+		ref: opener,
+		type: "button",
+		class: "btn btn-secondary",
+		"data-testid": "pair-again",
+		"aria-expanded": confirming ? "true" : "false",
+		"aria-controls": "pair-again-confirm",
+		onClick: () => setConfirming(true),
+		children: p("pair_again")
+	}), confirming && /* @__PURE__ */ u(ConfirmDisconnect, {
+		testid: "pair-again",
+		labelId: "pa",
+		onCancel: () => setConfirming(false),
+		onConfirm
+	})] });
+}
+function Footer({ onOpenHermes, onDisconnect }) {
+	const [confirming, setConfirming, opener] = useConfirm();
 	return /* @__PURE__ */ u(S, { children: [/* @__PURE__ */ u("footer", {
 		class: "foot",
 		children: [/* @__PURE__ */ u("button", {
@@ -1993,53 +3060,11 @@ function Footer({ onOpenHermes, onDisconnect }) {
 			onClick: () => setConfirming(true),
 			children: p("disconnect")
 		})]
-	}), confirming && /* @__PURE__ */ u("div", {
-		id: "disconnect-confirm",
-		class: "card confirm",
-		"data-testid": "disconnect-confirm",
-		role: "alertdialog",
-		"aria-labelledby": "dc-title",
-		"aria-describedby": "dc-body",
-		onKeyDown: (e) => {
-			if (e.key === "Escape" && !busy) {
-				e.preventDefault();
-				setConfirming(false);
-			}
-		},
-		children: [
-			/* @__PURE__ */ u("p", {
-				id: "dc-title",
-				class: "head",
-				children: p("disconnect_title")
-			}),
-			/* @__PURE__ */ u("p", {
-				id: "dc-body",
-				class: "body",
-				children: p("disconnect_body")
-			}),
-			/* @__PURE__ */ u("div", {
-				class: "actions",
-				children: [/* @__PURE__ */ u("button", {
-					ref: safe,
-					type: "button",
-					class: "btn btn-secondary",
-					"data-testid": "disconnect-cancel",
-					disabled: busy,
-					onClick: () => setConfirming(false),
-					children: p("cancel")
-				}), /* @__PURE__ */ u("button", {
-					type: "button",
-					class: "btn btn-danger",
-					"data-testid": "disconnect-yes",
-					disabled: busy,
-					onClick: async () => {
-						setBusy(true);
-						await onDisconnect();
-					},
-					children: busy ? p("disconnecting") : p("disconnect_yes")
-				})]
-			})
-		]
+	}), confirming && /* @__PURE__ */ u(ConfirmDisconnect, {
+		testid: "disconnect",
+		labelId: "dc",
+		onCancel: () => setConfirming(false),
+		onConfirm: onDisconnect
 	})] });
 }
 // extension/src/popup/App.tsx
@@ -2055,6 +3080,17 @@ var UNPAIRED = {
 	last_ok_at: null,
 	error: null
 };
+/** States in which the popup asks the background to use the invitation in the package. */
+var INVITE_STATES = ["unpaired", "unauthorized"];
+/** The version Hermes ships when it is newer than this extension (the update notice), else `null`. */
+function newerShipped(cache, running = chrome.runtime.getManifest().version) {
+	const shipped = cache?.state?.extension_version;
+	return typeof shipped === "string" && isNewer(shipped, running) ? shipped : null;
+}
+/** Bar preferences from the state cache (no state = not paired = nothing to show). */
+function prefsOf(cache) {
+	return cache?.state ? normalizePrefs(cache.state.prefs) : null;
+}
 function pendingOf(cache) {
 	const count = cache?.state?.queue_pending;
 	return typeof count === "number" && typeof cache?.fetched_at === "number" ? {
@@ -2062,7 +3098,7 @@ function pendingOf(cache) {
 		at: cache.fetched_at
 	} : null;
 }
-function App({ now = Date.now }) {
+function App({ now = Date.now, closeWindow = () => window.close() }) {
 	const [conn, setConn] = d(null);
 	const [checking, setChecking] = d(false);
 	const [sync, setSync] = d(null);
@@ -2081,14 +3117,39 @@ function App({ now = Date.now }) {
 	const [waiting, setWaiting] = d(null);
 	const [release, setRelease] = d(null);
 	const [snoozed, setSnoozed] = d([]);
+	const [barPrefs, setBarPrefs] = d(null);
+	const [barBusy, setBarBusy] = d(false);
+	const [barError, setBarError] = d(null);
+	const [shortcut, setShortcut] = d(null);
+	const [newer, setNewer] = d(null);
+	const [invite, setInvite] = d("pending");
 	const [, setTick] = d(0);
+	useLanguage();
+	const clock = A(now);
+	clock.current = now;
+	const lastProbe = A(now());
 	const refreshConn = q(async (probe = false) => {
-		if (probe) setChecking(true);
+		if (probe) {
+			lastProbe.current = clock.current();
+			setChecking(true);
+		}
 		const res = await sendRequest("conn.status", probe ? { probe: true } : {});
 		if (probe) setChecking(false);
 		if (res.ok) setConn(res.data);
 		else setConn((c) => c ?? UNPAIRED);
 	}, []);
+	h(() => {
+		const again = () => {
+			if (document.visibilityState !== "visible" || clock.current() - lastProbe.current < 5e3) return;
+			refreshConn(true);
+		};
+		document.addEventListener("visibilitychange", again);
+		window.addEventListener("focus", again);
+		return () => {
+			document.removeEventListener("visibilitychange", again);
+			window.removeEventListener("focus", again);
+		};
+	}, [refreshConn]);
 	h(() => {
 		let alive = true;
 		(async () => {
@@ -2103,21 +3164,25 @@ function App({ now = Date.now }) {
 			]);
 			if (!alive) return;
 			const cache = got[STORAGE_KEYS.stateCache];
-			const lang = cache?.state?.language;
-			if (lang) setLanguage(lang);
-			document.documentElement.lang = getLanguage();
 			setSync(got[STORAGE_KEYS.syncStatus] ?? null);
 			setInfo(got[PAIR_INFO_KEY] ?? null);
 			const port = got[PAIR_PORT_KEY];
-			setPortOverride(typeof port === "number" ? port : null);
+			setPortOverride(isExtPort(port) ? port : null);
 			setQueueRun(got[STORAGE_KEYS.queueRun] ?? null);
 			setQueueCtl(got[STORAGE_KEYS.queueCtl] ?? null);
 			setLedger(got[STORAGE_KEYS.queueLedger] ?? null);
 			setPending(pendingOf(cache));
+			setBarPrefs(prefsOf(cache));
+			setNewer(newerShipped(cache));
 			await readSessionQueue();
 			await refreshConn(false);
+			if (alive) await tryInvite();
 			if (alive) await refreshConn(true);
+			if (!alive || !prefsOf(cache)) return;
+			const fresh = await sendRequest("prefs.get", { refresh: true });
+			if (alive && fresh.ok) setBarPrefs((cur) => cur ? normalizePrefs(fresh.data) : cur);
 		})();
+		chrome.commands?.getAll?.().then((list) => alive && setShortcut(list.find((c) => c.name === "toggle-bar")?.shortcut ?? "")).catch(() => void 0);
 		async function readSessionQueue() {
 			const [wt, rl, sn] = await Promise.all([
 				readWaiting(),
@@ -2149,7 +3214,11 @@ function App({ now = Date.now }) {
 			}
 			if (STORAGE_KEYS.queueCtl in changes) setQueueCtl(changes[STORAGE_KEYS.queueCtl].newValue ?? null);
 			if (STORAGE_KEYS.queueLedger in changes) setLedger(changes[STORAGE_KEYS.queueLedger].newValue ?? null);
-			if (STORAGE_KEYS.stateCache in changes) setPending(pendingOf(changes[STORAGE_KEYS.stateCache].newValue));
+			if (STORAGE_KEYS.stateCache in changes) {
+				setPending(pendingOf(changes[STORAGE_KEYS.stateCache].newValue));
+				setBarPrefs(prefsOf(changes[STORAGE_KEYS.stateCache].newValue));
+				setNewer(newerShipped(changes[STORAGE_KEYS.stateCache].newValue));
+			}
 			if (STORAGE_KEYS.connection in changes) refreshConn(false);
 		};
 		chrome.storage.onChanged.addListener(onChanged);
@@ -2158,8 +3227,45 @@ function App({ now = Date.now }) {
 			chrome.storage.onChanged.removeListener(onChanged);
 		};
 	}, [refreshConn]);
+	/**
+	* Not paired, or paired with a pairing Hermes refuses (one this browser kept from an earlier install): the invitation
+	* in the package (the background sends it once; a later open only reads the outcome).
+	*/
+	const tryInvite = q(async () => {
+		const st = await sendRequest("conn.status", {});
+		if (!st.ok || !INVITE_STATES.includes(st.data.state)) {
+			setInvite(null);
+			return;
+		}
+		setInvite("running");
+		const res = await sendRequest("pair.invite", {});
+		const outcome = res.ok ? res.data.outcome : "unreachable";
+		setInvite(outcome === "refused" || outcome === "expired" ? "refused" : outcome === "unreachable" ? outcome : null);
+		if (outcome === "paired") await refreshConn(false);
+	}, [refreshConn]);
+	/**
+	* Update: Chrome's "Save changes?" inside this click when the folder is already known (the update page then runs by
+	* itself), then the update page in a tab (the popup closes when a picker opens).
+	*/
+	async function startUpdate() {
+		let go = false;
+		try {
+			const kept = await indexedDbHandleStore().get();
+			go = Boolean(kept && await ensureWrite(kept, true));
+		} catch {
+			go = false;
+		}
+		if (go) {
+			await chrome.tabs.create({ url: chrome.runtime.getURL("popup/index.html?update=1&go=1") });
+			closeWindow();
+			return;
+		}
+		await sendRequest("update.open", {});
+		closeWindow();
+	}
 	const t0 = now();
 	const running = syncRequested !== null || isRunning(sync, t0);
+	const waitingItems = unreleased(waiting, release, snoozed);
 	const queue = queueView({
 		run: queueRun,
 		ctl: queueCtl,
@@ -2168,7 +3274,7 @@ function App({ now = Date.now }) {
 		now: t0,
 		stopRequested,
 		resuming,
-		waiting: unreleased(waiting, release, snoozed)
+		waiting: waitingItems
 	});
 	const queueMoving = queue?.state === "running" || queue?.state === "stopping" || queue?.state === "resuming";
 	h(() => {
@@ -2180,12 +3286,17 @@ function App({ now = Date.now }) {
 		const id = setTimeout(() => setResuming(false), RESUMING_MS);
 		return () => clearTimeout(id);
 	}, [resuming]);
-	async function submitCode(code, port) {
-		const res = await sendRequest("pair.submit", port === null ? { code } : {
+	async function submitCode(code, target) {
+		const port = target.port;
+		const res = await sendRequest("pair.submit", port === null ? { code } : target.host ? {
+			code,
+			host: target.host,
+			port
+		} : {
 			code,
 			port
 		});
-		setPortOverride(port);
+		setPortOverride(target.host ? null : port);
 		if (!res.ok) return res.error;
 		setConn(res.data);
 		return null;
@@ -2230,16 +3341,16 @@ function App({ now = Date.now }) {
 		}
 	}
 	/**
-	* Run now: releases exactly the ids the card lists (session storage), then asks the background for a fresh state —
-	* the round still takes its items from the server, one by one, and only these ids.
+	* Run now: releases exactly the items the card lists (id, channel and action, in session storage), then asks the
+	* background for a fresh state — the round still takes its items from the server, one by one, and only these.
 	*/
-	async function onQueueRunNow(ids) {
-		if (!ids.length) return;
+	async function onQueueRunNow(items) {
+		if (!items.length) return;
 		setQueueError(null);
 		setQueueBusy(true);
 		setResuming(true);
 		try {
-			await releaseQueue(ids);
+			await releaseQueue(items);
 			const res = await sendRequest("queue.resume", {});
 			if (!res.ok) throw new Error(res.error.code);
 		} catch {
@@ -2254,6 +3365,24 @@ function App({ now = Date.now }) {
 		setQueueError(null);
 		await snoozeQueue(ids);
 		setSnoozed((s) => [.../* @__PURE__ */ new Set([...s, ...ids])]);
+	}
+	/** Saves a bar preference through the background; shows it right away and puts it back if the save fails. */
+	async function onBarChange(patch) {
+		const before = barPrefs;
+		if (!before) return;
+		setBarError(null);
+		setBarBusy(true);
+		setBarPrefs({
+			...before,
+			...patch
+		});
+		const res = await sendRequest("prefs.set", patch);
+		setBarBusy(false);
+		if (res.ok) setBarPrefs(normalizePrefs(res.data));
+		else {
+			setBarPrefs(before);
+			setBarError(p(failureKey("bar_error", res.error)));
+		}
 	}
 	async function unpair() {
 		const res = await sendRequest("pair.unpair", {});
@@ -2270,6 +3399,14 @@ function App({ now = Date.now }) {
 		setConn(res.ok ? res.data : UNPAIRED);
 	}
 	const open = (url) => void chrome.tabs.create({ url });
+	const barCard = /* @__PURE__ */ u(BarSettings, {
+		prefs: barPrefs,
+		busy: barBusy,
+		error: barError,
+		shortcut,
+		onChange: (patch) => void onBarChange(patch),
+		onShortcut: () => open(SHORTCUTS_URL)
+	});
 	const state = conn?.state ?? null;
 	const pill = !conn ? "loading" : checking && state !== "connected" && state !== "unpaired" ? "checking" : conn.state;
 	const queueCard = queue ? /* @__PURE__ */ u(QueueCard, {
@@ -2279,7 +3416,7 @@ function App({ now = Date.now }) {
 		onStop: () => void onQueueStop(),
 		onResume: () => void onQueueResume(),
 		onOpenYouTube: () => open(YOUTUBE_URL),
-		onRunNow: () => void onQueueRunNow(queue.ids ?? []),
+		onRunNow: () => void onQueueRunNow(waitingItems.filter((i) => (queue.ids ?? []).includes(i.id))),
 		onNotNow: () => void onQueueNotNow(queue.ids ?? [])
 	}) : null;
 	let body;
@@ -2296,9 +3433,46 @@ function App({ now = Date.now }) {
 			/* @__PURE__ */ u("span", { class: "sk sk-block" })
 		]
 	});
-	else if (conn.state === "unpaired") body = /* @__PURE__ */ u(Unpaired, {
-		initialAddress: portOverride ? `http://127.0.0.1:${portOverride}` : "",
-		onSubmit: submitCode
+	else if (INVITE_STATES.includes(conn.state) && invite === "pending") body = /* @__PURE__ */ u("div", {
+		class: "pane skeleton",
+		"aria-busy": "true",
+		children: [
+			/* @__PURE__ */ u("p", {
+				class: "sr-only",
+				children: p("loading")
+			}),
+			/* @__PURE__ */ u("span", { class: "sk sk-line" }),
+			/* @__PURE__ */ u("span", { class: "sk sk-line sk-short" })
+		]
+	});
+	else if (INVITE_STATES.includes(conn.state) && invite === "running") body = /* @__PURE__ */ u("div", {
+		class: "pane",
+		"aria-busy": "true",
+		children: /* @__PURE__ */ u("p", {
+			class: "status",
+			role: "status",
+			"data-testid": "invite-running",
+			children: p("invite_connecting")
+		})
+	});
+	else if (conn.state === "unpaired") body = /* @__PURE__ */ u("div", {
+		class: "pane-stack",
+		children: [invite && /* @__PURE__ */ u("div", {
+			class: "notice",
+			role: "status",
+			"data-testid": "invite-problem",
+			"data-kind": invite,
+			children: [/* @__PURE__ */ u("p", { children: p(invite === "unreachable" ? "invite_unreachable" : "invite_failed") }), invite === "unreachable" && /* @__PURE__ */ u("button", {
+				type: "button",
+				class: "btn btn-secondary",
+				"data-testid": "invite-retry",
+				onClick: () => void tryInvite(),
+				children: p("invite_retry")
+			})]
+		}), /* @__PURE__ */ u(Unpaired, {
+			initialAddress: portOverride ? `http://127.0.0.1:${portOverride}` : "",
+			onSubmit: submitCode
+		})]
 	});
 	else {
 		const device = /* @__PURE__ */ u(Device, {
@@ -2307,6 +3481,7 @@ function App({ now = Date.now }) {
 			lastOkAt: conn.last_ok_at,
 			connected: conn.state === "connected",
 			port: conn.port,
+			host: conn.host ?? null,
 			deviceId: conn.device_id,
 			now: t0
 		});
@@ -2326,13 +3501,8 @@ function App({ now = Date.now }) {
 			class: "pane",
 			children: [/* @__PURE__ */ u(Problem, {
 				kind: "unauthorized",
-				children: /* @__PURE__ */ u("button", {
-					type: "button",
-					class: "btn btn-primary",
-					"data-testid": "pair-again",
-					onClick: () => void unpair(),
-					children: p("pair_again")
-				})
+				...unauthorizedText(conn.error),
+				children: [retry, /* @__PURE__ */ u(PairAgain, { onConfirm: unpair })]
 			}), queueCard]
 		});
 		else if (conn.state === "reconnect_needed") body = /* @__PURE__ */ u("div", {
@@ -2385,6 +3555,7 @@ function App({ now = Date.now }) {
 				}),
 				queueCard,
 				device,
+				barCard,
 				footer
 			]
 		});
@@ -2401,6 +3572,7 @@ function App({ now = Date.now }) {
 					now: t0,
 					onSyncNow: () => void syncNow()
 				}),
+				barCard,
 				footer
 			]
 		});
@@ -2410,12 +3582,39 @@ function App({ now = Date.now }) {
 		"data-testid": "conn-state",
 		"data-state": state ?? "",
 		"aria-busy": conn ? void 0 : "true",
-		children: [/* @__PURE__ */ u(Header, { pill }), body]
+		children: [
+			/* @__PURE__ */ u(Header, { pill }),
+			newer && conn && conn.state !== "unpaired" && /* @__PURE__ */ u("div", {
+				class: "notice notice-update",
+				role: "status",
+				"data-testid": "update-notice",
+				children: [/* @__PURE__ */ u("p", { children: p("update_available", { version: newer }) }), /* @__PURE__ */ u("button", {
+					type: "button",
+					class: "btn btn-primary",
+					"data-testid": "update-open",
+					onClick: () => void startUpdate(),
+					children: p("update_button")
+				})]
+			}),
+			body
+		]
 	});
+}
+/**
+* `unauthorized` connection state, text by `error.reason`: a server that could not prove it is this Hermes is not "the
+* pairing was removed" (review-022 C-13); the token was not sent and the pairing may still be good.
+*/
+function unauthorizedText(err) {
+	if (err?.reason === "server_unverified") return {
+		title: p("problem_unverified_title"),
+		body: t("common", "server_unverified")
+	};
+	return {};
 }
 /** `error` connection state (transport error stored by the client): text by code. */
 function connErrorText(err) {
 	const code = err?.code;
+	if (err?.reason === "plugin_absent") return t("common", "plugin_absent");
 	if (code === "plugin_disabled") return p("err_plugin_disabled");
 	if (code === "timeout") return p("err_timeout");
 	if (code && [
@@ -2425,7 +3624,223 @@ function connErrorText(err) {
 	].includes(code)) return p("err_refused");
 	return p("problem_error_body");
 }
+// extension/src/lib/folder-path.ts
+/** `localStorage` key of the last path read from the marker. */
+var FOLDER_PATH_KEY = "tube-folder-path";
+var MAX_PATH = 1024;
+/** A control character (a path shown on screen never has one). */
+var CONTROL = /* @__PURE__ */ new RegExp("[\\u0000-\\u001f\\u007f]");
+/** `/…` (macOS, Linux), `C:\…` or `\\server\…` (Windows, WSL as Windows sees it). */
+var ABSOLUTE = /^(\/|[A-Za-z]:\\|\\\\)/;
+/** A path fit to show: a non-empty absolute path, without control characters, of a sane length; else `null`. */
+function cleanFolderPath(raw) {
+	if (typeof raw !== "string") return null;
+	const path = raw.trim();
+	if (!path || path.length > MAX_PATH || CONTROL.test(path) || !ABSOLUTE.test(path)) return null;
+	return path;
+}
+function pageStorage() {
+	try {
+		return globalThis.localStorage ?? null;
+	} catch {
+		return null;
+	}
+}
+/** The folder's path from its marker (Hermes's marker only), else the one read before, else `null`. Never throws. */
+async function readFolderPath(fetchImpl = (i, init) => globalThis.fetch(i, init), store = pageStorage()) {
+	try {
+		const res = await fetchImpl(chrome.runtime.getURL(FOLDER_MARKER_FILE), { cache: "no-store" });
+		if (res.ok) {
+			const marker = await res.json();
+			const path = marker && marker.created_by === "hermes-tube" && marker.kind === "chrome-extension-folder" ? cleanFolderPath(marker.path) : null;
+			if (path) {
+				try {
+					store?.setItem(FOLDER_PATH_KEY, path);
+				} catch {}
+				return path;
+			}
+		}
+	} catch {}
+	try {
+		return cleanFolderPath(store?.getItem(FOLDER_PATH_KEY));
+	} catch {
+		return null;
+	}
+}
+// extension/src/popup/update-page.tsx
+/** The picker remembers where it was last opened, for this id. */
+var PICKER_ID = "tube-extension-folder";
+/** Where the picker opens the first time: the downloaded folder is usually there. */
+var PICKER_START = "downloads";
+/** The picker's options: Downloads for a downloaded folder; Chrome's own start for a folder at a known path. */
+function pickerOptions(folderPath) {
+	return folderPath ? {
+		mode: "readwrite",
+		id: PICKER_ID
+	} : {
+		mode: "readwrite",
+		id: PICKER_ID,
+		startIn: PICKER_START
+	};
+}
+var PROBLEM_KEY = {
+	wrong_folder: "update_wrong_folder",
+	not_newer: "update_not_newer",
+	bad_package: "update_bad_package",
+	hash_mismatch: "update_bad_package",
+	download_failed: "update_download_failed",
+	permission_denied: "update_denied",
+	write_failed: "update_write_failed",
+	permissions_grow: "update_permissions_grow",
+	unsupported: "update_unsupported",
+	not_a_folder: "update_not_a_folder"
+};
+function defaultDeps(folderPath = () => null) {
+	return {
+		running: runningFromManifest(chrome.runtime.getManifest()),
+		handles: indexedDbHandleStore(),
+		pick: () => {
+			if (!window.showDirectoryPicker) throw new UpdateError("permission_denied", "unsupported");
+			return window.showDirectoryPicker(pickerOptions(folderPath()));
+		},
+		fetchPackage: () => sendRequest("update.fetch", {}),
+		reload: () => chrome.runtime.reload()
+	};
+}
+/** The handles of a drop, asked for while the event lasts (the items are gone once it returns). */
+function droppedHandles(e) {
+	return [...e.dataTransfer?.items ?? []].filter((i) => i?.kind === "file" && typeof i.getAsFileSystemHandle === "function").map((i) => i.getAsFileSystemHandle().catch(() => null));
+}
+function UpdatePage({ deps, go = false, folderPath = () => readFolderPath() }) {
+	useLanguage();
+	const [path, setPath] = d(null);
+	const pathRef = A(null);
+	pathRef.current = path;
+	const all = A({
+		...defaultDeps(() => pathRef.current),
+		...deps
+	});
+	const [phase, setPhase] = d(null);
+	const [problem, setProblem] = d(null);
+	const [kept, setKept] = d(null);
+	const [dropReady, setDropReady] = d(false);
+	const busy = phase !== null && phase !== "done" && problem === null;
+	async function run(fromClick, repick = false, dropped) {
+		setProblem(null);
+		setDropReady(false);
+		try {
+			if (!await performUpdate({
+				...all.current,
+				onPhase: setPhase
+			}, {
+				fromClick,
+				repick,
+				dropped
+			})) {
+				setPhase(null);
+				if (dropped) {
+					setKept(dropped);
+					setDropReady(true);
+				}
+			}
+		} catch (e) {
+			setPhase(null);
+			if (e instanceof UpdateError) setProblem(e.message === "unsupported" ? "unsupported" : e.problem);
+			else setProblem("write_failed");
+		}
+	}
+	async function onDrop(e) {
+		e.preventDefault();
+		if (busy || phase === "done") return;
+		const dir = (await Promise.all(droppedHandles(e))).find((h) => h?.kind === "directory");
+		if (!dir) {
+			setDropReady(false);
+			setProblem("not_a_folder");
+			return;
+		}
+		await run(true, false, dir);
+	}
+	const dropRef = A(onDrop);
+	dropRef.current = onDrop;
+	h(() => {
+		const over = (e) => {
+			e.preventDefault();
+			if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+		};
+		const drop = (e) => void dropRef.current(e);
+		window.addEventListener("dragover", over);
+		window.addEventListener("drop", drop);
+		return () => {
+			window.removeEventListener("dragover", over);
+			window.removeEventListener("drop", drop);
+		};
+	}, []);
+	h(() => {
+		folderPath().then(setPath, () => void 0);
+	}, []);
+	h(() => {
+		all.current.handles.get().then((h) => {
+			setKept(h);
+			if (go && h) run(false);
+		});
+	}, []);
+	h(() => {
+		document.title = p("update_title");
+	});
+	const message = phase === "checking" || phase === "folder" ? p("update_checking") : phase === "writing" ? p("update_writing") : phase === "done" ? p("update_done") : dropReady ? p("update_dropped") : null;
+	const repick = problem === "wrong_folder" || problem === "not_a_folder" || !kept;
+	return /* @__PURE__ */ u("main", {
+		class: "popup update-page",
+		"data-testid": "update-page",
+		"data-phase": phase ?? "",
+		"data-problem": problem ?? "",
+		children: /* @__PURE__ */ u("div", {
+			class: "pane",
+			children: [
+				/* @__PURE__ */ u("h1", {
+					class: "title",
+					children: p("update_title")
+				}),
+				/* @__PURE__ */ u("p", {
+					class: "muted",
+					children: p("update_intro")
+				}),
+				repick && /* @__PURE__ */ u("p", {
+					class: "muted",
+					"data-testid": "update-pick-hint",
+					children: path ? p("update_pick_hint_here", { path }) : p("update_pick_hint")
+				}),
+				repick && /* @__PURE__ */ u("p", {
+					class: "muted",
+					"data-testid": "update-drop",
+					children: p("update_drop")
+				}),
+				message && /* @__PURE__ */ u("p", {
+					class: "status",
+					role: "status",
+					"data-testid": "update-status",
+					children: message
+				}),
+				problem && /* @__PURE__ */ u("p", {
+					class: "error",
+					role: "alert",
+					"data-testid": "update-problem",
+					children: p(PROBLEM_KEY[problem])
+				}),
+				phase !== "done" && problem !== "not_newer" && problem !== "unsupported" && /* @__PURE__ */ u("button", {
+					type: "button",
+					class: "btn btn-primary",
+					"data-testid": "update-go",
+					disabled: busy,
+					onClick: () => void run(true, repick && problem !== null),
+					children: repick ? p(path ? "update_pick_here" : "update_pick") : problem ? p("update_retry") : p("update_go")
+				})
+			]
+		})
+	});
+}
 // extension/src/popup/main.tsx
-if (isWelcomeSurface(location.search)) document.documentElement.dataset.surface = "tab";
+var update = isUpdateSurface(location.search);
+if (isWelcomeSurface(location.search) || update) document.documentElement.dataset.surface = "tab";
 var root = document.getElementById("app");
-if (root) R(/* @__PURE__ */ u(App, {}), root);
+if (root) R(update ? /* @__PURE__ */ u(UpdatePage, { go: new URLSearchParams(location.search).get("go") === "1" }) : /* @__PURE__ */ u(App, {}), root);

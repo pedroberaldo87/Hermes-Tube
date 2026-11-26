@@ -1,12 +1,32 @@
-// content/sidebar — pure views (Preact, no state of their own): guide section, mini-guide entry and pane.
+// content/sidebar — pure views (Preact, no state of their own): the bar (header, settings, tabs and folder tree), the
+// mini-guide entry, the right-hand dock that holds the bar, and the video pane. The bar is the same in every mount.
 // The controller (controller.ts) re-renders on every change; Preact's diff keeps the nodes (counters change
 // without remounting). All text coming from the server enters as a text child — never HTML. The only links are
 // `watchUrl(id)` of valid ids.
-import type { JSX } from 'preact'
-import type { FeedItem } from '../../../../shared/api-types'
+import type { ComponentChildren, JSX } from 'preact'
+import type { ApiError, BrowserPrefs, FeedItem } from '../../../../shared/api-types'
 import type { ConnectionState } from '../../../../shared/ext-messages'
+import { BAR_POSITIONS } from '../../lib/bar'
+import { failureKey } from '../../lib/failure'
 import type { Language } from '../../lib/i18n'
-import { BackIcon, CheckIcon, ChevronIcon, CloseIcon, FolderIcon, HermesIcon, InfoIcon, LaterIcon, NewIcon, OffIcon, StarIcon, TabIcon, ViaIcon, WingIcon } from './icons'
+import {
+  BackIcon,
+  CheckIcon,
+  ChevronIcon,
+  CloseIcon,
+  EditIcon,
+  FolderIcon,
+  GearIcon,
+  HermesIcon,
+  InfoIcon,
+  LaterIcon,
+  NewIcon,
+  OffIcon,
+  StarIcon,
+  TabIcon,
+  ViaIcon,
+  WingIcon
+} from './icons'
 import {
   type BuiltinTabIcon,
   type FolderNode,
@@ -35,7 +55,16 @@ export function plural(t: Tr, lang: Language, base: string, count: number): stri
   return t(`${base}_${rule === 'one' ? 'one' : 'other'}`, { count: formatCount(count, lang) || '0' })
 }
 
-// ------------------------------------------------------------------ guide section
+// ------------------------------------------------------------------ the bar (guide section or dock body)
+
+/** Bar settings opened from the gear: where the save stands. */
+export interface SettingsState {
+  status: 'idle' | 'saving' | 'error'
+  /** why the last save failed (`status: 'error'`): Hermes unreachable, HermesTube absent there, this browser unpaired */
+  error?: Pick<ApiError, 'code' | 'reason'> | null
+  /** a place picked with the arrow keys and not applied yet (Enter applies it) */
+  draft?: BrowserPrefs['bar_position']
+}
 
 export interface SectionProps {
   t: Tr
@@ -49,6 +78,33 @@ export interface SectionProps {
   onClick: (e: MouseEvent) => void
   onKeyDown: (e: KeyboardEvent) => void
   onFocusIn: (e: FocusEvent) => void
+  /** `left`: inside YouTube's guide (the header collapses the block); `right`: inside the dock (the header closes it) */
+  placement?: 'left' | 'right'
+  /** left: only the header line is shown */
+  collapsed?: boolean
+  /** only favorites is on and there is no favorite folder */
+  favEmpty?: boolean
+  prefs?: BrowserPrefs
+  /** gear settings open (null = closed) */
+  settings?: SettingsState | null
+  /** top of the bar: the notice with Undo and the card of the page's channel */
+  top?: ComponentChildren
+  /** edit mode is on (the header's Edit button shows it pressed) */
+  editing?: boolean
+  /** edit mode: drawn instead of the navigation tree */
+  editBody?: ComponentChildren
+  /** the header's Edit button (absent = no button: Hermes is not reachable) */
+  onEdit?: (e: MouseEvent) => void
+  onHead?: (e: MouseEvent) => void
+  onGear?: (e: MouseEvent) => void
+  onSetting?: (e: Event) => void
+  onSettingsKey?: (e: KeyboardEvent) => void
+  /** clicks inside the settings (seen before the `change` they cause: only a real click may save) */
+  onSettingsClick?: (e: MouseEvent) => void
+  /** a pointer press inside the settings (what follows is not an arrow key) */
+  onSettingsPointer?: (e: PointerEvent) => void
+  onShowAll?: (e: MouseEvent) => void
+  onCloseBar?: (e: MouseEvent) => void
 }
 
 function Count({ n, lang }: { n: number; lang: Language }): JSX.Element | null {
@@ -103,62 +159,232 @@ function FolderItem({ node, p }: { node: FolderNode; p: SectionProps }): JSX.Ele
   )
 }
 
+function SettingsView({ p }: { p: SectionProps }): JSX.Element {
+  const prefs = p.prefs
+  const saving = p.settings?.status === 'saving'
+  const draft = p.settings?.draft
+  const status = p.settings?.status === 'saving' ? p.t('saving') : p.settings?.status === 'error' ? p.t(failureKey('save_failed', p.settings.error)) : draft ? p.t('pos_enter_hint') : ''
+  return (
+    <div
+      class="settings"
+      id="tube-bar-settings"
+      data-part="settings"
+      role="group"
+      aria-labelledby="tube-bar-settings-title"
+      onKeyDown={p.onSettingsKey}
+      onClick={p.onSettingsClick}
+      onPointerDown={p.onSettingsPointer}
+    >
+      <p class="settings-title" id="tube-bar-settings-title">
+        {p.t('settings_title')}
+      </p>
+      <div class="opts" role="radiogroup" aria-labelledby="tube-bar-settings-title">
+        {BAR_POSITIONS.map((pos) => (
+          <label class="opt" key={pos}>
+            <input type="radio" name="tube-bar-position" value={pos} checked={(draft ?? prefs?.bar_position) === pos} disabled={saving} onChange={p.onSetting} />
+            <span>{p.t(`pos_${pos}`)}</span>
+          </label>
+        ))}
+      </div>
+      <label class="opt opt-check">
+        <input type="checkbox" data-part="only-favorites" checked={prefs?.only_favorites === true} disabled={saving} onChange={p.onSetting} />
+        <span>{p.t('only_favorites')}</span>
+      </label>
+      <p class="settings-note">{p.t('off_note')}</p>
+      <p class="settings-status" data-part="settings-status" role="status" aria-live="polite">
+        {status}
+      </p>
+    </div>
+  )
+}
+
+function TreeView({ p }: { p: SectionProps }): JSX.Element {
+  const off = isOff(p.conn)
+  return (
+    <div class="tree" role="tree" aria-label={p.t('tree_label')} data-off={off ? 'true' : undefined} onClick={p.onClick} onKeyDown={p.onKeyDown} onFocusIn={p.onFocusIn}>
+      {p.data.tabs.map((tab) => {
+        const key = keyOf('tab', tab.id)
+        return (
+          <div
+            key={key}
+            role="treeitem"
+            data-key={key}
+            aria-level={1}
+            aria-selected={p.openKey === key ? 'true' : 'false'}
+            aria-label={itemLabel(p, tab.name, tab.count)}
+            tabIndex={p.focusKey === key ? 0 : -1}
+          >
+            <div class="row">
+              <TabIconBox tab={tab} />
+              <span class="label">{tab.name}</span>
+              <Count n={tab.count} lang={p.lang} />
+            </div>
+          </div>
+        )
+      })}
+      {p.tree.map((n) => (
+        <FolderItem key={keyOf('folder', n.id)} node={n} p={p} />
+      ))}
+    </div>
+  )
+}
+
 export function SectionView(p: SectionProps): JSX.Element {
   const { t, data } = p
   const off = isOff(p.conn)
+  const left = (p.placement ?? 'left') === 'left'
+  const collapsed = left && p.collapsed === true
   const empty = data.tabs.length === 0 && data.folders.length === 0
   const total = formatCount(data.total, p.lang)
+  const gear = p.onGear ? (
+    <button
+      type="button"
+      class="gear"
+      data-part="gear"
+      aria-label={t('settings')}
+      title={t('settings')}
+      aria-expanded={p.settings ? 'true' : 'false'}
+      aria-controls="tube-bar-settings"
+      onClick={p.onGear}
+    >
+      <GearIcon />
+    </button>
+  ) : null
+  const edit = p.onEdit ? (
+    <button
+      type="button"
+      class="edit-btn"
+      data-part="edit"
+      aria-pressed={p.editing ? 'true' : 'false'}
+      aria-label={t('edit')}
+      title={t('edit_title')}
+      onClick={p.onEdit}
+    >
+      <EditIcon />
+      <span class="edit-label">{t('edit')}</span>
+    </button>
+  ) : null
+  let body: JSX.Element
+  if (p.editing && p.editBody) {
+    body = <>{p.editBody}</>
+  } else if (p.favEmpty) {
+    body = (
+      <>
+        {data.tabs.length ? <TreeView p={p} /> : null}
+        <div class="note fav-empty" data-part="fav-empty">
+          <StarIcon />
+          <span class="fav-text">
+            <span class="fav-title">{t('fav_empty')}</span>
+            <span>{t('fav_empty_hint')}</span>
+            <button type="button" class="link" data-part="show-all" onClick={p.onShowAll}>
+              {t('show_all')}
+            </button>
+          </span>
+        </div>
+      </>
+    )
+  } else if (empty) {
+    body = (
+      <p class="note" data-part="empty">
+        <InfoIcon />
+        <span>{t('empty_hint')}</span>
+      </p>
+    )
+  } else {
+    body = <TreeView p={p} />
+  }
   return (
-    <div class="section" data-part="section" data-off={off ? 'true' : undefined}>
-      <h3 class="head">
+    <div class="section" data-part="section" data-off={off ? 'true' : undefined} data-collapsed={collapsed ? 'true' : undefined} data-placement={left ? 'left' : 'right'}>
+      <h3 class="head" onClick={p.onHead}>
         <span class="head-mark" data-part="wing">
           <WingIcon />
         </span>
-        <span class="head-title">{t('title')}</span>
+        {left && p.onHead ? (
+          <button type="button" class="head-title" data-part="collapse" aria-expanded={collapsed ? 'false' : 'true'} aria-controls="tube-bar-body">
+            {t('title')}
+          </button>
+        ) : (
+          <span class="head-title">{t('title')}</span>
+        )}
         {data.refreshing ? <span class="spin" data-part="refreshing" role="img" aria-label={t('refreshing')} title={t('refreshing')} /> : null}
         {total ? (
           <span class="total" data-part="total" aria-label={plural(t, p.lang, 'new_count', data.total)}>
             {total}
           </span>
+        ) : (
+          <span class="total" aria-hidden="true" />
+        )}
+        {left && p.onHead ? (
+          <span class="head-chev" data-part="collapse-icon" aria-hidden="true">
+            <ChevronIcon />
+          </span>
+        ) : null}
+        {collapsed ? null : edit}
+        {collapsed ? null : gear}
+        {!left && p.onCloseBar ? (
+          <button type="button" class="gear" data-part="close-bar" aria-label={t('close_bar')} title={t('close_bar')} onClick={p.onCloseBar}>
+            <CloseIcon />
+          </button>
         ) : null}
       </h3>
-      {off ? (
-        <p class="note" data-part="conn" role="status">
-          <OffIcon />
-          <span>{t(OFF_TEXT[p.conn]!)}</span>
-        </p>
-      ) : null}
-      {empty ? (
-        <p class="note" data-part="empty">
-          <InfoIcon />
-          <span>{t('empty_hint')}</span>
-        </p>
-      ) : (
-        <div class="tree" role="tree" aria-label={t('tree_label')} data-off={off ? 'true' : undefined} onClick={p.onClick} onKeyDown={p.onKeyDown} onFocusIn={p.onFocusIn}>
-          {data.tabs.map((tab) => {
-            const key = keyOf('tab', tab.id)
-            return (
-              <div
-                key={key}
-                role="treeitem"
-                data-key={key}
-                aria-level={1}
-                aria-selected={p.openKey === key ? 'true' : 'false'}
-                aria-label={itemLabel(p, tab.name, tab.count)}
-                tabIndex={p.focusKey === key ? 0 : -1}
-              >
-                <div class="row">
-                  <TabIconBox tab={tab} />
-                  <span class="label">{tab.name}</span>
-                  <Count n={tab.count} lang={p.lang} />
-                </div>
-              </div>
-            )
-          })}
-          {p.tree.map((n) => (
-            <FolderItem key={keyOf('folder', n.id)} node={n} p={p} />
-          ))}
+      {collapsed ? null : (
+        <div id="tube-bar-body" data-part="body">
+          {p.settings ? <SettingsView p={p} /> : null}
+          {p.top ? (
+            <div class="top-slot" data-part="top-slot">
+              {p.top}
+            </div>
+          ) : null}
+          {off ? (
+            <p class="note" data-part="conn" role="status">
+              <OffIcon />
+              <span>{t(OFF_TEXT[p.conn]!)}</span>
+            </p>
+          ) : null}
+          {body}
         </div>
+      )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ right-hand dock
+
+export interface DockProps {
+  t: Tr
+  lang: Language
+  open: boolean
+  total: number
+  conn: ConnState
+  /** collapsed tab: px from the top of the window */
+  handleTop: number
+  /** open width (px) */
+  width: number
+  /** top of the open sheet: under the masthead (px) */
+  top: number
+  onHandle: (e: MouseEvent) => void
+  onKeyDown: (e: KeyboardEvent) => void
+  bar: SectionProps
+}
+
+export function DockView(p: DockProps): JSX.Element {
+  const badge = formatCount(p.total, p.lang)
+  const label = p.total > 0 ? `${p.t('open_bar')}, ${plural(p.t, p.lang, 'new_count', p.total)}` : p.t('open_bar')
+  return (
+    <div class="dock" data-part="dock" style={{ '--handle-top': `${Math.round(p.handleTop)}px`, '--dock-w': `${Math.round(p.width)}px`, '--top': `${Math.round(p.top + 8)}px` }}>
+      {p.open ? (
+        <div class="dock-body" data-part="dock-body" role="complementary" aria-label={p.t('title')} onKeyDown={p.onKeyDown}>
+          <SectionView {...p.bar} />
+        </div>
+      ) : (
+        <button type="button" class="handle" data-part="handle" aria-label={label} title={label} aria-expanded="false" onClick={p.onHandle}>
+          <HermesIcon />
+          {badge && !isOff(p.conn) ? (
+            <span class="handle-count" data-part="badge" aria-hidden="true">
+              {badge}
+            </span>
+          ) : null}
+        </button>
       )}
     </div>
   )
@@ -217,13 +443,16 @@ export interface PanelProps {
   tree: FolderNode[]
   left: number
   top: number
+  /** `right`: the pane opens to the left of the dock, `right` px from the window's right edge */
+  side?: 'left' | 'right'
+  right?: number
   undoMs: number
   scopeCount: number
   on: {
     close(): void
     back(): void
     pick(e: MouseEvent): void
-    mark(): void
+    mark(e: Event): void
     undo(): void
     retry(): void
     more(): void
@@ -405,7 +634,8 @@ export function PanelView(p: PanelProps): JSX.Element {
       aria-modal="false"
       aria-labelledby="tube-panel-title"
       hidden={!s}
-      style={{ '--left': `${Math.round(p.left + 8)}px`, '--top': `${Math.round(p.top + 8)}px`, '--undo-ms': `${p.undoMs}ms` }}
+      data-side={p.side ?? 'left'}
+      style={{ '--left': `${Math.round(p.left + 8)}px`, '--right': `${Math.round((p.right ?? 0) + 8)}px`, '--top': `${Math.round(p.top + 8)}px`, '--undo-ms': `${p.undoMs}ms` }}
       onKeyDown={p.on.keydown}
     >
       {s ? (
@@ -452,5 +682,17 @@ export function PanelView(p: PanelProps): JSX.Element {
         </>
       ) : null}
     </section>
+  )
+}
+
+/** A newer extension in Hermes: one line and Update (opens the extension's update page; nothing updates by itself). */
+export function UpdateNoticeView({ t, version, onUpdate }: { t: Tr; version: string; onUpdate: (e: MouseEvent) => void }): JSX.Element {
+  return (
+    <div class="update-note" data-part="update-note" role="status">
+      <span class="update-text">{t('update_available', { version })}</span>
+      <button type="button" class="update-btn" data-part="update" onClick={onUpdate}>
+        {t('update_button')}
+      </button>
+    </div>
   )
 }

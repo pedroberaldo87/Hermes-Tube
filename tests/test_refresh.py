@@ -34,7 +34,7 @@ if "tube_pkg" not in sys.modules:  # a multiprocessing child (spawn) does not lo
 
 import pytest  # noqa: E402
 from _spawn import children_can_import  # noqa: E402
-from _timing import fast_budget  # noqa: E402
+from _timing import assert_fast, timed  # noqa: E402
 from fakes import FakeClock, FakeEventSink, FakeSettings, FakeYouTube, build_fake_world  # noqa: E402
 from fakes import seed_world as _seed  # noqa: E402
 
@@ -533,9 +533,12 @@ def test_kick_started_running_skipped_force(w: Any, yt: CountingYouTube) -> None
     yt.add_rss(make_feed(cid(1), 1, now=now, count=2))
     yt.gate = threading.Event()
     ref = make_refresher(w)
-    t0 = time.perf_counter()
-    assert ref.kick_if_due() == "started"
-    assert time.perf_counter() - t0 < fast_budget()
+    result, seconds, budget = timed(ref.kick_if_due)
+    assert result == "started"
+    # the kick came back while the cycle is parked on the gate: it did not wait for it
+    fetched = [a for m, a in yt.calls if m == "fetch_channel_rss"]
+    assert ref.is_running() and fetched == [], "kick_if_due waited for the cycle"
+    assert_fast(ref.kick_if_due, first=(seconds, budget), what="kick_if_due")
     assert yt.entered.wait(5)
     assert ref.is_running()
     assert ref.kick_if_due() == "running"
@@ -556,14 +559,16 @@ def test_kick_started_running_skipped_force(w: Any, yt: CountingYouTube) -> None
 
 
 def test_kick_runs_early_for_channels_no_cycle_has_seen(w: Any, yt: CountingYouTube) -> None:
-    """Measured live: the 1st query with zero channels stores ``last_rss_at``; the demo loaded right
-    after must not wait 30 min."""
+    """Measured live: the demo loaded right after a cycle must not wait 30 min for its videos.
+    With zero channels there is no cycle at all (and no ``last_rss_at``)."""
     now = w.clock.now()
     ref = make_refresher(w)
-    assert ref.kick_if_due(wait=True) == "started"  # zero channels: only stamps the time
-    assert ref.kick_if_due() == "skipped"
-    insert_channels(w.db, [cid(1), cid(2)], now=now)
+    assert ref.kick_if_due(wait=True) == "skipped"  # zero channels: nothing to read
+    assert ref.last_rss_at() is None
+    insert_channels(w.db, [cid(1)], now=now)
     yt.add_rss(make_feed(cid(1), 1, now=now, count=2))
+    assert ref.kick_if_due(wait=True) == "started"  # the first channel is read at once
+    insert_channels(w.db, [cid(2)], now=now)
     yt.add_rss(make_feed(cid(2), 2, now=now, count=3))
     w.clock.advance(R.COLD_RETRY_S - 1)
     assert ref.kick_if_due() == "skipped"  # short slack against bursts
@@ -616,6 +621,7 @@ def test_channel_being_fetched_by_kick_channel_does_not_trigger_a_full_cycle(
 
 def test_kick_respects_rss_interval_setting(w: Any, yt: CountingYouTube) -> None:
     w.settings.set("rss_interval_min", 5)
+    insert_channels(w.db, [cid(1)], now=w.clock.now())  # zero channels never start a cycle
     ref = make_refresher(w)
     assert ref.kick_if_due(wait=True) == "started"
     w.clock.advance(5 * 60)
@@ -623,6 +629,7 @@ def test_kick_respects_rss_interval_setting(w: Any, yt: CountingYouTube) -> None
 
 
 def test_dead_owner_lock_expires_and_other_takes_over(w: Any) -> None:
+    insert_channels(w.db, [cid(1)], now=w.clock.now())  # zero channels never start a cycle
     ref = make_refresher(w)
     set_meta(
         w.db, T.META_REFRESH_LOCK, json.dumps({"owner": "morto", "expires_at": w.clock.now() + 30})
@@ -635,6 +642,7 @@ def test_dead_owner_lock_expires_and_other_takes_over(w: Any) -> None:
 
 
 def test_corrupt_lock_is_ignored(w: Any) -> None:
+    insert_channels(w.db, [cid(1)], now=w.clock.now())  # zero channels never start a cycle
     set_meta(w.db, T.META_REFRESH_LOCK, "{nao é json")
     ref = make_refresher(w)
     assert not ref.is_running()
@@ -642,6 +650,7 @@ def test_corrupt_lock_is_ignored(w: Any) -> None:
 
 
 def test_kick_thread_crash_releases_lock(w: Any, yt: CountingYouTube, monkeypatch: Any) -> None:
+    insert_channels(w.db, [cid(1)], now=w.clock.now())  # zero channels never start a cycle
     ref = make_refresher(w)
 
     def boom(*_a: Any, **_k: Any) -> Any:
@@ -1158,7 +1167,8 @@ def test_outage_all_404_uses_page_fallback_within_budget_in_priority_order(
     before_videos = count(ow.db, "SELECT COUNT(*) FROM videos")
     relations = _relations(ow.db)
     out.rss_status = lambda _c, _n: 404
-    ref = make_refresher(ow, video_store=store, fallback_budget=6, shorts_per_cycle=0)
+    # one worker: the page calls happen in the order the budget chose them (with 4, threads race)
+    ref = make_refresher(ow, video_store=store, fallback_budget=6, shorts_per_cycle=0, workers=1)
     report = ref.refresh_all()
 
     assert len(out.rss_calls()) <= R.OUTAGE_PROBE  # stopped insisting on RSS
@@ -1186,7 +1196,8 @@ def test_outage_retries_sooner_rotates_budget_and_clears_on_first_healthy_cycle(
 ) -> None:
     ids = _outage_world(ow, out, 12)
     out.rss_status = lambda _c, _n: 404
-    ref = make_refresher(ow, fallback_budget=4, shorts_per_cycle=0)
+    # one worker: the page calls happen in the order the budget chose them (with 4, threads race)
+    ref = make_refresher(ow, fallback_budget=4, shorts_per_cycle=0, workers=1)
     assert ref.kick_if_due(wait=True) == "started"
     first = out.page_calls()
     assert first == ids[:4]

@@ -2,11 +2,9 @@
 // and the same rules (only prefixed classes, only theme variables, no network, container-based responsiveness on the dialog body; the
 // kit's global `prefers-reduced-motion` does not cover the transitions here, so there is a block of its own at the end).
 // Could move to `styles/tab-editor.css`.
-// Mounted once per document when the dialog opens; the plugin's unload (ctx.onDispose)
-// removes it — owned by a token.
-import { maybePluginContext } from '../../lib/ctx'
-import { onShellReset } from '../../lib/lifecycle'
-import { CLASS_PREFIX, resolveCss } from '../../lib/style'
+// Mounted while the dialog is open, removed when it closes or on unload (useSheet).
+import { useSheet } from '../../components/sheet'
+import { CLASS_PREFIX } from '../../lib/style'
 
 export const TAB_EDITOR_CSS = `
 /* two panes: choices on the left, live preview on the right (the preview sticks to the top while scrolling) */
@@ -543,34 +541,5 @@ export const TAB_EDITOR_CSS = `
 /** Attribute of the editor <style> (one per document). */
 export const TAB_EDITOR_STYLE_ATTR = `data-${CLASS_PREFIX}tab-editor-styles`
 
-let ownerCtx: unknown = null
-let tokenSeq = 0
-
-onShellReset(() => {
-  ownerCtx = null
-})
-
-/** Ensures the editor stylesheet in the document (idempotent). The plugin's dispose removes it. */
-export function ensureTabEditorStyles(doc: Document | undefined = globalThis.document): void {
-  if (!doc?.head) return
-  const found = [...doc.head.querySelectorAll<HTMLStyleElement>(`style[${TAB_EDITOR_STYLE_ATTR}]`)]
-  for (const extra of found.slice(1)) extra.remove()
-  let el = found[0]
-  if (!el) {
-    el = doc.createElement('style')
-    el.setAttribute(TAB_EDITOR_STYLE_ATTR, '')
-    doc.head.appendChild(el)
-  }
-  const css = resolveCss(TAB_EDITOR_CSS)
-  if (el.textContent !== css) el.textContent = css
-  const ctx = maybePluginContext()
-  if (ctx && (ownerCtx !== ctx || el.getAttribute(TAB_EDITOR_STYLE_ATTR) === '')) {
-    ownerCtx = ctx
-    const token = `${Date.now().toString(36)}-${++tokenSeq}`
-    el.setAttribute(TAB_EDITOR_STYLE_ATTR, token)
-    const style = el
-    ctx.onDispose(() => {
-      if (style.isConnected && style.getAttribute(TAB_EDITOR_STYLE_ATTR) === token) style.remove()
-    })
-  }
-}
+/** Mounts the editor sheet while the dialog is open (components/sheet.ts). */
+export const useTabEditorStyles = (): void => useSheet(TAB_EDITOR_STYLE_ATTR, TAB_EDITOR_CSS)

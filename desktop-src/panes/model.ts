@@ -46,8 +46,9 @@ export interface ChannelTree {
 
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
 
+/** ⭐ folders first among siblings; inside each group, the order the person set (`sort`), then name. */
 function byFolderOrder(a: Folder, b: Folder): number {
-  return a.sort - b.sort || collator.compare(a.name, b.name)
+  return Number(b.favorite === true) - Number(a.favorite === true) || a.sort - b.sort || collator.compare(a.name, b.name)
 }
 
 function byTitle(a: Channel, b: Channel): number {
@@ -191,6 +192,28 @@ export function filterTree(tree: ChannelTree, query: string): FilteredTree {
   }
   const roots = tree.roots.map(walk).filter((k): k is FolderNode => k !== null)
   const unfiled = tree.unfiled.filter(channelHit)
+  matches += unfiled.length
+  return { tree: { ...tree, roots, unfiled }, matches }
+}
+
+/**
+ * "Only favorites": ⭐ folders with everything in them, plus each ⭐ channel elsewhere with the path to it (the same
+ * shape as a search). `matches` = ⭐ folders + ⭐ channels kept.
+ */
+export function favoritesOnly(tree: ChannelTree): FilteredTree {
+  let matches = 0
+  const walk = (n: FolderNode): FolderNode | null => {
+    if (n.folder.favorite === true) {
+      matches++
+      return n
+    }
+    const children = n.children.map(walk).filter((k): k is FolderNode => k !== null)
+    const channels = n.channels.filter((c) => c.favorite)
+    matches += channels.length
+    return children.length || channels.length ? { folder: n.folder, children, channels } : null
+  }
+  const roots = tree.roots.map(walk).filter((k): k is FolderNode => k !== null)
+  const unfiled = tree.unfiled.filter((c) => c.favorite)
   matches += unfiled.length
   return { tree: { ...tree, roots, unfiled }, matches }
 }

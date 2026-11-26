@@ -24,8 +24,9 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
-from tube_pkg import wiring
+from tube_pkg import blueprints, wiring
 from tube_pkg.api import playlists as api_playlists
+from tube_pkg.core import http
 from tube_pkg.core import lang as L
 from tube_pkg.core import types as T
 from tube_pkg.tools import _text as X
@@ -52,10 +53,18 @@ PLAYLIST_NOTE = (
 LIST_PLAYLISTS = "*"
 """``tube_feed`` ``playlist`` value that lists the playlists instead of one playlist's videos."""
 MAX_PLAYLISTS_OUT = 50
+THEME_PREVIEW_NEXT = (
+    "This is a draft preview, kept for 7 days unless saved; no tab was added and nothing was "
+    "followed. To keep it as a tab the user saves it in the app (HermesTube → + New tab → Topic), "
+    "where seed channels can also be followed."
+)
+"""``next`` of ``tube_theme_create``: the preview is a stored draft (``Themes.expire`` deletes it
+after ``themes.PREVIEW_TTL_S``, 7 days), not "nothing saved" (plan B15)."""
 NO_APPROVAL = (
     "Nothing was approved or cancelled: Hermes never cancels subscriptions. The user approves in "
-    "the app's Cleanup page or with /tube cleanup (in a chat app with buttons); only after that "
-    "human approval does the browser extension unsubscribe."
+    "the Cleanup section of HermesTube in Hermes Desktop or with /tube cleanup in the Hermes CLI "
+    "(a chat app only lists them); only after that approval, and a Run now click in the browser "
+    "extension, does the extension unsubscribe."
 )
 
 
@@ -374,6 +383,35 @@ def _channel_names(ids: Sequence[str]) -> dict[str, T.Channel]:
 # =========================================================================== tube_status
 
 
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+RETIRED_JOBS_NOTE = (
+    "These cron jobs were created from HermesTube blueprints that this version no longer "
+    "offers. They keep running until the user removes them; HermesTube never edits the cron. "
+    "The /tube routines jobs cover the same cases."
+)
+
+
+def _retired_jobs_out() -> dict[str, Any] | None:
+    """Jobs left by the blueprints removed in 0.2.2 (``blueprints.retired_jobs``, read-only)."""
+    try:
+        found = blueprints.retired_jobs(wiring.current_home())
+    except Exception:  # noqa: BLE001 — the overview goes out without the warning
+        return None
+    jobs = [
+        {"id": j.job_id, "name": X.clean(j.name, 80) or j.key, "blueprint": j.key}
+        for j in found
+        if _JOB_ID_RE.match(j.job_id)
+    ][:10]
+    if not jobs:
+        return None
+    commands = "; ".join(f"hermes cron remove {j['id']}" for j in jobs)
+    return {
+        "jobs": jobs,
+        "note": RETIRED_JOBS_NOTE,
+        "how_to_remove": f"Tell the user they can remove them with: {commands}.",
+    }
+
+
 def run_status(args: Mapping[str, Any], call: Call) -> dict[str, Any]:
     refresher = wiring.get_refresher()
     try:
@@ -438,6 +476,8 @@ def run_status(args: Mapping[str, Any], call: Call) -> dict[str, Any]:
             "last_check": X.age(snap.last_rss_at, call.now) or "never",
         }
     )
+    if not http.direct_requests_available():
+        refresh["unreachable"] = http.UNREACHABLE_MESSAGE
     if snap.rss_down_since:
         refresh["outage"] = (
             "YouTube's RSS feeds have been failing (first failure "
@@ -465,6 +505,9 @@ def run_status(args: Mapping[str, Any], call: Call) -> dict[str, Any]:
     }
     if snap.search_pending:
         payload["searches_pending"] = int(snap.search_pending)
+    retired = _retired_jobs_out()
+    if retired:
+        payload["retired_jobs"] = retired
     with_notes(call, payload, videos=bool(favorites))
     return finish(payload, ("favorites",), truncated=len(tabs) > 20 or len(folders) > 15)
 
@@ -780,23 +823,35 @@ def run_organize(args: Mapping[str, Any], call: Call) -> dict[str, Any]:
         return with_notes(call, payload, videos=False)
     result = wiring.get_organizer().organize(ids, timeout=T.TOOL_TIMEOUT_S)
     names = _channel_names([s.channel_id or "" for s in result.suggestions])
+    # V02-F3: a folder or tag name the model invented was written from YouTube text, so it goes
+    # out fenced like the ``why``; only the user's own names (already in the taxonomy) stay plain
+    own_tags = {norm(t.name) for t in wiring.get_taxonomy().list_tags()}
+
+    def tag_name(value: Any) -> str | None:
+        return X.clean(value, 30) if norm(str(value)) in own_tags else X.untrusted(value, 30)
+
     groups: dict[str, dict[str, Any]] = {}
     covered: set[str] = set()
     for sug in result.suggestions:
         p = sug.payload or {}
         cid = str(sug.channel_id or p.get("channel_id") or "")
         covered.add(cid)
-        folder = X.clean(p.get("folder"), 60) or "(no folder)"
+        new_folder = bool(p.get("new_folder"))
+        if new_folder:
+            folder = X.untrusted(p.get("folder"), 60) or "(no folder)"
+        else:
+            folder = X.clean(p.get("folder"), 60) or "(no folder)"
         group = groups.setdefault(
-            folder, {"folder": folder, "new_folder": bool(p.get("new_folder")), "channels": []}
+            folder, {"folder": folder, "new_folder": new_folder, "channels": []}
         )
         ch = names.get(cid)
+        tags = [tag_name(t) for t in (p.get("tags") or []) if t is not None]
         group["channels"].append(
             X.compact(
                 {
                     "id": cid,
                     "title": X.untrusted(ch.title if ch else cid, 60),
-                    "tags": [X.clean(t, 30) for t in (p.get("tags") or [])][:5],
+                    "tags": [t for t in tags if t][:5],
                     "confidence": round(float(p.get("confidence") or 0), 2),
                     "why": X.untrusted(p.get("why"), 140),
                 }
@@ -966,10 +1021,7 @@ def run_theme_create(args: Mapping[str, Any], call: Call) -> dict[str, Any]:
             for s in preview.seeds[:5]
         ],
         "saved": False,
-        "next": (
-            "This is a preview; nothing was saved or followed. To keep it as a tab the user saves "
-            "it in the app (Home → + New tab → Theme), where seed channels can also be followed."
-        ),
+        "next": THEME_PREVIEW_NEXT,
     }
     if theme.error:
         payload["note"] = X.clean(theme.error, 300)

@@ -9,5 +9,6 @@
   "invalid_response": "Resposta inesperada do Hermes",
   "server_unverified": "O programa que respondeu nesta porta não provou que é o seu Hermes, então a extensão não enviou nada. Abra o Hermes ou pareie de novo.",
   "server_outdated": "O Hermes precisa de uma versão mais nova do plugin HermesTube para parear com esta extensão.",
-  "code_mismatch": "O código não bateu com o que o Hermes está mostrando."
+  "code_mismatch": "O código não bateu com o que o Hermes está mostrando.",
+  "plugin_absent": "O HermesTube não está instalado ou está desligado no Hermes ao qual este navegador se conecta."
 }

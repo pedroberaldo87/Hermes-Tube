@@ -14,7 +14,12 @@ anything else).
 - a folder with the same name as a user folder is reused and never deleted;
 - clearing removes only ``source=demo`` channels that never became subscriptions
   (``ChannelService.remove_by_source``), the tab created by the demo and the folders created by
-  the demo that ended up empty.
+  the demo that ended up empty;
+- a demo channel the person moved into a folder of their own is theirs: clearing keeps it
+  (origin ``link``, without the demo ⭐). A demo channel the sync reports as a real subscription
+  becomes real data right then (``ChannelService.upsert_many``);
+- the RSS videos of the channels the clear removed, and their state, leave with them; a video in
+  a playlist, in "Watch later" or in a topic tab stays (``refresh.purge_channel_videos``).
 
 Language: folder and tab names use the language resolved at ``load`` time (``core/lang``:
 explicit setting; in ``auto``, the ``ui_locale`` the screen sends; then the profile's Hermes
@@ -28,6 +33,7 @@ No network, no thread; the channels' RSS arrives later through ``Refresher.kick_
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
@@ -37,6 +43,8 @@ from typing import Any
 from tube_pkg.core import dedup
 from tube_pkg.core import lang as lang_rule
 from tube_pkg.core import types as T
+
+log = logging.getLogger(__name__)
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "data" / "demo_channels.json"
 """Committed catalog (ids checked by the ``live`` test in ``tests/test_data.py``)."""
@@ -61,11 +69,13 @@ _TEXT: dict[str, dict[str, str]] = {
         "skipped": "{n} canais da demo já estavam na sua lista e ficaram como estavam",
         "kept": "{n} canais da demo já eram inscrições reais e ficaram",
         "in_use": "{n} pastas da demo ficaram porque ainda têm canais seus",
+        "moved": "{n} canais da demo que você moveu para pastas suas ficaram",
     },
     "en": {
         "skipped": "{n} demo channels were already in your list and were left as they were",
         "kept": "{n} demo channels had become real subscriptions and were kept",
         "in_use": "{n} demo folders were kept because they still hold your channels",
+        "moved": "{n} demo channels you moved into your own folders were kept",
     },
 }
 
@@ -196,6 +206,46 @@ def load_catalog(path: str | None = None) -> DemoCatalog:
     """Reads and validates the committed catalog (cached; local file, no network)."""
     target = Path(path) if path else CATALOG_PATH
     return parse_catalog(json.loads(target.read_text(encoding="utf-8")))
+
+
+def _safe_catalog() -> DemoCatalog | None:
+    try:
+        return load_catalog()
+    except Exception:  # noqa: BLE001 — unreadable catalog: callers fall back to "not demo"
+        log.warning("demo catalog unreadable", exc_info=True)
+        return None
+
+
+def catalog_channel(channel_id: str, catalog: DemoCatalog | None = None) -> DemoChannel | None:
+    """Catalog entry of *channel_id* (``None`` when it is not a demo channel)."""
+    catalog = catalog or _safe_catalog()
+    if catalog is None:
+        return None
+    return next((c for c in catalog.channels if c.id == channel_id), None)
+
+
+def catalog_channel_ids(catalog: DemoCatalog | None = None) -> tuple[str, ...]:
+    catalog = catalog or _safe_catalog()
+    return tuple(c.id for c in catalog.channels) if catalog is not None else ()
+
+
+def is_catalog_name(kind: str, key: str, pt_name: str, current: str | None) -> bool:
+    """Is *current* the catalog name of folder/tab *key* in any supported language?"""
+    if not current:
+        return False
+    return current in {demo_name(kind, key, pt_name, code) for code in lang_rule.SUPPORTED}
+
+
+def is_demo_placement(
+    channel: DemoChannel, folder_name: str | None, catalog: DemoCatalog | None = None
+) -> bool:
+    """Is a folder called *folder_name* the one the demo puts *channel* in (its catalog folder,
+    created by the demo or reused from the person, in any language)?"""
+    catalog = catalog or _safe_catalog()
+    if catalog is None:
+        return False
+    spec = next((f for f in catalog.folders if f.key == channel.folder), None)
+    return spec is not None and is_catalog_name("folder", spec.key, spec.name, folder_name)
 
 
 # --------------------------------------------------------------------------- loader
@@ -417,15 +467,63 @@ class DemoLoader:
 
     # ------------------------------------------------------------------ clear
 
+    def _moved_by_person(self, channel: T.Channel, demo_folders: set[str]) -> bool:
+        """The person put *channel* in a folder of their own: neither a folder the demo created
+        nor the catalog folder the demo placed it in."""
+        if channel.folder_id is None or channel.folder_id in demo_folders:
+            return False
+        spec = catalog_channel(channel.id, self.catalog)
+        folder = self.taxonomy.get_folder(channel.folder_id)
+        if spec is None or folder is None:
+            return False
+        return not is_demo_placement(spec, folder.name, self.catalog)
+
+    def remove_channels(self) -> tuple[int, int]:
+        """Removes the demo channels and their videos; returns ``(removed, adopted)``.
+
+        - a demo channel the person moved into a folder of their own stays and becomes theirs
+          (``ChannelService.release_demo``, origin ``link``; the demo ⭐ goes);
+        - the others leave (``remove_by_source``: only ``followed``/``ignored``; a channel that
+          became a subscription stays);
+        - the RSS videos of the channels that left, and their state, go too
+          (``refresh.purge_channel_videos``: a video in a playlist, in "Watch later" or in a topic
+          tab stays).
+        """
+        demo_folders = set(self.manifest()["folders"])
+        current = self.channels.list(T.ChannelFilter(source=T.ChannelSource.demo))
+        removable = [c for c in current if c.relation in (T.Relation.followed, T.Relation.ignored)]
+        release = getattr(self.channels, "release_demo", None)
+        adopted = 0
+        if callable(release):
+            for ch in removable:
+                if self._moved_by_person(ch, demo_folders):
+                    release(ch.id, source=T.ChannelSource.link)
+                    adopted += 1
+        candidates = tuple(c.id for c in removable)
+        removed = self.channels.remove_by_source(T.ChannelSource.demo)
+        left = (
+            {c.id for c in self.channels.list(T.ChannelFilter(ids=candidates))}
+            if candidates
+            else set()
+        )
+        gone = [cid for cid in candidates if cid not in left]
+        if gone:
+            from tube_pkg.core import refresh  # local: keeps importing this module light
+
+            refresh.purge_channel_videos(self.db, gone)
+        return removed, adopted
+
     def clear(self) -> T.DataReport:
         manifest = self.manifest()
         lang = lang_rule.resolve(self.settings)
         warnings: list[str] = []
         with self.db.transaction():
-            removed = self.channels.remove_by_source(T.ChannelSource.demo)
+            removed, adopted = self.remove_channels()
             kept = self.channels.list(T.ChannelFilter(source=T.ChannelSource.demo))
             if kept:
                 warnings.append(_msg(lang, "kept", n=len(kept)))
+            if adopted:
+                warnings.append(_msg(lang, "moved", n=adopted))
             tabs_removed = 0
             tab_id = manifest["tab"]
             if tab_id and self.tabs.get(tab_id) is not None:
@@ -484,7 +582,11 @@ __all__ = [
     "DemoLoader",
     "DemoTab",
     "build",
+    "catalog_channel",
+    "catalog_channel_ids",
     "demo_name",
+    "is_catalog_name",
+    "is_demo_placement",
     "load_catalog",
     "parse_catalog",
 ]

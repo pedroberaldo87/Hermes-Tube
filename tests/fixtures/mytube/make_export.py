@@ -1,28 +1,29 @@
-"""Gera o export SINTÉTICO do MyTube v0.9.0 usado como fixture.
+"""Writes the SYNTHETIC MyTube v0.9.0 export used as a fixture.
 
-Reproduz, campo a campo e na mesma ordem de chaves, o que o MyTube grava:
+Reproduces what MyTube writes, field by field and in the same key order (paths are in the
+MyTube v0.9.0 source):
 
-- ref/mytube/src/content/sidebar/components/ExportImport.tsx:50-66
-  (botão "Export" da sidebar): ``{version: 1, exportedAt, state, watchHistory}``
+- src/content/sidebar/components/ExportImport.tsx:50-66
+  (the sidebar "Export" button): ``{version: 1, exportedAt, state, watchHistory}``
   → ``mytube-backup-2026-11-09.json``
-- ref/mytube/src/dashboard/pages/Settings.tsx:35-48
-  (página de opções "Download Backup"): ``{...state, watchHistory}`` (achatado)
+- src/dashboard/pages/Settings.tsx:35-48
+  (options page, "Download Backup"): ``{...state, watchHistory}`` (flattened)
   → ``mytube-backup-2026-11-09.dashboard.json``
 
-``state`` é o que ``GET_STATE`` devolve (ref/mytube/src/background/index.ts:228-231):
-``{...mytube_state, newVideoCounts}``. Tipos em ref/mytube/src/shared/types.ts:14-50.
-Ordem das chaves de cada item segue quem o criou:
-- inscrição sincronizada: scraper.ts:255-265 + storage.ts syncOrganizables (``id``, ``muted``,
-  ``addedAt``, ``lastSyncedAt`` acrescentados no fim)
-- item salvo à mão pelo "Now Playing": NowPlaying.tsx (``id`` primeiro) + storage.ts:24-55
-  addOrganizable (``muted`` só para canal; ``undefined`` some no JSON)
-IDs: ``crypto.randomUUID()`` (storage.ts:20-22) → UUID v4; aqui derivados de hash para
-serem estáveis. ``watchHistory`` vem de ``db.getAll('watchHistory')`` (db.ts:151-154).
+``state`` is what ``GET_STATE`` returns (src/background/index.ts:228-231):
+``{...mytube_state, newVideoCounts}``. Types in src/shared/types.ts:14-50.
+The key order of each item follows whoever created it:
+- synced subscription: scraper.ts:255-265 + storage.ts syncOrganizables (``id``, ``muted``,
+  ``addedAt``, ``lastSyncedAt`` appended at the end)
+- item saved by hand from "Now Playing": NowPlaying.tsx (``id`` first) + storage.ts:24-55
+  addOrganizable (``muted`` only for channels; ``undefined`` disappears in the JSON)
+IDs: ``crypto.randomUUID()`` (storage.ts:20-22) → UUID v4; here derived from a hash so they
+stay stable. ``watchHistory`` comes from ``db.getAll('watchHistory')`` (db.ts:151-154).
 
-Canais, handles, avatares e vídeos são reais (verificados em 09/11/2026 por RSS e pela
-página ``/@handle``); pastas, tags, datas e contadores são inventados.
+Channels, handles, avatars and videos are real (checked on 2026-11-09 through RSS and the
+``/@handle`` page); folders, tags, dates and counters are made up.
 
-Uso: python -I tests/fixtures/mytube/make_export.py   (reescreve os dois JSON)
+Usage: python -I tests/fixtures/mytube/make_export.py   (rewrites the two JSON files)
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 EXPORTED_AT = "2026-11-09T19:20:00.000Z"
-T0 = 1785542400000  # 2026-08-01T00:00:00Z em ms (Date.now())
+T0 = 1785542400000  # 2026-08-01T00:00:00Z in ms (Date.now())
 HOUR = 3_600_000
 DAY = 24 * HOUR
 
@@ -44,7 +45,7 @@ def uid(key: str) -> str:
     return str(uuid.UUID(bytes=h[:16], version=4))
 
 
-# --- pastas (3, aninhadas: Ciência > Espaço > Lançamentos) — storage.ts:100-110 ---
+# --- folders (3, nested: Ciência > Espaço > Lançamentos) — storage.ts:100-110 ---
 FOLDERS = [
     {
         "id": uid("folder:ciencia"),
@@ -70,7 +71,7 @@ FOLDERS = [
 ]
 F = {f["name"]: f["id"] for f in FOLDERS}
 
-# --- tags (4) — storage.ts:163-169; cores da paleta de TagManager.tsx:11 ---
+# --- tags (4) — storage.ts:163-169; colors from the TagManager.tsx:11 palette ---
 TAGS = [
     {"id": uid("tag:favorito"), "name": "favorito", "color": "#f44336"},
     {"id": uid("tag:aprender"), "name": "aprender", "color": "#4caf50"},
@@ -80,7 +81,7 @@ TAGS = [
 T = {t["name"]: t["id"] for t in TAGS}
 
 A = "https://yt3.googleusercontent.com/"
-# (handle, channelId, nome, avatar, pasta, tags, muted)  — inscrições sincronizadas via ytInitialData
+# (handle, channelId, name, avatar, folder, tags, muted)  — subscriptions synced from ytInitialData
 SYNCED = [
     (
         "veritasium",
@@ -182,7 +183,7 @@ SYNCED = [
         True,
     ),
 ]
-# canonicalBaseUrl preserva a caixa do handle; o campo ``handle`` é minúsculo (scraper.ts:88-91)
+# canonicalBaseUrl keeps the handle's case; the ``handle`` field is lower case (scraper.ts:88-91)
 URL_HANDLE = {
     "veritasium": "veritasium",
     "3blue1brown": "3blue1brown",
@@ -222,7 +223,7 @@ def synced_channel(i: int, row) -> dict:
 
 def build_state() -> dict:
     orgs = [synced_channel(i, r) for i, r in enumerate(SYNCED)]
-    # Inscrição vinda do fallback de DOM (scraper.ts:277-299): link /channel/UC…, sem handle.
+    # Subscription from the DOM fallback (scraper.ts:277-299): /channel/UC… link, no handle.
     orgs.append(
         {
             "type": "channel",
@@ -240,7 +241,8 @@ def build_state() -> dict:
             "lastSyncedAt": T0 + 99 * DAY + 7 * HOUR,
         }
     )
-    # Canal salvo à mão (seguido sem inscrição) pelo Now Playing (NowPlaying.tsx + addOrganizable).
+    # Channel saved by hand (followed, not subscribed) from Now Playing
+    # (NowPlaying.tsx + addOrganizable).
     orgs.append(
         {
             "id": uid("org:UCBa659QWEk1AI4Tg--mrJ2A"),
@@ -258,7 +260,7 @@ def build_state() -> dict:
             "muted": True,
         }
     )
-    # Playlist salva pelo Now Playing.
+    # Playlist saved from Now Playing.
     orgs.append(
         {
             "id": uid("org:PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab"),
@@ -274,7 +276,7 @@ def build_state() -> dict:
             "lastSyncedAt": T0 + 41 * DAY,
         }
     )
-    # Vídeo salvo pelo Now Playing (url = location.href; sem ``muted``).
+    # Video saved from Now Playing (url = location.href; no ``muted``).
     orgs.append(
         {
             "id": uid("org:KfODG5REyss"),
@@ -295,9 +297,10 @@ def build_state() -> dict:
         "organizables": orgs,
         "folders": FOLDERS,
         "tags": TAGS,
-        # canal apagado no MyTube: não volta no próximo sync (storage.ts syncOrganizables)
+        # channel deleted in MyTube: it does not come back on the next sync
+        # (storage.ts syncOrganizables)
         "deletedYoutubeIds": ["channel:UCY1kMZp36IQSyNx_9h4mpCg"],
-        # db.getNewVideoCountsMap(): só canais com newCount > 0 (db.ts:108-118)
+        # db.getNewVideoCountsMap(): only channels with newCount > 0 (db.ts:108-118)
         "newVideoCounts": {
             "UCHnyfMqiRRG1u-2MsSQLbXA": 2,
             "UCsBjURrPoezykLs9EqgamOA": 5,
@@ -335,7 +338,7 @@ WATCH_HISTORY = [
 
 
 def dump(obj) -> str:
-    # JSON.stringify(x, null, 2): indentação 2, UTF-8 cru, sem newline final
+    # JSON.stringify(x, null, 2): indent 2, raw UTF-8, no final newline
     return json.dumps(obj, indent=2, ensure_ascii=False)
 
 

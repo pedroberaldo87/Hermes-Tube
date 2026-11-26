@@ -19,7 +19,7 @@ import {
 } from '../dialogs/organize/model'
 import { scenarios } from '../dialogs/organize/preview.scenarios'
 import { setPluginContext } from '../lib/ctx'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { currentSection } from '../lib/nav'
 import enCommon from '../locales/en/common.json'
 import enJson from '../locales/en/organize.json'

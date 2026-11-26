@@ -29,7 +29,7 @@
 import type { ChannelIn, Envelope, ExtRouteKey, SubscriptionBatchBody, SyncReport, SyncSignal } from '../../../shared/api-types'
 import { ALARMS, STORAGE_KEYS, type SyncStatus as SharedSyncStatus } from '../../../shared/ext-messages'
 import type { BackgroundContext, BackgroundModule } from '../lib/background'
-import type { StoredConnection } from '../lib/client'
+import { credentialId } from '../lib/client'
 import { errorMessage, fail, ok } from '../lib/envelope'
 import { t } from '../lib/i18n'
 
@@ -595,7 +595,7 @@ export function createSyncer(ctx: BackgroundContext): Syncer {
 
   async function ensureAlarm(): Promise<void> {
     const got = await chrome.storage.local.get(STORAGE_KEYS.connection)
-    const paired = Boolean((got[STORAGE_KEYS.connection] as StoredConnection | undefined)?.token)
+    const paired = credentialId(got[STORAGE_KEYS.connection]) !== null
     if (!paired) {
       await chrome.alarms.clear(ALARMS.sync)
       return
@@ -647,8 +647,8 @@ export const sync: BackgroundModule = {
     // 6 h alarm follows the pairing (synchronous listeners: an MV3 requirement)
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local' || !(STORAGE_KEYS.connection in changes)) return
-      const { oldValue, newValue } = changes[STORAGE_KEYS.connection] as { oldValue?: StoredConnection; newValue?: StoredConnection }
-      if (oldValue?.token === newValue?.token) return
+      const { oldValue, newValue } = changes[STORAGE_KEYS.connection] as { oldValue?: unknown; newValue?: unknown }
+      if (credentialId(oldValue) === credentialId(newValue)) return
       void syncer.ensureAlarm()
     })
     chrome.runtime.onStartup?.addListener(() => void syncer.ensureAlarm())

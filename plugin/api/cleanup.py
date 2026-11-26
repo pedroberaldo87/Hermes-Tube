@@ -1,6 +1,8 @@
 """REST routes for the cleanup: **read-only plus step-backs that never approve**.
 
-- ``GET /cleanup`` — latest scan (``Cleanup.latest_scan``) with the candidates' channels.
+- ``GET /cleanup`` — latest scan (``Cleanup.latest_scan``) with the candidates' channels, and
+  ``ex_retention_days``: how long a cancelled channel stays in Ex-subscriptions (the setting the
+  cleanup service applies), so the Desktop states the real number (plan B16).
 - ``POST /cleanup/dismiss`` — removes candidates from the list (``Cleanup.dismiss``).
 - ``GET /queue`` — the queue (``Cleanup.queue``) + ``pending`` (``approved`` + ``running``).
 - ``POST /queue/undo`` — ``Cleanup.undo_approval`` (all or nothing; executed → ``undo_refused``
@@ -66,6 +68,16 @@ def _channels_of(ids: Sequence[str]) -> dict[str, T.Channel]:
     return {cid: found[cid] for cid in ids if cid in found}
 
 
+def _retention_days(cleanup: T.Cleanup) -> int:
+    """``ex_retention_days`` as the cleanup service reads it (the default when unreadable)."""
+    settings = getattr(cleanup, "settings", None) or wiring.get_settings()
+    try:
+        days = int(settings.get("ex_retention_days"))
+    except (TypeError, ValueError):
+        days = int(T.SETTINGS_DEFAULTS["ex_retention_days"])
+    return max(days, 0)
+
+
 @contract.real
 @_enveloped
 def get_cleanup(body: Mapping[str, Any] | None, query: Mapping[str, str]) -> Envelope:
@@ -73,11 +85,13 @@ def get_cleanup(body: Mapping[str, Any] | None, query: Mapping[str, str]) -> Env
 
     Latest scan with pending candidates (3 groups + manual) and their channels
     """
-    scan = wiring.get_cleanup().latest_scan()
+    cleanup = wiring.get_cleanup()
+    days = _retention_days(cleanup)
+    scan = cleanup.latest_scan()
     if scan is None:
-        return ok({"scan": None, "channels": {}})
+        return ok({"scan": None, "channels": {}, "ex_retention_days": days})
     ids = list(dict.fromkeys(c.channel_id for c in scan.candidates))
-    return ok({"scan": scan, "channels": _channels_of(ids)})
+    return ok({"scan": scan, "channels": _channels_of(ids), "ex_retention_days": days})
 
 
 @contract.real

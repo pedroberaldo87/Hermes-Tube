@@ -36,8 +36,6 @@ export const RPC_FALLBACK: Record<RpcMethodName, RpcFallback> = {
   'theme.create': { message: MESSAGE_KEYS.openDesktopBackend },
   'theme.save': { message: MESSAGE_KEYS.openDesktopBackend },
   'theme.refresh': { message: MESSAGE_KEYS.openDesktopBackend },
-  'lists.import': { message: MESSAGE_KEYS.openDesktopBackend },
-  'lists.to_tab': { message: MESSAGE_KEYS.openDesktopBackend },
   'pair.start': { rest: 'POST /pair/start' }
 }
 

@@ -44,8 +44,7 @@ def test_cores_reuse_the_ai_message() -> None:
 def test_hermes_adapter_no_provider_says_the_same() -> None:
     """With nothing configured; a configured model whose provider says "no provider" reads as
     "couldn't reach your model" instead (``test_ai_unreachable``)."""
-    backend = hermes_llm.build(ctx=FakeCtx())
-    backend.config_reader = lambda: {}
+    backend = hermes_llm.build(ctx=FakeCtx())  # no route has answered yet
     err = backend._translate(AuxiliaryClientUnavailable("No LLM provider configured for task"))
     assert isinstance(err, T.LLMUnavailable)
     assert err.message == ai.NO_MODEL_MESSAGE

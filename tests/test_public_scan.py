@@ -57,10 +57,18 @@ BAD = {
     "public_ip": _j("connected from ", "8.8.", "4.4", " now"),
     "remote_host": _j('{"gl":"US","remote', 'Host":"', "2001:db8::1", '"}'),
     "ip_in_url": _j("https://r1.example/play?id=1\\u0026", "ip=", "2804:14c::1", "\\u0026x=1"),
+    "network_tool": _j("run ", "Tail", "scale", " serve"),
+    "network_host": _j("https://max.", "ts", ".net"),
+    "network_phrase_en": _j("turn on ", "Remote", " Access"),
+    "network_phrase_pt": _j("ligue o ", "acesso", " remoto"),
+    "gate_provider": _j("ctx.register_dashboard", "_auth_provider(p)"),
+    "gate_route": _j("register_token", "_route(path)"),
+    "gate_native": _j("POST /api/auth/", "native/token"),
 }
 
 GOOD = {
-    "repo_public": _j("hermes plugins install ", USER, "87/", "hermes", "-tube", "/plugin"),
+    "repo_public": _j("hermes plugins install ", USER, "87/", "Hermes", "-Tube", "/plugin"),
+    "repo_old_name": _j("hermes plugins install ", USER, "87/", "hermes", "-tube", "/plugin"),
     "repo_mytube": _j("continues ", USER, "87/", "MyTube"),
     "github_profile": _j("https://github.com/", USER, "87"),
     "youtube_word": "youtube-dev-tools and youtube-s1 are not profiles",
@@ -74,6 +82,7 @@ GOOD = {
     "chrome_version": "AppleWebKit/537.36 Chrome/142.0.0.0 Safari/537.36",
     "local_ips": "127.0.0.1, 0.0.0.0, 192.168.0.10, 10.1.2.3 and 203.0.113.5 (documentation)",
     "remote_host_empty": '{"remoteHost":""}',
+    "remote_word": "a remote gateway connection stays legal",
 }
 
 
@@ -128,7 +137,7 @@ def test_allowed_contexts_match_on_host_and_name_boundaries(ps, line: str) -> No
     [
         _j("https://www.github.com/", USER, "87"),
         _j("https://www.x.com/", USER, "/status/1"),
-        _j("git clone https://github.com/", USER, "87/", "hermes", "-tube", ".git"),
+        _j("git clone https://github.com/", USER, "87/", "Hermes", "-Tube", ".git"),
     ],
 )
 def test_allowed_contexts_still_pass_with_subdomain_or_path(ps, line: str) -> None:
@@ -153,6 +162,25 @@ def test_private_terms_come_from_an_untracked_list(ps, tmp_path, monkeypatch) ->
     assert ps.scan_text("id 14242424242", "x.txt") == [], "a longer number is another number"
     monkeypatch.setenv(ps.PRIVATE_ENV, str(tmp_path / "missing.txt"))
     assert ps.private_terms() == ()
+
+
+def test_no_third_party_address_in_the_scanner() -> None:
+    # a third party's own contact stays out of the published scanner: the working repository
+    # allows it from the untracked list
+    assert _j("@", "gmail") not in SCANNER.read_text(encoding="utf-8")
+
+
+def test_private_list_can_allow_an_address_in_some_files(ps, tmp_path, monkeypatch) -> None:
+    addr = _j("contact", "@", "gmail", ".com")
+    listing = tmp_path / "private.txt"
+    listing.write_text(
+        f"4242424242\n{ps.ALLOW_EMAIL_PREFIX} {addr} tests/fixtures/youtube/search/*\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(ps.PRIVATE_ENV, str(listing))
+    assert ps.private_terms() == ("4242424242",)
+    assert ps.scan_text(f"mail {addr}", "tests/fixtures/youtube/search/a.html") == []
+    assert [h.rule for h in ps.scan_text(f"mail {addr}", "README.md")] == ["email"]
 
 
 def test_private_list_is_not_tracked() -> None:
@@ -194,7 +222,7 @@ def test_scan_tree_lists_binaries_and_exit_codes(tmp_path: Path) -> None:
         [sys.executable, str(SCANNER), str(tmp_path)], capture_output=True, text=True
     )
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "img.png" in r.stdout and "264" in r.stdout
+    assert "img.png" not in r.stdout and "264 bytes" in r.stdout
     assert "public_scan: 0 finding(s); 1 text file(s); 1 binary file(s)" in r.stdout
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "bad.ts").write_text("a\n" + BAD["profile_dev"] + "\n", encoding="utf-8")
@@ -202,7 +230,7 @@ def test_scan_tree_lists_binaries_and_exit_codes(tmp_path: Path) -> None:
         [sys.executable, str(SCANNER), str(tmp_path)], capture_output=True, text=True
     )
     assert r.returncode == 1
-    assert "sub/bad.ts:2: internal-profile:" in r.stdout
+    assert "sub/bad.ts" not in r.stdout and ":2: internal-profile" in r.stdout
 
 
 # --------------------------------------------------------------------------- exporter
@@ -366,7 +394,7 @@ def test_export_fails_when_scanner_finds_something(tmp_path: Path) -> None:
     repo = _fake_repo(tmp_path / "repo", {"plugin/b.py": "P = '" + BAD["profile_s3"] + "'\n"})
     r = _export(repo, tmp_path / "out")
     assert r.returncode != 0
-    assert "plugin/b.py:1:" in r.stdout
+    assert "plugin/b.py" not in r.stdout and ":1: " in r.stdout
 
 
 def test_conftest_skips_only_listed_missing_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -538,6 +566,8 @@ def test_label_files_of_this_repository_come_out_without_labels() -> None:
     assert not left, left[:20]
 
 
+# Builds the whole public cut and runs ruff on it: minutes on a loaded machine, not seconds.
+@pytest.mark.timeout(300)
 def test_real_cut_stays_ruff_clean_after_the_label_swap(tmp_path: Path) -> None:
     """The exporter swaps short build labels for longer area names. A line that fits here can
     overflow in the cut, and the cut's own check then fails on ruff. Export HEAD and lint it."""
@@ -557,3 +587,31 @@ def test_real_cut_stays_ruff_clean_after_the_label_swap(tmp_path: Path) -> None:
             [sys.executable, "-m", "ruff", *args], cwd=dest, capture_output=True, text=True
         )
         assert r.returncode == 0, f"ruff {args[0]} fails in the public cut:\n{r.stdout[-1500:]}"
+
+
+PROSE_WORDS = (
+    _j("pro", "xy"),
+    _j("pro", "xies"),
+    _j("tun", "nel"),
+    _j("port ", "forwarding"),
+    _j("tú", "nel"),
+    _j("encaminhamento", " de porta"),
+)
+
+
+@pytest.mark.parametrize("word", PROSE_WORDS)
+@pytest.mark.parametrize(
+    "path", ["SECURITY.md", "docs/catalog/PR-0.2.2.md", "extension/src/locales/en/popup.json"]
+)
+def test_network_prose_words_are_reported_in_prose(ps, word: str, path: str) -> None:
+    hits = ps.scan_text(f"works behind a {word} here\n", path)
+    assert [h.rule for h in hits] == ["network-tool"], (word, path)
+
+
+@pytest.mark.parametrize("word", PROSE_WORDS[:2])
+def test_network_prose_words_leave_code_alone(ps, word: str) -> None:
+    # the HTTP client reads the system's own settings: identifiers in code are not prose
+    assert (
+        ps.scan_text(f"opener = urllib.request.get{word}()  # {word}\n", "plugin/core/x.py") == []
+    )
+    assert ps.scan_text(_j("an approximate ", "proxy", "less name\n"), "README.md") == []

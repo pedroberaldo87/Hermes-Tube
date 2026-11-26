@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react'
 import type { StatusResponse } from '../../shared/api-types'
 import { STATUS_POLL_MS } from '../../shared/ids'
 import { onShellReset } from './lifecycle'
-import { TubeApiError, activeConnectionId, toApiError, useRest } from './rest'
+import { TubeApiError, toApiError, useActiveConnectionId, useRest, useRestScope } from './rest'
 
 function documentVisible(): boolean {
   return typeof document === 'undefined' || document.visibilityState !== 'hidden'
@@ -123,45 +123,50 @@ export function placeOf(list: readonly ConnectionInfo[], id: string | null): Gat
   return { known: true, remote: true, name: conn.label?.trim() || address || conn.kind, local }
 }
 
-type ConnectionsHost = { connections?: () => Promise<ConnectionInfo[]> }
-
-/** Fallback atoms for an older Desktop without `host.state.connectionId` / `host.state.profile`. */
-const NO_CONNECTION = atom<string | null>(null)
-const NO_PROFILE = atom<string>('default')
-
 /**
  * Is the active gateway on this computer? Read from the Desktop's connection list (`host.connections()`), again on
  * every connection or profile switch. A Desktop without the list → this computer.
+ * The answer belongs to the scope it was read for, the same one every read is keyed and sent by (`useRestScope`):
+ * right after a switch, until the list is read again, the place is unknown (never the previous connection's, which
+ * would let one read go to the wrong computer).
  */
 export function useGatewayPlace(): GatewayPlace {
-  const connection = useValue(host.state?.connectionId ?? NO_CONNECTION)
-  const profile = useValue(host.state?.profile ?? NO_PROFILE)
-  const api = host as unknown as ConnectionsHost
-  const [place, setPlace] = useState<GatewayPlace>(() => (typeof api.connections === 'function' ? UNKNOWN_PLACE : LOCAL_PLACE))
+  const key = useRestScope()
+  const id = useActiveConnectionId()
+  // `host.connections` is typed at the floor (v0.23.1, V03-F7: no cast); still feature-detected
+  const listed = typeof host.connections === 'function'
+  const [read, setRead] = useState<{ key: string; place: GatewayPlace } | null>(null)
   useEffect(() => {
-    if (typeof api.connections !== 'function') {
-      setPlace(LOCAL_PLACE)
-      return undefined
-    }
+    if (typeof host.connections !== 'function') return undefined
     let alive = true
-    const id = activeConnectionId()
     let pending: Promise<ConnectionInfo[]>
     try {
-      pending = Promise.resolve(api.connections())
+      pending = Promise.resolve(host.connections())
     } catch (error) {
       pending = Promise.reject(error)
     }
     pending.then(
       (list) => {
-        if (alive) setPlace(placeOf(Array.isArray(list) ? list : [], id))
+        if (alive) setRead({ key, place: placeOf(Array.isArray(list) ? list : [], id) })
       },
       () => {
-        if (alive) setPlace(LOCAL_PLACE)
+        if (alive) setRead({ key, place: LOCAL_PLACE })
       }
     )
     return () => {
       alive = false
     }
-  }, [api, connection, profile])
-  return place
+  }, [key, id])
+  if (!listed) return LOCAL_PLACE
+  return read?.key === key ? read.place : UNKNOWN_PLACE
+}
+
+/**
+ * `GET /extension/setup` (the extension folder and the browsers installed where Hermes runs), for every screen that
+ * reads it. The read goes only to a Hermes known to run on this computer: on another computer's it would list that
+ * computer's browsers, and its cached answer would let a screen offer to act there.
+ */
+export function useExtensionSetupStatus(wanted = true, staleTime?: number) {
+  const place = useGatewayPlace()
+  return useRest('GET /extension/setup', {}, { enabled: wanted && place.known && !place.remote, ...(staleTime === undefined ? {} : { staleTime }) })
 }

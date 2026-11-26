@@ -2,7 +2,7 @@
 
 Import with ``from fakes import ...`` (``tests/conftest.py`` puts ``tests/`` on ``sys.path``).
 
-- ``FAKES``: ``Protocol`` → fake class (the 30 in ``types.PROTOCOLS``)
+- ``FAKES``: ``Protocol`` → fake class (the 31 in ``types.PROTOCOLS``)
 - ``build_fake_world(db)``: all of them wired over the same ``Db``; ``seed_world(world)``: data
 - ``fakes.db_conformance``: reusable ``Db`` suite
 - ``fakes.invariants``: reusable unsubscribe-queue invariants
@@ -14,6 +14,7 @@ from .ctx import FakeCtx, FakeLlmResult, FakePluginLlm
 from .db import MemDb
 from .infra import (
     DEFAULT_NOW,
+    FakeBrowserPrefs,
     FakeClock,
     FakeDeviceAuth,
     FakeEventSink,
@@ -30,7 +31,6 @@ from .ops import (
     FakeDataOps,
     FakeDemoLoader,
     FakeFeedEngine,
-    FakeListImporter,
     FakeMaintenance,
     FakeOrganizer,
     FakeRefresher,
@@ -76,18 +76,19 @@ FAKES: dict[str, type] = {
     "Cleanup": FakeCleanup,
     "Searcher": FakeSearcher,
     "Themes": FakeThemes,
-    "ListImporter": FakeListImporter,
     "SyncIngest": FakeSyncIngest,
     "DemoLoader": FakeDemoLoader,
     "DataOps": FakeDataOps,
     "RoutinesInstaller": FakeRoutinesInstaller,
     "Maintenance": FakeMaintenance,
+    "BrowserPrefsService": FakeBrowserPrefs,
 }
 """``Protocol`` → fake. ``Undoable`` is satisfied by every service that owns history."""
 
 __all__ = [
     "DEFAULT_NOW",
     "FAKES",
+    "FakeBrowserPrefs",
     "FakeChangeLog",
     "FakeChannelService",
     "FakeCleanup",
@@ -103,7 +104,6 @@ __all__ = [
     "FakeLLM",
     "FakeLLMBackend",
     "FakeLens",
-    "FakeListImporter",
     "FakeLlmResult",
     "FakeMaintenance",
     "FakeOrganizer",

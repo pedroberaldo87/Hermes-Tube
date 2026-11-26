@@ -87,5 +87,13 @@
     "show": "Mostrar o painel de canais",
     "hide": "Esconder o painel de canais",
     "elsewhere": "O painel de canais não está na barra lateral direita. Para escondê-lo, clique com o botão direito na aba dele e escolha Hide (Ocultar)."
+  },
+  "filter": {
+    "only_favorites": "Só favoritos"
+  },
+  "favorites_empty": {
+    "title": "Nenhum favorito ainda",
+    "description": "Marque uma pasta ou um canal com estrela para ver aqui.",
+    "action": "Mostrar tudo"
   }
 }

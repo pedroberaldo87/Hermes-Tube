@@ -3,7 +3,7 @@
 // (header and footer with the buttons stay fixed) and shows a shadow on the top/bottom edge when there is more
 // content to scroll. The body is a container (the content responds to the dialog width, not the window's).
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@hermes/plugin-sdk'
-import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { cx } from '../lib/style'
 import { withClass } from './kit'
 
@@ -21,11 +21,13 @@ export interface DialogFrameProps {
    * keeps the dialog open — e.g. Esc in an inline edit field only cancels the edit.
    */
   onEscapeKeyDown?: (event: KeyboardEvent) => void
+  /** Keys pressed anywhere inside the dialog (its own root: never a document listener). */
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void
 }
 
 type Overflow = 'none' | 'top' | 'bottom' | 'both'
 
-export function DialogFrame({ title, description, onClose, footer, children, className, size = 'md', onEscapeKeyDown }: DialogFrameProps) {
+export function DialogFrame({ title, description, onClose, footer, children, className, size = 'md', onEscapeKeyDown, onKeyDown }: DialogFrameProps) {
   const bodyRef = useRef<HTMLDivElement>(null)
   const [overflow, setOverflow] = useState<Overflow>('none')
   const measure = useCallback(() => {
@@ -51,7 +53,7 @@ export function DialogFrame({ title, description, onClose, footer, children, cla
         if (!open) onClose()
       }}
     >
-      <DialogContent className={withClass(cx('dialog'), className)} data-size={size} {...(onEscapeKeyDown ? { onEscapeKeyDown } : {})}>
+      <DialogContent className={withClass(cx('dialog'), className)} data-size={size} onKeyDown={onKeyDown} {...(onEscapeKeyDown ? { onEscapeKeyDown } : {})}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           {description ? <DialogDescription>{description}</DialogDescription> : null}

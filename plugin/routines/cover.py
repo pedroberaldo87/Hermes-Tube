@@ -1,4 +1,4 @@
-"""Video cover for a routine message: one 16:9 JPEG saved on disk, delivered by the Hermes cron.
+"""Video cover for a routine message: one JPEG saved on disk, delivered by the Hermes cron.
 
 The file rides with a message either through ``routines.deliver`` (``hermes send``, one photo bubble
 with the text as caption) or, as the fallback, as a ``MEDIA:<absolute path>`` line that
@@ -6,7 +6,11 @@ with the text as caption) or, as the fallback, as a ``MEDIA:<absolute path>`` li
 module only produces the file:
 
 - ``i.ytimg.com/vi/<id>/`` ``maxresdefault.jpg``, then ``hq720.jpg``, then ``mqdefault.jpg``
-  (YouTube answers 404 with a small grey placeholder for a size that does not exist);
+  (YouTube answers 404 with a small grey placeholder for a size that does not exist). Those are
+  16:9: for a Short they hold the vertical frame between black bars. With ``short=True`` the
+  original-aspect thumbnail ``oardefault.jpg`` is asked first (a Short gets its vertical image,
+  about 1080x1920, no bars; a regular video answers 404 there and the usual sizes follow).
+  Measured on i.ytimg.com, 11/2026; no image processing;
 - through the plugin's HTTP client (public-address checks, per-host limits), never raw urllib;
 - accepts only HTTP 200 + JPEG magic number + a sane size; short timeouts;
 - saved as ``<home>/plugin-data/<PLUGIN_ID>/covers/<video id>.jpg`` (atomic write, reused when it
@@ -31,6 +35,8 @@ from tube_pkg._id import PLUGIN_ID
 
 HOST_URL = "https://i.ytimg.com/vi/"
 FILES = ("maxresdefault.jpg", "hq720.jpg", "mqdefault.jpg")
+SHORT_FILE = "oardefault.jpg"
+"""Original-aspect thumbnail (vertical for a Short); tried first when ``short=True``."""
 MIN_BYTES = 2 * 1024
 MAX_BYTES = 2 * 1024 * 1024
 TRY_TIMEOUT_S = 4.0
@@ -85,8 +91,9 @@ def _save(folder: Path, target: Path, data: bytes) -> None:
         raise
 
 
-def fetch(client: Any, home: Path, video_id: object) -> str | None:
-    """Absolute path of the cover JPEG of *video_id*, or ``None`` on any failure."""
+def fetch(client: Any, home: Path, video_id: object, *, short: bool = False) -> str | None:
+    """Absolute path of the cover JPEG of *video_id*, or ``None`` on any failure. *short*: the
+    video is (or may be) a Short, so the original-aspect thumbnail is tried first."""
     try:
         if os.environ.get(DISABLE_ENV) == "1":
             return None
@@ -98,7 +105,7 @@ def fetch(client: Any, home: Path, video_id: object) -> str | None:
             os.utime(target)
             return str(target)
         deadline = time.monotonic() + TOTAL_TIMEOUT_S
-        for name in FILES:
+        for name in (SHORT_FILE, *FILES) if short else FILES:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -119,4 +126,4 @@ def fetch(client: Any, home: Path, video_id: object) -> str | None:
         return None
 
 
-__all__ = ["FILES", "KEEP", "covers_dir", "fetch"]
+__all__ = ["FILES", "KEEP", "SHORT_FILE", "covers_dir", "fetch"]

@@ -19,7 +19,7 @@ from __future__ import annotations
 import contextvars
 import itertools
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import fields
 from typing import Any
@@ -139,7 +139,12 @@ class FakeChangeLog(_SqlFake):
         return _change_from_row(row) if row else None
 
     def undo(
-        self, change_id: int, *, targets: T.UndoTargets, actor: T.Actor = T.Actor.user
+        self,
+        change_id: int,
+        *,
+        targets: T.UndoTargets,
+        actor: T.Actor = T.Actor.user,
+        guard: Callable[[Sequence[T.ChangeRecord]], None] | None = None,
     ) -> list[T.ChangeRecord]:
         rec = self.get(change_id)
         if rec is None:
@@ -157,6 +162,8 @@ class FakeChangeLog(_SqlFake):
         token = _UNDOING.set(True)
         try:
             with self.db.transaction():
+                if guard is not None:
+                    guard(entries)
                 for entry in entries:
                     if isinstance(entry.undo, T.UndoNotSupported):
                         raise T.UndoRefused("not_undoable")
@@ -772,6 +779,7 @@ def _folder_from_row(row: Mapping[str, Any]) -> T.Folder:
         parent_id=row["parent_id"],
         color=row["color"],
         sort=int(row["sort"]),
+        favorite=bool(row.get("favorite") or 0),
     )
 
 
@@ -877,6 +885,7 @@ class FakeTaxonomyService(_SqlFake):
         name: Any = T.UNSET,
         color: Any = T.UNSET,
         actor: T.Actor = T.Actor.user,
+        favorite: Any = T.UNSET,
     ) -> T.Folder:
         current = self._require_folder(folder_id)
         values: dict[str, Any] = {}
@@ -884,6 +893,10 @@ class FakeTaxonomyService(_SqlFake):
             values["name"] = self._check_name(name, current.parent_id, skip=folder_id)
         if color is not T.UNSET:
             values["color"] = color
+        if favorite is not T.UNSET:
+            if not isinstance(favorite, bool):
+                raise T.ValidationError("favorite must be true or false", field="favorite")
+            values["favorite"] = favorite
         return self._update(folder_id, values, actor)
 
     def move_folder(
@@ -1055,8 +1068,8 @@ class FakeTaxonomyService(_SqlFake):
         elif isinstance(u, T.UndoFolderDelete):
             f = dict(u.folder)
             self.db.execute(
-                "INSERT INTO folders (id, name, parent_id, color, sort, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO folders (id, name, parent_id, color, sort, created_at, favorite)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     f["id"],
                     f["name"],
@@ -1064,6 +1077,7 @@ class FakeTaxonomyService(_SqlFake):
                     f.get("color"),
                     f.get("sort", 0),
                     f.get("created_at", self._now()),
+                    1 if f.get("favorite") else 0,
                 ),
             )
             for child in u.child_folder_ids:
@@ -1289,7 +1303,7 @@ class FakeTabService(_SqlFake):
         drafts = (
             T.TabDraft(
                 id=T.BUILTIN_TAB_ALL_NEW,
-                name="Tudo novo",
+                name="All new",
                 kind=T.TabKind.category,
                 icon="▶",
                 builtin=True,
@@ -1299,7 +1313,7 @@ class FakeTabService(_SqlFake):
             ),
             T.TabDraft(
                 id=T.BUILTIN_TAB_FAVORITES,
-                name="Favoritos",
+                name="Favorites",
                 kind=T.TabKind.category,
                 icon="⭐",
                 builtin=True,

@@ -14,14 +14,13 @@ import {
 } from '../../shared/ids'
 import { maybePluginContext } from '../lib/ctx'
 import { $dialogStack, DialogHost, openDialog } from '../lib/dialogs'
-import { EXTRAS_PAGE_READY } from '../lib/extras'
-import { NAMESPACES } from '../lib/i18n'
 import { currentSection, showSection } from '../lib/nav'
 import { watchVideo } from '../lib/player'
 import plugin, { DIALOGS } from '../main'
 import { SHOW_PANE_COMMAND } from '../panes/contribution'
 import { CONNECT_COMMAND } from '../chrome'
 import { mascotLines } from '../chat'
+import { registerLocales } from './locales'
 import { click, flush, render } from './render'
 import { createMockCtx, sdkMock } from './sdk-mock'
 
@@ -104,9 +103,9 @@ describe('plugin', () => {
     expect(chip.map((c) => c.id)).toEqual([STATUS_CHIP_ID])
   })
 
-  it('⌘K: one command per PALETTE_COMMANDS plus the connect and show-pane ones', () => {
+  it('⌘K: one command per PALETTE_COMMANDS (but the contract id of the unbuilt Extras page) plus connect and show-pane', () => {
     const palette = byArea('palette')
-    const commands = [...Object.values(PALETTE_COMMANDS).filter((c) => c !== PALETTE_COMMANDS.openExtras || EXTRAS_PAGE_READY), CONNECT_COMMAND, SHOW_PANE_COMMAND]
+    const commands = [...Object.values(PALETTE_COMMANDS).filter((c) => c !== PALETTE_COMMANDS.openExtras), CONNECT_COMMAND, SHOW_PANE_COMMAND]
     expect(palette.map((p) => p.id).sort()).toEqual(commands.sort())
     for (const p of palette) {
       expect(typeof p.data.run).toBe('function')
@@ -120,10 +119,6 @@ describe('plugin', () => {
     expect(currentSection()).toBe('cleanup')
     run(PALETTE_COMMANDS.openHome)
     expect(currentSection()).toBe('home')
-    if (EXTRAS_PAGE_READY) {
-      run(PALETTE_COMMANDS.openExtras)
-      expect(currentSection()).toBe('extras')
-    }
     act(() => run(PALETTE_COMMANDS.newThemeTab))
     expect($dialogStack.get().at(-1)?.id).toBe(DIALOG_IDS.theme)
     expect(currentSection()).toBe('home')
@@ -138,6 +133,7 @@ describe('plugin', () => {
   })
 
   it('::tube-video directive in chat: a valid id becomes a card; junk renders nothing', () => {
+    registerLocales(handle.ctx)
     const directive = byArea('transcript.directives')
     expect(directive).toHaveLength(1)
     expect(directive[0].data.name).toBe(CHAT_DIRECTIVE)
@@ -147,10 +143,10 @@ describe('plugin', () => {
     expect(bad.container.innerHTML).toBe('')
   })
 
-  it('registers the locale bundles of every namespace (en and pt-BR)', () => {
+  it('registers only the embedded strings (en and pt-BR); the texts come from GET /texts once a surface mounts', () => {
     const bundles = sdkMock.i18nBundles.get(PLUGIN_ID) ?? {}
     for (const loc of ['en', 'pt-br']) {
-      expect(Object.keys(bundles[loc] ?? {}).sort()).toEqual([...NAMESPACES].sort())
+      expect(Object.keys(bundles[loc] ?? {}).sort()).toEqual(['chrome', 'common', 'panes'])
     }
   })
 
@@ -164,6 +160,7 @@ describe('plugin', () => {
   })
 
   it('each route, the pane and the chip render without breaking', async () => {
+    registerLocales(handle.ctx)
     const renders = [...byArea('routes'), ...byArea('panes'), ...byArea('statusBar.right')]
     for (const r of renders) {
       const view = render(r.render() as ReactElement)
@@ -174,6 +171,7 @@ describe('plugin', () => {
   })
 
   it('status chip: the click also switches the single page to Subscriptions', async () => {
+    registerLocales(handle.ctx)
     showSection('cleanup')
     const chip = byArea('statusBar.right')[0]
     const view = render(chip.render() as ReactElement)
@@ -191,12 +189,13 @@ describe('plugin', () => {
   })
 
   it('the dialog registry covers every DIALOG_IDS entry and each one opens', async () => {
-    expect(Object.keys(DIALOGS).sort()).toEqual(Object.values(DIALOG_IDS).sort())
+    // create-tab and list-import are in the shared contract but have no screen (UnbuiltDialogId, plan B6)
+    const built = Object.values(DIALOG_IDS).filter((id) => id !== 'create-tab' && id !== 'list-import')
+    expect(Object.keys(DIALOGS).sort()).toEqual(built.sort())
     const view = render(<DialogHost />)
-    for (const id of Object.values(DIALOG_IDS)) {
+    for (const id of built) {
       act(() => {
-        if (id === 'create-tab') openDialog('create-tab', { channelIds: ['UCBJycsmduvYEL83R_U4JriQ'] })
-        else openDialog(id, {})
+        openDialog(id, {})
       })
       await flush()
       expect(view.container.querySelector('[role="dialog"]')).not.toBeNull()
@@ -204,6 +203,7 @@ describe('plugin', () => {
   })
 
   it('minimal mascot: only announces a new video of a ⭐ channel, never on the first read', () => {
+    registerLocales(handle.ctx)
     const fav = (id: string | null) => ({
       ...STATUS,
       fav_new: [{ channel_id: 'UC1', title: 'Channel', count: 1, latest_video_id: id, latest_title: 'Video' }]

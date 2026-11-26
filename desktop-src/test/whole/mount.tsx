@@ -11,6 +11,7 @@ import { $dialogStack, closeAllDialogs, openDialog } from '../../lib/dialogs'
 import { showSection } from '../../lib/nav'
 import { ShellHost } from '../../lib/shell'
 import plugin from '../../main'
+import { registerLocales } from '../locales'
 import { type RenderResult, flush, render } from '../render'
 import { type MockCtxHandle, createMockCtx } from '../sdk-mock'
 import { World } from './world'
@@ -69,6 +70,8 @@ export function startPlugin(world: World = new World()): WholePlugin {
   world.install()
   const handle = createMockCtx(PLUGIN_ID)
   plugin.register(handle.ctx)
+  // the interface texts already arrived (their loading is tested in texts.test.tsx); the world answers screen routes only
+  registerLocales(handle.ctx)
   const errors: CaughtError[] = []
   const views = new Map<string, RenderResult>()
   let currentPage: PageId | null = null

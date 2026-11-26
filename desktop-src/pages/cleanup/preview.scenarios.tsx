@@ -73,14 +73,14 @@ function cand(key: string, group: CleanupCandidate['group'], why: string, n: num
 }
 
 const FULL: CleanupCandidate[] = [
-  cand('foodwishes', 'stale', 'Sem vídeo novo há 391 dias.', 1),
-  cand('noclip', 'stale', 'Sem vídeo novo há 247 dias.', 2),
-  cand('babish', 'stale', 'Sem vídeo novo há 214 dias.', 3),
-  cand('ign', 'ignored', '41 vídeos em 90 dias e nenhum assistido.', 4),
-  cand('aljazeera', 'ignored', '60 vídeos em 90 dias e nenhum assistido.', 5),
-  cand('reuters', 'ignored', '35 vídeos em 90 dias e nenhum assistido.', 6),
-  cand('gamespot', 'off_profile', 'Notícias de games; você guarda ciência, culinária e música, e só assiste aos documentários.', 7),
-  cand('verge', 'off_profile', 'Notícias diárias de consumo; seus favoritos são canais de explicação longa.', 8)
+  cand('foodwishes', 'stale', 'No new video in 391 days.', 1),
+  cand('noclip', 'stale', 'No new video in 247 days.', 2),
+  cand('babish', 'stale', 'No new video in 214 days.', 3),
+  cand('ign', 'ignored', '41 videos in 90 days, none watched.', 4),
+  cand('aljazeera', 'ignored', '60 videos in 90 days, none watched.', 5),
+  cand('reuters', 'ignored', '35 videos in 90 days, none watched.', 6),
+  cand('gamespot', 'off_profile', 'Gaming news; you keep science, cooking and music, and only watch the documentaries.', 7),
+  cand('verge', 'off_profile', 'Daily consumer news; your favorites are long-form explainer channels.', 8)
 ]
 
 const keyOf = (id: string) => Object.keys(CH).find((k) => CH[k].id === id)
@@ -295,7 +295,7 @@ export const scenarios: Scenario[] = [
       'GET /cleanup': cleanup(without(['foodwishes', 'noclip', 'babish'])),
       'GET /queue': queue([
         q('q_1', 'foodwishes', 'done', { updated_at: NOW_S - 9 * 60 }),
-        q('q_2', 'noclip', 'failed', { error: 'O botão "Inscrito" não apareceu na página do canal.', updated_at: NOW_S - 7 * 60 }),
+        q('q_2', 'noclip', 'failed', { error: 'The "Subscribed" button did not show up on the channel page.', updated_at: NOW_S - 7 * 60 }),
         q('q_3', 'babish', 'done', { updated_at: NOW_S - 5 * 60 })
       ])
     }),

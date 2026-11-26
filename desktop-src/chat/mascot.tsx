@@ -4,22 +4,17 @@
 //  - what was already seen (latest video per channel) and the daily limit live in `ctx.storage` (they survive
 //    a reload): a video published while the app was closed is announced on return;
 //  - at most ONE bubble per channel per day (local day); several at once: 2 per channel + 1 summary;
-//  - can be turned off: local preference (`MascotSettings`) and, when the backend sends it, `mascot_favorites` in
-//    `/status` (contract request) wins; while off it keeps learning (turning it back on dumps nothing);
+//  - can be turned off: the plugin option `mascot_favorites` (config_schema), sent back in `/status`; `false` there
+//    silences it; while off it keeps learning (turning it back on dumps nothing);
 //  - text through i18n (namespace `chat`), ≤ 120 characters (the mascot cuts there; here with an ellipsis).
-import { Codicon, Switch } from '@hermes/plugin-sdk'
-import { useState } from 'react'
 import type { FavNew, StatusResponse } from '../../shared/api-types'
-import { Stack } from '../components'
 import { maybePluginContext } from '../lib/ctx'
-import { tNow, useT } from '../lib/i18n'
+import { tNow } from '../lib/i18n'
 import { onShellReset } from '../lib/lifecycle'
 import type { MascotLine } from '../lib/pet'
-import { CLASS_PREFIX, cx } from '../lib/style'
 
 /** Keys in the plugin's `ctx.storage`. */
 export const MASCOT_KEYS = {
-  enabled: 'chat.mascot.enabled',
   /** channel_id → last `latest_video_id` seen. */
   seen: 'chat.mascot.seen',
   /** channel_id → local day (YYYY-MM-DD) of the last bubble. */
@@ -63,14 +58,6 @@ function write(key: string, value: unknown): void {
 
 function isRecord(v: unknown): v is Record<string, string> {
   return !!v && typeof v === 'object' && !Array.isArray(v)
-}
-
-export function isMascotEnabled(): boolean {
-  return read<unknown>(MASCOT_KEYS.enabled, true) !== false
-}
-
-export function setMascotEnabled(on: boolean): void {
-  write(MASCOT_KEYS.enabled, on)
 }
 
 function today(): string {
@@ -117,7 +104,7 @@ export function mascotLines(prev: StatusResponse | null, next: StatusResponse): 
     seen[f.channel_id] = vid
   }
 
-  const enabled = isMascotEnabled() && (next as StatusWithSetting).mascot_favorites !== false
+  const enabled = (next as StatusWithSetting).mascot_favorites !== false
   const lines: MascotLine[] = []
   if (enabled && fresh.length) {
     const shown = fresh.length > MASCOT_MAX_LINES + 1 ? fresh.slice(0, MASCOT_MAX_LINES) : fresh
@@ -129,33 +116,4 @@ export function mascotLines(prev: StatusResponse | null, next: StatusResponse): 
   write(MASCOT_KEYS.seen, seen)
   write(MASCOT_KEYS.said, said)
   return lines
-}
-
-/** Setting "the mascot announces when a favorite publishes" (for the plugin's settings page). */
-export function MascotSettings() {
-  const t = useT('chat')
-  const [on, setOn] = useState(isMascotEnabled)
-  const id = `${CLASS_PREFIX}mascot-setting`
-  return (
-    <Stack direction="row" gap={4} align="center" justify="between">
-      <Stack direction="row" gap={3} align="start">
-        <Codicon name="star" size={16} />
-        <Stack gap={1}>
-          <label className={cx('t-body')} htmlFor={id}>
-            {t('mascot.setting.title')}
-          </label>
-          <p className={cx('t-label')}>{t('mascot.setting.description')}</p>
-        </Stack>
-      </Stack>
-      <Switch
-        id={id}
-        checked={on}
-        aria-label={t('mascot.setting.title')}
-        onCheckedChange={(value: boolean) => {
-          setMascotEnabled(!!value)
-          setOn(!!value)
-        }}
-      />
-    </Stack>
-  )
 }

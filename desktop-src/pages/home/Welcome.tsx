@@ -1,5 +1,7 @@
 // True empty state (zero channels): centered composition — `Hero` (welcome + the product line)
-// and the 3 paths: connect the extension (onboarding/pairing, the recommended one), paste a channel (the
+// and the 3 paths: connect the extension (onboarding/pairing, the recommended one; with a browser already connected
+// this card says so instead: no subscription has arrived from it yet, which is also what it looks like before the
+// first read lands), paste a channel (the
 // field opens INSIDE the card itself, at full width → POST /channels/add, readable error per code) and load
 // the demo (POST /demo/load). Nothing repeated: the field does not exist outside the card. The caller (HomeView)
 // receives `onArriving` and starts showing progress while the videos arrive.
@@ -22,7 +24,7 @@ export interface Arriving {
 }
 
 /** Routes whose data changes when channels come in. */
-const AFTER_CHANNELS = ['GET /channels', 'GET /tabs', 'GET /status', 'GET /feed'] as const
+const AFTER_CHANNELS = ['GET /channels', 'GET /tabs', 'GET /status', 'GET /feed', 'GET /demo'] as const
 
 const LINK_ERROR_ID = 'home-link-error'
 
@@ -153,7 +155,37 @@ function PasteCard({ onArriving }: { onArriving: (a: Arriving) => void }) {
   )
 }
 
-export function Welcome({ onArriving }: { onArriving: (a: Arriving) => void }) {
+/**
+ * In place of the pairing card when a browser is already connected and still no channel came in (an empty YouTube
+ * account, or another account open in that browser): says so instead of asking to pair again. No action of its own:
+ * the other two paths are next to it.
+ */
+function ConnectedCard() {
+  const t = useT('home')
+  return (
+    <article className={cx('path')} data-part="path-card" data-primary="false" data-state="connected">
+      <div className={cx('path-top')}>
+        <span className={cx('path-icon')} data-part="path-icon" aria-hidden="true">
+          <Codicon name="pass" size={20} />
+        </span>
+      </div>
+      <h3 className={cx('path-title t-head')} data-part="path-title">
+        {t('welcome.connected_title')}
+      </h3>
+      <p className={cx('path-desc t-body')} data-part="path-desc">
+        {t('welcome.connected_desc')}
+      </p>
+    </article>
+  )
+}
+
+export interface WelcomeProps {
+  onArriving: (a: Arriving) => void
+  /** A browser is connected right now (`/status.devices_online > 0`). */
+  connected?: boolean
+}
+
+export function Welcome({ onArriving, connected = false }: WelcomeProps) {
   const t = useT('home')
   const tc = useT()
   const [demoBusy, setDemoBusy] = useState(false)
@@ -183,18 +215,27 @@ export function Welcome({ onArriving }: { onArriving: (a: Arriving) => void }) {
 
   return (
     <>
-      <Hero icon="play-circle" title={tc('kit.welcome.title')} tagline={tc('kit.welcome.tagline')} description={t('welcome.lead')} />
+      <Hero
+        icon="play-circle"
+        title={tc('kit.welcome.title')}
+        tagline={tc('kit.welcome.tagline')}
+        description={connected ? t('welcome.connected_lead') : t('welcome.lead')}
+      />
       <PathGroup label={t('welcome.group')}>
-        <PathCard
-          primary
-          recommended
-          icon="plug"
-          title={t('welcome.pair_title')}
-          description={t('welcome.pair_desc')}
-          actionLabel={t('welcome.pair_action')}
-          onAction={() => openDialog('onboarding', { step: 'pair' })}
-          hint={t('welcome.pair_hint')}
-        />
+        {connected ? (
+          <ConnectedCard />
+        ) : (
+          <PathCard
+            primary
+            recommended
+            icon="plug"
+            title={t('welcome.pair_title')}
+            description={t('welcome.pair_desc')}
+            actionLabel={t('welcome.pair_action')}
+            onAction={() => openDialog('onboarding', { step: 'pair' })}
+            hint={t('welcome.pair_hint')}
+          />
+        )}
         <PasteCard onArriving={onArriving} />
         <PathCard
           icon="beaker"

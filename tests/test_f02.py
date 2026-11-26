@@ -111,8 +111,8 @@ BASE_FILES = {
     "README.md": f"{FAKE_ID}\n",
     "docs/SPEC.md": f"{FAKE_ID}\n",
     "demo/x.txt": f"{FAKE_ID}\n",
-    "handoff/area-35.md": f"{FAKE_ID}\n",
-    "units/area-35.md": f"{FAKE_ID}\n",
+    "handoff/area-36.md": f"{FAKE_ID}\n",
+    "units/area-36.md": f"{FAKE_ID}\n",
     "scripts/check": f"# {FAKE_ID}\n",
     "plugin/core/feed.py": "from tube_pkg._id import PLUGIN_ID\n",
 }

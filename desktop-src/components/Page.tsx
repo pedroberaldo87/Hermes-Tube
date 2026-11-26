@@ -1,7 +1,7 @@
 // Screen structure: Page (header with title, subtitle and actions; bar; notice strip; scrollable
 // area), Section, Toolbar, Banner and Stack. All responsive to the container (the page is the container).
 import { Button, Codicon } from '@hermes/plugin-sdk'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { useT } from '../lib/i18n'
 import { cx } from '../lib/style'
 import { useFormatCount } from './kit'
@@ -19,10 +19,15 @@ export interface PageProps {
   banner?: ReactNode
   /** Centered composition with a comfortable max width (welcome, page empty states). */
   narrow?: boolean
+  /** The content fills the page body, which then does not scroll: the content scrolls itself (the Manage table). */
+  fill?: boolean
   children: ReactNode
 }
 
-export function Page({ title, subtitle, actions, toolbar, banner, narrow, children }: PageProps) {
+const FILL_BODY: CSSProperties = { display: 'flex', flexDirection: 'column', overflow: 'hidden' }
+const FILL_INNER: CSSProperties = { flex: '1 1 auto', minHeight: 0 }
+
+export function Page({ title, subtitle, actions, toolbar, banner, narrow, fill, children }: PageProps) {
   return (
     <div className={cx('page')} data-part="page" data-narrow={narrow ? 'true' : undefined}>
       {title || actions ? (
@@ -44,8 +49,10 @@ export function Page({ title, subtitle, actions, toolbar, banner, narrow, childr
           {banner}
         </div>
       ) : null}
-      <div className={cx('page-body')} data-part="page-body">
-        <div className={cx('page-inner')}>{children}</div>
+      <div className={cx('page-body')} data-part="page-body" style={fill ? FILL_BODY : undefined}>
+        <div className={cx('page-inner')} style={fill ? FILL_INNER : undefined}>
+          {children}
+        </div>
       </div>
     </div>
   )
@@ -108,18 +115,22 @@ export interface BannerProps {
   title?: ReactNode
   children?: ReactNode
   /** Forward action (e.g. "Try again", "Reconnect"). */
-  action?: { label: string; onClick: () => void }
+  action?: { label: string; onClick: () => void; /** Tooltip of the action button. */ title?: string }
   onDismiss?: () => void
   /** Codicon instead of the tone's icon. */
   icon?: string
+  /** A notice that asks for a step (the extension update strip): a full amber background, the title in bold and the
+   * action as a solid button. Only for the `warning` tone. */
+  strong?: boolean
 }
 
 const BANNER_ICON: Record<BannerTone, string> = { info: 'info', warning: 'warning', error: 'error' }
 
-export function Banner({ tone = 'info', title, children, action, onDismiss, icon }: BannerProps) {
+export function Banner({ tone = 'info', title, children, action, onDismiss, icon, strong = false }: BannerProps) {
   const t = useT()
+  const solid = strong && tone === 'warning'
   return (
-    <div className={cx('banner t-body')} data-part="banner" data-tone={tone} role={tone === 'error' ? 'alert' : 'status'}>
+    <div className={cx('banner t-body')} data-part="banner" data-tone={tone} data-strong={solid ? 'true' : undefined} role={tone === 'error' ? 'alert' : 'status'}>
       <span className={cx('banner-icon')} aria-hidden="true">
         <Codicon name={icon ?? BANNER_ICON[tone]} size={15} />
       </span>
@@ -130,7 +141,7 @@ export function Banner({ tone = 'info', title, children, action, onDismiss, icon
       {action || onDismiss ? (
         <div className={cx('banner-actions')}>
           {action ? (
-            <Button variant="ghost" size="xs" data-part="banner-action" onClick={action.onClick}>
+            <Button variant={solid ? 'default' : 'ghost'} size={solid ? 'sm' : 'xs'} data-part="banner-action" title={action.title} onClick={action.onClick}>
               {action.label}
             </Button>
           ) : null}

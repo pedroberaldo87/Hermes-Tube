@@ -56,6 +56,40 @@ function isApiError(value: unknown): value is ApiError {
   )
 }
 
+/** How the Desktop words a bare HTTP 404 from the gateway (directly, or wrapped by its IPC bridge). */
+const BARE_404 = /(?:^\s*|error:\s*)404\b|no such api endpoint|endpoint is likely missing/i
+
+/** Message of the plugin's own envelope for a route it does not have (`plugin_api.py`). */
+const UNKNOWN_ROUTE = 'unknown route'
+
+/**
+ * The server answering does not have this route: a bare 404 (the route table the running Hermes loaded before an
+ * update) or the plugin's `not_found` envelope for an unknown route. Only meaningful for a route without path
+ * parameters, where `not_found` cannot be about a missing object. A bare 404 can also mean the whole plugin is gone;
+ * a screen that already read another route of the plugin knows it is not that.
+ */
+/** The Hermes server's answer for a plugin it does not have (any route under `/api/plugins/<id>/`). */
+const PLUGIN_NOT_FOUND = /plugin not found/i
+
+/** The connected Hermes has no HermesTube: the read never reached any plugin code. */
+export function isPluginAbsent(error: unknown): boolean {
+  if (!error) return false
+  if (error instanceof TubeApiError) return error.transport && PLUGIN_NOT_FOUND.test(error.message)
+  const reason = (error as { reason?: unknown } | null)?.reason
+  if (reason && reason !== error) return isPluginAbsent(reason)
+  const api = toApiError(error)
+  return api.code === 'internal' && PLUGIN_NOT_FOUND.test(api.message)
+}
+
+export function isMissingRoute(error: unknown): boolean {
+  if (error instanceof TubeApiError) {
+    if (error.transport) return BARE_404.test(error.message)
+    return error.code === 'not_found' && error.message === UNKNOWN_ROUTE
+  }
+  const api = toApiError(error)
+  return api.code === 'not_found' && api.message === UNKNOWN_ROUTE
+}
+
 /** `{ok:true,data}` → data; `{ok:false,error}` → throws TubeApiError; anything else → `internal`. */
 export function unwrapEnvelope<T>(value: unknown): T {
   if (value && typeof value === 'object' && 'ok' in value) {
@@ -115,9 +149,10 @@ export function buildRestRequest(key: RestRouteKey, args: LooseArgs = {}): { met
   return { method, path: q ? `${path}?${q}` : path }
 }
 
-async function restLoose(key: RestRouteKey, args: LooseArgs = {}): Promise<unknown> {
+async function restLoose(key: RestRouteKey, args: LooseArgs = {}, timeoutMs?: number): Promise<unknown> {
   const { method, path } = buildRestRequest(key, args)
-  const opts = method === 'GET' || args.body === undefined ? { method } : { method, body: args.body }
+  const base = method === 'GET' || args.body === undefined ? { method } : { method, body: args.body }
+  const opts = timeoutMs ? { ...base, timeoutMs } : base
   let raw: unknown
   try {
     raw = await getPluginContext().rest<unknown>(path, opts)
@@ -126,12 +161,52 @@ async function restLoose(key: RestRouteKey, args: LooseArgs = {}): Promise<unkno
     const message = error instanceof Error ? error.message : String(error)
     throw new TubeApiError({ code: 'internal', message }, true)
   }
-  return unwrapEnvelope(raw)
+  const data = unwrapEnvelope(raw)
+  if (method !== 'GET') noteWrite(key, args, data)
+  return data
+}
+
+// ------------------------------------------------------------------ writes made by this window
+
+export interface RestWrite {
+  key: RestRouteKey
+  /** Path parameters of the write (e.g. `{id}` of `POST /changes/{id}/undo`). */
+  path: Record<string, unknown>
+  data: unknown
+  /** `restScope()` at the time of the write. */
+  scope: string
+}
+
+const writeListeners = new Set<(write: RestWrite) => void>()
+
+function noteWrite(key: RestRouteKey, args: LooseArgs, data: unknown): void {
+  if (!writeListeners.size) return
+  const write = { key, path: args.path ?? {}, data, scope: restScope() }
+  for (const l of [...writeListeners]) {
+    try {
+      l(write)
+    } catch {
+      // a listener never breaks the write
+    }
+  }
+}
+
+/** Called after every write this window made that the server accepted (not for reads). Returns the unsubscriber. */
+export function onRestWrite(listener: (write: RestWrite) => void): () => void {
+  writeListeners.add(listener)
+  return () => {
+    writeListeners.delete(listener)
+  }
 }
 
 /** Calls a plugin_api route and returns `data` (throws `TubeApiError` on error). */
 export function restCall<K extends RestRouteKey>(key: K, ...[args]: ArgsTuple<K>): Promise<RestData<K>> {
   return restLoose(key, args as LooseArgs | undefined) as Promise<RestData<K>>
+}
+
+/** `restCall` with its own wait (ms) instead of the Desktop's default 30 s (large exports and imports). */
+export function restCallTimed<K extends RestRouteKey>(key: K, timeoutMs: number, ...[args]: ArgsTuple<K>): Promise<RestData<K>> {
+  return restLoose(key, args as LooseArgs | undefined, timeoutMs) as Promise<RestData<K>>
 }
 
 /** Version without argument types (RPC → REST fallback, internal tools). */
@@ -145,8 +220,6 @@ export function restCallLoose(key: RestRouteKey, args?: LooseArgs): Promise<unkn
 const NO_CONNECTION = atom<string | null>(null)
 const NO_PROFILE = atom<string>('default')
 
-type ConnectionHost = { activeConnectionId?: () => string | null }
-
 /**
  * Registry id of the connection serving the active gateway: `host.state.connectionId`, else
  * `host.activeConnectionId()`; `null` = the primary path (or a host that does not say).
@@ -155,8 +228,8 @@ export function activeConnectionId(): string | null {
   const stated = host.state?.connectionId?.get?.()
   if (typeof stated === 'string' && stated) return stated
   try {
-    const fn = (host as unknown as ConnectionHost).activeConnectionId
-    const id = typeof fn === 'function' ? fn() : null
+    // typed at the floor (v0.23.1, V03-F7); still feature-detected for a host that withholds it
+    const id = typeof host.activeConnectionId === 'function' ? host.activeConnectionId() : null
     return typeof id === 'string' && id ? id : null
   } catch {
     return null
@@ -172,11 +245,17 @@ export function restScope(): string {
   return scopeOf(activeConnectionId(), host.state?.profile?.get?.())
 }
 
+/** `activeConnectionId()` for a component: re-renders when the Desktop states another connection. */
+export function useActiveConnectionId(): string | null {
+  const stated = useValue(host.state?.connectionId ?? NO_CONNECTION)
+  return (typeof stated === 'string' && stated) || activeConnectionId()
+}
+
 /** `restScope()` for a component: re-renders when the connection or the profile changes. */
 export function useRestScope(): string {
-  const stated = useValue(host.state?.connectionId ?? NO_CONNECTION)
+  const connection = useActiveConnectionId()
   const profile = useValue(host.state?.profile ?? NO_PROFILE)
-  return scopeOf((typeof stated === 'string' && stated) || activeConnectionId(), profile)
+  return scopeOf(connection, profile)
 }
 
 // ------------------------------------------------------------------ React Query
@@ -196,9 +275,12 @@ export interface RestQueryOptions<T> {
   staleTime?: number
 }
 
-/** Does not retry envelope errors (they do not change on their own); retries transport failures 2×. */
+/**
+ * Does not retry envelope errors (they do not change on their own); retries transport failures 2×, except a bare 404
+ * (a missing route stays missing until Hermes restarts).
+ */
 function retryPolicy(failureCount: number, error: unknown): boolean {
-  return error instanceof TubeApiError && error.transport && failureCount < 2
+  return error instanceof TubeApiError && error.transport && failureCount < 2 && !isMissingRoute(error)
 }
 
 /** `useQuery` over a GET route. `data` = envelope `data`; `error` = `TubeApiError`. */
@@ -240,7 +322,9 @@ export function useRetryOnError(
   const attempt = useRef(0)
   const refetch = useRef(query.refetch)
   refetch.current = query.refetch
-  if (!query.isError) attempt.current = 0
+  // a read that has no data yet goes back to "pending" (no error) while it runs again: only a settled read that did
+  // not fail resets the wait
+  if (!query.isError && !query.isFetching) attempt.current = 0
   const waiting = enabled && query.isError && !query.isFetching
   useEffect(() => {
     if (!waiting) return undefined
@@ -250,6 +334,31 @@ export function useRetryOnError(
     }, retryDelay(attempt.current))
     return () => clearTimeout(id)
   }, [waiting])
+}
+
+/**
+ * The error a screen should keep showing: the read's error, or, while a read that never got data runs again (React
+ * Query puts it back to "pending" without the error), the last one. Without this, an error notice blinks out on every
+ * retry and, with the waits of the retries, is gone most of the time. `null` once data arrives.
+ */
+export function useLastError<E>(query: { data: unknown; error: E | null; isFetching: boolean }): E | null {
+  const last = useRef<E | null>(null)
+  if (query.error) last.current = query.error
+  else if (query.data !== undefined || !query.isFetching) last.current = null
+  return last.current
+}
+
+/**
+ * Puts what the server answered into the cache of a read of the current connection/profile, every set of arguments
+ * (`updater` returns the new data, or `undefined` to leave that entry alone). For a write whose answer already says
+ * what the server stored: the screen shows it even when the read after the write fails.
+ */
+export function updateRestData<K extends RestRouteKey>(key: K, updater: (old: RestData<K>) => RestData<K> | undefined): void {
+  const scope = restScope()
+  queryClient.setQueriesData<RestData<K>>(
+    { queryKey: [PLUGIN_ID, 'rest', key], predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[5] === scope },
+    (old: RestData<K> | undefined) => (old === undefined ? undefined : updater(old))
+  )
 }
 
 export interface RestMutationOptions<K extends RestRouteKey> {

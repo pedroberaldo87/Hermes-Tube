@@ -316,6 +316,23 @@ def test_clear_keeps_demo_channel_that_became_a_real_subscription(rw: Any) -> No
         relation=T.Relation.subscribed,
     )
     kept = w.channels.get(FIRESHIP)
+    # a real subscription is real data: origin of the sync, without the demo's ⭐ and folder
+    assert kept.source is T.ChannelSource.extension
+    assert kept.favorite is False and kept.folder_id is None
+    report = w.data.clear_demo()
+    assert report.skipped == 0
+    after = w.channels.get(FIRESHIP)
+    assert after is not None and after.relation is T.Relation.subscribed
+    assert after == kept, "clearing the demo does not touch a real subscription"
+    assert w.channels.list(T.ChannelFilter(source=T.ChannelSource.demo)) == []
+
+
+def test_clear_keeps_old_demo_subscription_still_marked_as_demo(rw: Any) -> None:
+    """Database from before the conversion: a ``subscribed`` channel still with ``source=demo``."""
+    w = rw
+    w.data.load_demo()
+    w.db.execute("UPDATE channels SET relation = 'subscribed' WHERE id = ?", (FIRESHIP,))
+    kept = w.channels.get(FIRESHIP)
     report = w.data.clear_demo()
     assert report.skipped == 1 and any("kept" in m or "ficaram" in m for m in report.warnings)
     after = w.channels.get(FIRESHIP)
@@ -761,20 +778,16 @@ def test_rest_demo_routes(wired: Any) -> None:
     assert api_data.get_demo(None, {})["data"] == {"loaded": False}
 
 
-def test_rest_import_mytube_by_path_and_data(wired: Any, tmp_path: Path) -> None:
-    env = api_data.post_import_mytube({"path": str(MYTUBE_SIDEBAR)}, {})
+def test_rest_import_mytube_by_data(wired: Any, tmp_path: Path) -> None:
+    # plan B9: the route takes {data} only; a path is refused (tests/test_import_no_path.py)
+    env = api_data.post_import_mytube({"data": _mytube(MYTUBE_SIDEBAR)}, {})
     _validate("postImportMytube", env)
     assert env["ok"] and env["data"]["channels"] == 15
     env = api_data.post_import_mytube({"data": _mytube(MYTUBE_DASHBOARD)}, {})
     _validate("postImportMytube", env)
     assert env["ok"] and env["data"]["channels"] == 0
 
-    missing = api_data.post_import_mytube({"path": str(tmp_path / "nao-existe.json")}, {})
-    _validate("postImportMytube", missing)
-    assert missing["error"]["code"] == "not_found"
-    broken = tmp_path / "quebrado.json"
-    broken.write_text("{nope", encoding="utf-8")
-    env = api_data.post_import_mytube({"path": str(broken)}, {})
+    env = api_data.post_import_mytube({"path": str(MYTUBE_SIDEBAR)}, {})
     _validate("postImportMytube", env)
     assert env["error"]["code"] == "invalid"
     for body in ({}, {"data": {}, "path": "x"}, {"data": [1]}, {"path": ""}, None):
@@ -789,12 +802,10 @@ def test_rest_export_and_import(
     wired.data.import_mytube(_mytube())
     env = api_data.get_export(None, {})
     _validate("getExport", env)
-    exported = env["data"]
-    path = tmp_path / "backup.json"
-    path.write_text(json.dumps(exported), encoding="utf-8")
+    exported = json.loads(json.dumps(env["data"]))  # what the Desktop reads back from the file
 
     monkeypatch.setattr(wiring, "get_data", lambda: rw2.data)
-    env = api_data.post_import({"path": str(path)}, {})
+    env = api_data.post_import({"data": exported}, {})
     _validate("postImport", env)
     assert env["ok"] and env["data"]["channels"] == 15
     env = api_data.post_import({"data": exported}, {})

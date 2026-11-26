@@ -13,7 +13,8 @@ Hermes runs:
   file (``<PLUGIN_ID>-folder.json``) that says the folder is ours, its version and the files we
   wrote;
 - opens the chosen browser's own Extensions page (``edge://extensions/``…) and shows the folder
-  in the file manager, each with a fixed argument list and no shell (macOS ``open -b <bundle
+  in the file manager (not after an update in place, nor when the caller asks for the page
+  only), each with a fixed argument list and no shell (macOS ``open -b <bundle
   id>``; Linux the browser's program and ``xdg-open``; Windows the browser's ``.exe`` — a
   ``chrome://`` address does not open through file association there — and ``explorer
   /select,``), with time limits;
@@ -45,8 +46,9 @@ never written, on any system. Browser
 profiles are never read or written. Only the Desktop route calls this, on a click: no tool,
 routine, command or ``register()`` path reaches it.
 
-Test mode (``TUBE_DB_PATH`` set, or running under pytest): the home folder is a sandbox next to
-the database (or in the temporary folder) and no program is opened.
+Test mode (a detached database, ``adapters/storage.detach``, set in code by the tests): the home
+folder is a sandbox next to the database and no program is opened. The environment is never read
+for it (plan B4).
 """
 
 from __future__ import annotations
@@ -64,7 +66,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -72,6 +73,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Protocol
 
 from tube_pkg._id import PLUGIN_ID
+from tube_pkg.core.child_env import minimal_env
+from tube_pkg.core.ext_invite import INVITE_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +82,9 @@ FOLDER_NAME = "HermesTube Extension"
 """Name of the folder created in the home folder (fixed: the person drags it into Chrome)."""
 MARKER_NAME = f"{PLUGIN_ID}-folder.json"
 MARKER_KIND = "chrome-extension-folder"
+_NOT_BUNDLE = frozenset({MARKER_NAME, INVITE_NAME})
+"""Files of the folder that are never part of the built extension (never listed, copied or
+removed as one of its files)."""
 EXTENSIONS_URL = "chrome://extensions/"
 
 MAC_OPEN = "/usr/bin/open"
@@ -296,12 +302,11 @@ def bundle_root() -> Path:
 
 
 def _test_mode() -> str | None:
-    db = os.environ.get("TUBE_DB_PATH", "").strip()
-    if db:
-        return db
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return ""
-    return None
+    """The detached database path (test mode), or ``None``. Set in code by the tests
+    (``adapters/storage.detach``), never read from the environment (plan B4)."""
+    from tube_pkg.adapters.storage import detached_db_path
+
+    return detached_db_path()
 
 
 def default_home() -> Path:
@@ -309,10 +314,7 @@ def default_home() -> Path:
     test = _test_mode()
     if test is None:
         return Path.home()
-    if test:
-        sandbox = Path(test).expanduser().resolve().parent / "home"
-    else:
-        sandbox = Path(tempfile.gettempdir()).resolve() / f"{PLUGIN_ID}-test-home"
+    sandbox = Path(test).expanduser().resolve().parent / "home"
     sandbox.mkdir(parents=True, exist_ok=True)
     return sandbox
 
@@ -393,7 +395,7 @@ def _list_files(root: Path) -> list[str]:
         )
         for name in sorted(filenames):
             path = base / name
-            if name.startswith(".") or name == MARKER_NAME or path.is_symlink():
+            if name.startswith(".") or name in _NOT_BUNDLE or path.is_symlink():
                 continue
             if path.is_file():
                 out.append(path.relative_to(root).as_posix())
@@ -494,8 +496,11 @@ def _marker_files(marker: Mapping[str, Any]) -> list[str]:
     return [rel for rel in (_safe_rel(x) for x in raw) if rel]
 
 
-def _marker_body(bundle: Bundle, now: float) -> dict[str, Any]:
-    return {
+def _marker_body(bundle: Bundle, now: float, path: str | None = None) -> dict[str, Any]:
+    """*path*: where this folder is, as the person sees it (``display_path``), only for the folder
+    Hermes writes on its own computer; the extension's update page names it instead of Downloads.
+    A download or an in-place update has none: Hermes cannot know where those end up."""
+    body: dict[str, Any] = {
         "created_by": PLUGIN_ID,
         "kind": MARKER_KIND,
         "version": bundle.version,
@@ -507,6 +512,9 @@ def _marker_body(bundle: Bundle, now: float) -> dict[str, Any]:
             "this folder, so keep it here. Hermes only rewrites the files listed above."
         ),
     }
+    if path:
+        body["path"] = path
+    return body
 
 
 def _needs_copy(folder: _Folder, marker: Mapping[str, Any], bundle: Bundle) -> bool:
@@ -559,6 +567,7 @@ def inspect(
         "state": state,
         "path": display_path(dest, platform, wsl),
         "bundled_version": bundle.version if bundle else None,
+        "bundled_build": bundled_build(bundle.root) if bundle else None,
         "installed_version": installed,
         "platform": _public_platform(platform, wsl),
         "browsers": [b.public() for b in browsers],
@@ -584,6 +593,7 @@ has no ``dir_fd``: the path writer below, which checks every folder on the way f
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _O_DIR_FLAGS = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC
 _LINK_ERRNOS = frozenset({errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", errno.ELOOP)})
 
@@ -603,12 +613,23 @@ def _tmp_name(name: str) -> str:
     return f".{name}.{secrets.token_hex(4)}.tmp"
 
 
+# R3SYS (plan B1, U01-F3): the invitation holds a live ticket that ``POST /pair/invite`` swaps for
+# a device token, so only its owner may read it: the file is 0600 and the folder
+# 0700 (Chrome runs as the same user). The build files stay 0644; nothing secret is in them.
+_PRIVATE_FILE = 0o600
+_PRIVATE_DIR = 0o700
+
+
 class _Folder(Protocol):
     def read(self, rel: str, limit: int) -> bytes | None:
         """A regular file of the folder (never through a link), or ``None``."""
         ...
 
-    def write(self, rel: str, data: bytes) -> None: ...
+    def write(self, rel: str, data: bytes, mode: int = 0o644) -> None: ...
+
+    def make_private(self) -> None:
+        """Owner-only folder (0700) where the system keeps modes; never raises."""
+        ...
 
     def remove(self, rel: str) -> None:
         """Remove a regular file; a link, a folder or a missing file is left alone."""
@@ -650,6 +671,10 @@ class _FdFolder:
         try:
             for part in parts[:-1]:
                 try:
+                    # R3SYS (plan C1): stat first, so a FIFO or a device is never opened
+                    st = os.stat(part, dir_fd=current, follow_symlinks=False)
+                    if not stat.S_ISDIR(st.st_mode):
+                        raise OSError(errno.ENOTDIR, f"not a folder: {part}")
                     sub = os.open(part, _O_DIR_FLAGS, dir_fd=current)
                 except FileNotFoundError:
                     if not create:
@@ -672,19 +697,26 @@ class _FdFolder:
         except OSError:
             return None
         try:
-            fd = os.open(name, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC, dir_fd=parent)
+            # R3SYS (plan C1, U01-F11): stat before opening; a FIFO would block ``open`` until a
+            # writer comes, so anything but a regular file is skipped. ``O_NONBLOCK`` covers a
+            # swap between the stat and the open; the ``fstat`` below checks the same file.
+            before = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+                return None
+            fd = os.open(name, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC | _O_NONBLOCK, dir_fd=parent)
         except OSError:
             return None
         finally:
             for sub in opened:
                 os.close(sub)
         with os.fdopen(fd, "rb") as fh:
-            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode) or not _same(st, before):
                 return None
             data = fh.read(limit + 1)
         return None if len(data) > limit else data
 
-    def write(self, rel: str, data: bytes) -> None:
+    def write(self, rel: str, data: bytes, mode: int = 0o644) -> None:
         parent, name, opened = self._parent(rel, create=True)
         try:
             try:
@@ -695,13 +727,13 @@ class _FdFolder:
                 raise OSError(f"a folder is in the way: {rel}")
             tmp = _tmp_name(name)
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC
-            fd = os.open(tmp, flags, 0o644, dir_fd=parent)
+            fd = os.open(tmp, flags, mode, dir_fd=parent)
             try:
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(data)
                     try:
-                        os.fchmod(fh.fileno(), 0o644)
-                    except OSError:  # a mounted Windows drive may not keep modes; 0644 & umask
+                        os.fchmod(fh.fileno(), mode)
+                    except OSError:  # a mounted Windows drive may not keep modes; mode & umask
                         logger.debug("%s: could not set the mode of %s", PLUGIN_ID, rel)
                 # a link at *name* is replaced, its target never written
                 os.rename(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
@@ -714,6 +746,12 @@ class _FdFolder:
         finally:
             for sub in opened:
                 os.close(sub)
+
+    def make_private(self) -> None:
+        try:
+            os.fchmod(self.fd, _PRIVATE_DIR)
+        except OSError:  # a mounted Windows drive may not keep modes
+            logger.debug("%s: could not make the extension folder private", PLUGIN_ID)
 
     def remove(self, rel: str) -> None:
         try:
@@ -798,18 +836,18 @@ class _PathFolder:
             return None
         return None if len(data) > limit else data
 
-    def write(self, rel: str, data: bytes) -> None:
+    def write(self, rel: str, data: bytes, mode: int = 0o644) -> None:
         parent = _ensure_parent(self.path, rel)
         final = parent / PurePosixPath(rel).name
         if final.is_dir() and not final.is_symlink():
             raise OSError(f"a folder is in the way: {final}")
         tmp = parent / _tmp_name(final.name)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | getattr(os, "O_BINARY", 0)
-        fd = os.open(tmp, flags, 0o644)
+        fd = os.open(tmp, flags, mode)
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)
-            os.chmod(tmp, 0o644)
+            os.chmod(tmp, mode)  # native Windows keeps only the read-only bit; the ACL applies
             os.replace(tmp, final)  # a link at *final* is replaced, its target never written
         except BaseException:
             try:
@@ -817,6 +855,12 @@ class _PathFolder:
             except OSError:
                 pass
             raise
+
+    def make_private(self) -> None:
+        try:
+            os.chmod(self.path, _PRIVATE_DIR)
+        except OSError:
+            logger.debug("%s: could not make the extension folder private", PLUGIN_ID)
 
     def remove(self, rel: str) -> None:
         if self._links_on_the_way(rel):
@@ -844,9 +888,12 @@ def _open_folder(path: Path, expected: os.stat_result | None) -> _FdFolder | _Pa
     return _FdFolder(path, expected) if FD_WRITES else _PathFolder(path, expected)
 
 
-def _marker_bytes(bundle: Bundle, now: float) -> bytes:
-    body = json.dumps(_marker_body(bundle, now), indent=2, ensure_ascii=False) + "\n"
-    return body.encode("utf-8")
+def _marker_bytes(bundle: Bundle, now: float, path: str | None = None) -> bytes:
+    return _json_bytes(_marker_body(bundle, now, path))
+
+
+def _json_bytes(body: Mapping[str, Any]) -> bytes:
+    return (json.dumps(body, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def _copy_all(folder: _Folder, bundle: Bundle) -> None:
@@ -854,19 +901,36 @@ def _copy_all(folder: _Folder, bundle: Bundle) -> None:
         folder.write(rel, bundle.read(rel))
 
 
+def _write_invite(folder: _Folder, invite: bytes) -> None:
+    """The invitation, owner-only, in an owner-only folder (``_PRIVATE_FILE``)."""
+    folder.make_private()
+    folder.write(INVITE_NAME, invite, mode=_PRIVATE_FILE)
+
+
 def _remove_dropped(folder: _Folder, old: Sequence[str], bundle: Bundle) -> None:
     """Remove files the previous version wrote and this one no longer ships (regular files only,
     never a link, never anything outside our list)."""
     keep = set(bundle.files)
     for rel in old:
-        if rel in keep or rel == MARKER_NAME:
+        if rel in keep or rel in _NOT_BUNDLE:
             continue
         folder.remove(rel)
 
 
-def install(*, home: Path, bundle: Bundle, now: float | None = None) -> tuple[str, str]:
+def install(
+    *,
+    home: Path,
+    bundle: Bundle,
+    now: float | None = None,
+    invite: bytes | None = None,
+    path: str | None = None,
+) -> tuple[str, str]:
     """Copy or update the folder. Returns ``(action, version in the folder)`` with ``action`` =
-    ``installed`` | ``updated`` | ``unchanged``. Raises ``SetupRefused`` or ``OSError``."""
+    ``installed`` | ``updated`` | ``unchanged``. *invite*: the invitation file
+    (``core/ext_invite``) written into the folder in every case, replacing the previous one.
+    *path*: the folder as the person sees it, kept in the marker (``_marker_body``); a marker
+    that lacks it or names another gets it, with nothing else changed.
+    Raises ``SetupRefused`` or ``OSError``."""
     when = time.time() if now is None else now
     home = Path(home)
     _require_absolute(home, "native")
@@ -879,20 +943,31 @@ def install(*, home: Path, bundle: Bundle, now: float | None = None) -> tuple[st
     if owner == "ours" and marker is not None:
         with _open_folder(dest, st) as folder:
             if not _needs_copy(folder, marker, bundle):
+                new_path = bool(path) and marker.get("path") != path
+                if invite is not None:
+                    _write_invite(folder, invite)
+                if new_path:  # only the path changes: same version, files and digest
+                    folder.write(MARKER_NAME, _json_bytes({**marker, "path": path}))
+                if invite is not None or new_path:
+                    folder.still_there()
                 return "unchanged", str(marker.get("version") or bundle.version)
             _copy_all(folder, bundle)
             _remove_dropped(folder, _marker_files(marker), bundle)
-            folder.write(MARKER_NAME, _marker_bytes(bundle, when))
+            if invite is not None:
+                _write_invite(folder, invite)
+            folder.write(MARKER_NAME, _marker_bytes(bundle, when, path))
             folder.still_there()
         return "updated", bundle.version
     if not home.is_dir():
         raise OSError(f"home folder missing: {home}")
     staging = home / f".{FOLDER_NAME}.partial-{secrets.token_hex(4)}"
-    staging.mkdir(mode=0o755)
+    staging.mkdir(mode=_PRIVATE_DIR)
     try:
         with _open_folder(staging, os.lstat(staging)) as folder:
             _copy_all(folder, bundle)
-            folder.write(MARKER_NAME, _marker_bytes(bundle, when))
+            if invite is not None:
+                _write_invite(folder, invite)
+            folder.write(MARKER_NAME, _marker_bytes(bundle, when, path))
             folder.still_there()
         if os.path.lexists(dest):
             raise SetupRefused(
@@ -960,11 +1035,15 @@ def _detach() -> dict[str, Any]:
 
 
 class SystemLauncher:
-    """Real processes: fixed argument lists, never a shell, always a time limit."""
+    """Real processes: fixed argument lists, never a shell, always a time limit, and only the
+    allowlisted environment (``core/child_env.py``): the browser and the file manager never see
+    the gateway's keys."""
 
     def run(self, argv: Sequence[str], timeout: float) -> int | None:
         try:
-            done = subprocess.run(list(argv), timeout=timeout, check=False, **_QUIET)
+            done = subprocess.run(
+                list(argv), timeout=timeout, check=False, env=minimal_env(), **_QUIET
+            )
         except subprocess.TimeoutExpired:
             logger.warning("%s: %s took longer than %.0f s", PLUGIN_ID, argv[0], timeout)
             return None
@@ -977,7 +1056,7 @@ class SystemLauncher:
         self, argv: Sequence[str], grace: float, *, accept_exit: tuple[int, ...] = (0,)
     ) -> bool:
         try:
-            proc = subprocess.Popen(list(argv), **_QUIET, **_detach())
+            proc = subprocess.Popen(list(argv), env=minimal_env(), **_QUIET, **_detach())
         except OSError as exc:
             logger.warning("%s: could not start %s: %s", PLUGIN_ID, argv[0], exc)
             return False
@@ -1429,7 +1508,12 @@ def _windows_explorer(launcher: Launcher, env: Mapping[str, str]) -> str:
 
 
 def _open_wsl(
-    dest: Path, *, launcher: Launcher, target: FoundBrowser | None, wsl: WslHost
+    dest: Path,
+    *,
+    launcher: Launcher,
+    target: FoundBrowser | None,
+    wsl: WslHost,
+    reveal: bool = True,
 ) -> tuple[dict[str, bool], str | None, FoundBrowser | None]:
     """Hermes inside WSL: the Windows browser and Explorer, started through interop."""
     if not wsl.interop:
@@ -1438,7 +1522,7 @@ def _open_wsl(
     if target is not None:
         page = launcher.spawn([target.program, target.spec.extensions_url], SPAWN_GRACE_S)
     explorer = f"{wsl.mount_root.rstrip('/')}/c/Windows/explorer.exe"
-    if launcher.is_file(explorer):
+    if reveal and launcher.is_file(explorer):
         # explorer exits with 1 even when the window opened
         folder = launcher.spawn(
             [explorer, "/select,", wsl_windows_path(dest, wsl)],
@@ -1458,10 +1542,11 @@ def _open_all(
     target: FoundBrowser | None,
     key: str | None = None,
     wsl: WslHost | None = None,
+    reveal: bool = True,
 ) -> tuple[dict[str, bool], str | None, FoundBrowser | None]:
     _require_absolute(dest, platform)
     if wsl is not None:
-        return _open_wsl(dest, launcher=launcher, target=target, wsl=wsl)
+        return _open_wsl(dest, launcher=launcher, target=target, wsl=wsl, reveal=reveal)
     page = folder = False
     tried_browser = False
     used: FoundBrowser | None = target
@@ -1481,7 +1566,8 @@ def _open_all(
         tried_browser = target is not None
         if target is not None and not page:
             used = target
-        folder = launcher.run([MAC_OPEN, "-R", str(dest)], RUN_TIMEOUT_S) == 0
+        if reveal:
+            folder = launcher.run([MAC_OPEN, "-R", str(dest)], RUN_TIMEOUT_S) == 0
     elif platform == "linux":
         has_x11 = bool(env.get("DISPLAY"))
         has_wayland = bool(env.get("WAYLAND_DISPLAY"))
@@ -1493,7 +1579,7 @@ def _open_all(
             page = launcher.spawn(
                 [target.program, *hint, target.spec.extensions_url], SPAWN_GRACE_S
             )
-        opener = launcher.which("xdg-open")
+        opener = launcher.which("xdg-open") if reveal else None
         if opener:
             folder = launcher.spawn([opener, str(Path(dest).parent)], SPAWN_GRACE_S)
     elif platform == "windows":
@@ -1501,13 +1587,14 @@ def _open_all(
         if target is not None:
             tried_browser = True
             page = launcher.spawn([target.program, target.spec.extensions_url], SPAWN_GRACE_S)
-        explorer = _windows_explorer(launcher, env)
-        # explorer exits with 1 even when the window opened
-        folder = launcher.spawn(
-            [explorer, "/select,", display_path(dest, "windows")],
-            SPAWN_GRACE_S,
-            accept_exit=(0, 1),
-        )
+        if reveal:
+            explorer = _windows_explorer(launcher, env)
+            # explorer exits with 1 even when the window opened
+            folder = launcher.spawn(
+                [explorer, "/select,", display_path(dest, "windows")],
+                SPAWN_GRACE_S,
+                accept_exit=(0, 1),
+            )
     else:
         return {"extensions_page": False, "folder": False}, "unsupported", target
     problem = None if page else ("failed" if tried_browser else "no_browser")
@@ -1550,24 +1637,41 @@ def setup(
     browser: str | None = None,
     apps_home: Path | None = None,
     wsl: WslHost | None = None,
+    open_folder: bool = True,
+    invite: bytes | None = None,
 ) -> dict[str, Any]:
-    """Copy (or update) the folder, then open the browser and the file manager.
+    """Copy (or update) the folder, then open the browser and the file manager. *invite*: the
+    invitation file written into the folder (``core/ext_invite``).
 
     *browser* is ``None`` or one key of ``BROWSER_KEYS`` (``ValueError`` otherwise, before
     anything is written). *wsl*: Hermes runs inside WSL — Windows browsers, Explorer through
-    interop, Windows paths on screen. Returns ``ExtensionSetupResult``."""
+    interop, Windows paths on screen. The file manager opens only when *open_folder* is true and
+    the folder was not just updated in place: the browser already loads an updated folder, so only
+    its Extensions page opens (the person presses Reload there).
+
+    Returns ``ExtensionSetupResult``."""
     key = check_browser_key(browser)
     if bundle is None:
         raise SetupRefused("no_bundle", "this copy of the plugin has no built extension")
-    action, version = install(home=home, bundle=bundle, now=now)
     dest = destination(home)
+    action, version = install(
+        home=home, bundle=bundle, now=now, invite=invite, path=display_path(dest, platform, wsl)
+    )
     found = detect_browsers(
         platform=platform, launcher=launcher, env=env, home=apps_home or home, dest=dest, wsl=wsl
     )
     target = choose_browser(found, key)
+    reveal = open_folder and action != "updated"
     if open_apps:
         opened, problem, used = _open_all(
-            dest, platform=platform, launcher=launcher, env=env, target=target, key=key, wsl=wsl
+            dest,
+            platform=platform,
+            launcher=launcher,
+            env=env,
+            target=target,
+            key=key,
+            wsl=wsl,
+            reveal=reveal,
         )
     else:
         opened, problem, used = {"extensions_page": False, "folder": False}, "disabled", target
@@ -1584,6 +1688,9 @@ def setup(
         "action": action,
         "path": display_path(dest, platform, wsl),
         "version": version,
+        # the stamp of the files now in the folder: the bundle's, whenever the folder holds its
+        # version (written now, or already the same files)
+        "build": bundled_build(bundle.root) if version == bundle.version else None,
         "opened": opened,
         "open_problem": problem,
         "platform": _public_platform(platform, wsl),
@@ -1631,9 +1738,112 @@ def status() -> dict[str, Any]:
     )
 
 
-def run(browser: str | None = None) -> dict[str, Any]:
+_PACKAGE_TIME = 1577836800
+"""Fixed date (2020-01-01 UTC) of the marker's ``updated_at`` in an update list: the same build
+gives the same marker."""
+
+
+def update_files(bundle: Bundle | None) -> dict[str, Any]:
+    """``ExtPackageFiles``: what the extension writes into its own folder to update itself — the
+    name and version of the new manifest and every file of the build plus the folder's marker,
+    each with its relative path, ``sha256``, size and bytes (base64). Never the invitation and
+    nothing outside the build. ``manifest.json`` is listed last (the extension writes it last).
+    The manifest is shipped byte for byte as built.
+    ``SetupRefused("no_bundle")`` without a bundle; ``ValueError`` for a path that is not a plain
+    relative path (never in a build ``load_bundle`` accepted)."""
+    import base64
+
+    if bundle is None:
+        raise SetupRefused("no_bundle", "this copy of the plugin has no built extension")
+    for rel in bundle.files:  # checked before anything is read
+        if not rel or _safe_rel(rel) != rel or rel in _NOT_BUNDLE:
+            raise ValueError(f"not a plain relative path: {rel!r}")
+    manifest = json.loads(bundle.read("manifest.json").decode("utf-8"))
+    name = manifest.get("name") if isinstance(manifest, dict) else None
+    entries: list[tuple[str, bytes]] = [(rel, bundle.read(rel)) for rel in bundle.files]
+    entries.append((MARKER_NAME, _marker_bytes(bundle, _PACKAGE_TIME)))
+    entries.sort(key=lambda e: (e[0] == "manifest.json", e[0]))
+    files = []
+    for rel, data in entries:
+        files.append(
+            {
+                "path": rel,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "size": len(data),
+                "data": base64.b64encode(data).decode("ascii"),
+            }
+        )
+    return {
+        "name": str(name or ""),
+        "version": bundle.version,
+        "marker": MARKER_NAME,
+        "files": files,
+    }
+
+
+_VERSION_CACHE: dict[str, tuple[float, str | None]] = {}
+
+BUILD_MARK = re.compile(rb"tube-ext-build:([0-9a-f]{64})")
+"""The build stamp the extension's service worker carries (``extension/build-stamp.mjs``: the
+SHA-256 of the built folder with the stamp's place holding 64 zeros)."""
+STAMPED_FILE = "background.js"
+_BUILD_CACHE: dict[str, tuple[tuple[int, int, int], str | None]] = {}
+
+
+def bundled_build(root: Path | None = None) -> str | None:
+    """The build stamp of the built extension at *root* (default: the copy this plugin ships),
+    read from its service worker the way ``adapters/desktop_build.py`` reads the Desktop's;
+    ``None`` without the file, without a stamp, or with the build's placeholder. Read again only
+    when the file changes (size, mtime, inode). Never raises."""
+    path = Path(root if root is not None else bundle_root()) / STAMPED_FILE
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (st.st_mtime_ns, st.st_size, st.st_ino)
+    hit = _BUILD_CACHE.get(str(path))
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    build: str | None = None
+    if st.st_size <= MAX_BYTES:
+        try:
+            m = BUILD_MARK.search(path.read_bytes())
+        except OSError:
+            m = None
+        build = m.group(1).decode("ascii") if m else None
+        if build is not None and not build.strip("0"):
+            build = None  # the placeholder: a build that was never stamped
+    _BUILD_CACHE[str(path)] = (key, build)
+    return build
+
+
+def bundled_version() -> str | None:
+    """The version of the bundled extension (``manifest.json``), read again only when that file
+    changes (the state the extension reads every 30 s carries it)."""
+    path = bundle_root() / "manifest.json"
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    cached = _VERSION_CACHE.get(str(path))
+    if cached is not None and cached[0] == mtime:
+        return cached[1]
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        version = str(manifest.get("version") or "") if isinstance(manifest, dict) else ""
+    except (OSError, ValueError):
+        version = ""
+    clean = version if _VERSION_RE.match(version) else None
+    _VERSION_CACHE[str(path)] = (mtime, clean)
+    return clean
+
+
+def run(
+    browser: str | None = None, *, open_folder: bool = True, invite: bytes | None = None
+) -> dict[str, Any]:
     """The click (the route ``POST /extension/setup``): fixed destination, real launcher, at
-    most one browser key from the closed list."""
+    most one browser key from the closed list; ``open_folder=False`` opens only the browser's
+    Extensions page; *invite* goes into the folder."""
     launcher = default_launcher()
     platform, wsl, home = _this_host(launcher)
     return setup(
@@ -1646,6 +1856,8 @@ def run(browser: str | None = None) -> dict[str, Any]:
         browser=browser,
         apps_home=apps_home(),
         wsl=wsl,
+        open_folder=open_folder,
+        invite=invite,
     )
 
 
@@ -1665,6 +1877,8 @@ __all__ = [
     "apps_allowed",
     "apps_home",
     "bundle_root",
+    "bundled_build",
+    "bundled_version",
     "check_browser_key",
     "choose_browser",
     "current_platform",
@@ -1681,6 +1895,7 @@ __all__ = [
     "run",
     "setup",
     "status",
+    "update_files",
     "version_key",
     "wsl_home",
     "wsl_windows_path",

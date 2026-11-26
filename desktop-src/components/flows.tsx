@@ -33,7 +33,7 @@ export function StepProgress({ steps, label }: { steps: readonly Step[]; label: 
   return (
     <ol className={cx('steps')} aria-label={label} data-part="steps">
       {steps.map((s) => (
-        <li key={s.id} className={cx('step')} data-status={s.status} aria-current={s.status === 'running' ? 'step' : undefined}>
+        <li key={s.id} className={cx('step')} data-step={s.id} data-status={s.status} aria-current={s.status === 'running' ? 'step' : undefined}>
           <span className={cx('step-icon')} aria-hidden="true">
             <Codicon name={STEP_ICON[s.status]} size={s.status === 'running' ? 14 : 15} spinning={s.status === 'running'} />
           </span>

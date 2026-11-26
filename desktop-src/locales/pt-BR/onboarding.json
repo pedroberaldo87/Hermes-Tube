@@ -39,22 +39,23 @@
   },
   "pair": {
     "title": "Conectar a extensão do navegador",
-    "desc": "Digite este código na extensão para ligar o seu navegador ao Hermes.",
+    "desc": "Instale a extensão no navegador que você usa para acessar o YouTube. Ela se conecta ao Hermes automaticamente.",
     "desc_syncing": "Conectado. Lendo suas inscrições…",
     "desc_done": "Conectado. Tudo pronto.",
     "code_label": "Seu código",
     "steps_label": "Passos para conectar",
-    "step_open": "Abra a extensão no Chrome e digite o código",
-    "step_open_detail": "Clique no ícone da extensão na barra do navegador",
+    "step_open": "Carregue a extensão no navegador",
+    "step_open_detail": "Ela se conecta sozinha com um convite de uso único, sem precisar digitar código.",
+    "step_open_detail_remote": "Digite um endereço e este código na extensão.",
     "step_read": "Lendo suas inscrições",
     "step_read_detail": "A extensão abre a sua página de inscrições numa aba por alguns segundos; nada é alterado na sua conta",
     "step_ready": "Pronto",
-    "waiting": "Aguardando a extensão…",
+    "waiting": "Aguardando a extensão se conectar…",
     "expired_hint": "Este código venceu. Gere outro — leva um segundo.",
     "connected_title": "{name} conectado",
     "connected_desc": "Isto se preenche sozinho; costuma levar alguns segundos.",
     "done_title": "Suas inscrições chegaram",
-    "slow": "A primeira leitura pode levar alguns minutos quando você segue muitos canais. Pode fechar — os canais aparecem sozinhos.",
+    "slow": "Se você tem muitas inscrições, seus canais podem levar alguns minutos para aparecer. Pode fechar esta janela. Se a lista continuar vazia, abra o YouTube nesse navegador e confira se você entrou na sua conta.",
     "close": "Fechar",
     "unnamed": "Seu navegador",
     "endpoint_down": "A extensão só conversa com o Hermes enquanto ele está aberto. Deixe o Hermes aberto (pode ser em segundo plano) e a extensão se reconecta sozinha.",
@@ -66,7 +67,7 @@
     },
     "setup": {
       "title": "Configurar a extensão",
-      "desc": "O Hermes coloca a extensão HermesTube numa pasta da sua pasta pessoal e abre a página Extensões do {browser}. Depois o navegador só precisa de dois cliques seus.",
+      "desc": "O Hermes coloca a extensão HermesTube numa pasta da sua pasta pessoal e abre a página Extensões do {browser}. Na página Extensões, siga os passos abaixo.",
       "action": "Configurar a extensão",
       "busy": "Configurando…",
       "choose_browser": "Navegador",
@@ -75,25 +76,29 @@
       "update_title": "Uma versão nova da extensão está pronta",
       "update_desc": "O Hermes troca os arquivos na mesma pasta (versão {version}). Depois aperte Recarregar no cartão da extensão no navegador.",
       "update_action": "Atualizar a extensão",
+      "repair_title": "A pasta da extensão está diferente da extensão que este plugin traz",
+      "repair_desc": "Atualize os arquivos: o Hermes coloca a extensão deste plugin (versão {version}) na mesma pasta. Depois aperte Recarregar no cartão da extensão no navegador.",
+      "repair_action": "Atualizar os arquivos",
       "ready_title": "A pasta da extensão está pronta",
       "reopen": "Abrir a página Extensões",
       "steps_label": "Passos para instalar a extensão",
       "step_folder": "O Hermes colocou a extensão numa pasta",
       "step_updated": "O Hermes atualizou a extensão para a versão {version}",
+      "step_restored": "O Hermes atualizou os arquivos da extensão (versão {version})",
+      "step_in_place": "Os arquivos da extensão são os que o Hermes traz (versão {version})",
       "step_dev": "Ligue o “{dev}”",
       "step_drag": "Arraste a pasta “HermesTube Extension” para essa página",
       "step_drag_detail": "Ou clique em “{load}” e escolha a pasta — o caminho pode ser copiado acima",
       "step_reload": "Aperte Recarregar no cartão do HermesTube no {browser}",
       "step_reload_detail": "Na página Extensões do navegador. A extensão continua conectada ao Hermes.",
-      "step_code": "Digite o código abaixo na extensão",
-      "step_code_detail": "A extensão abre uma aba sozinha e pede o código",
+      "step_code": "A extensão se conecta ao Hermes sozinha",
+      "step_code_detail": "Se ela pedir um código, use “Conectar de outro jeito”.",
       "copy_path": "Copiar o caminho da pasta",
       "opened": "A página Extensões do {browser} e a pasta estão abertas.",
       "opened_page_only": "A página Extensões do {browser} está aberta. Use o caminho abaixo para achar a pasta.",
       "not_opened_title": "O Hermes não conseguiu abrir o {browser}",
       "open_yourself": "Página Extensões:",
       "copy_url": "Copiar o endereço",
-      "other_computer": "Se o Hermes roda em outro computador, a pasta foi criada lá, não neste. A extensão só conversa com um Hermes no mesmo computador, então siga o guia de instalação no computador onde o Hermes roda.",
       "problem": {
         "no_browser": "O {browser} não foi encontrado no computador onde o Hermes roda.",
         "no_display": "O computador onde o Hermes roda não tem tela para abrir o {browser}.",
@@ -106,7 +111,7 @@
       "manual_load": "Clique em “{load}” e escolha esta pasta:",
       "manual_load_above": "Clique em “{load}” e escolha a pasta acima.",
       "manual_folder_later": "O Hermes cria esta pasta quando você aperta “Configurar a extensão”.",
-      "manual_code": "Digite o código abaixo na aba que a extensão abre (ou clique no ícone dela na barra).",
+      "manual_code": "A extensão se conecta sozinha. Se ela pedir um código, use “Conectar de outro jeito”.",
       "browsers": {
         "chrome": {
           "dev": "Modo do desenvolvedor",
@@ -163,15 +168,12 @@
         "busy": "Abrindo uma conversa…",
         "sent": "Uma conversa nova tem o pedido. Leia e aperte Enviar.",
         "failed": "O Hermes não conseguiu abrir uma conversa. Copie o pedido e cole numa conversa com o Hermes:",
-        "copy_title": "Copiar um pedido para o Hermes",
         "copy_desc": "Um pedido pronto com seu sistema, a pasta, o navegador e os passos, para uma conversa com o Hermes. Ele diz ao Hermes para não mexer no perfil do navegador, não pular os passos do próprio navegador e não instalar nada sem perguntar. O pedido vai em inglês.",
         "copy_label": "Copiar um pedido para o Hermes"
       },
-      "remote_title": "O Hermes roda em outro computador ({name})",
-      "remote_body": "Este botão configura a extensão naquele computador. A extensão só conversa com um Hermes no mesmo computador, então use o navegador de lá.",
       "wsl": {
         "title": "O Hermes roda dentro do WSL",
-        "localhost": "O navegador roda no Windows e chega ao Hermes dentro do WSL pelo encaminhamento de localhost do WSL, que vem ligado. Se o código nunca conectar, use “{ask}” abaixo.",
+        "localhost": "O navegador roda no Windows e o Hermes dentro do WSL, neste mesmo computador. Se o código nunca conectar, use “{ask}” abaixo.",
         "no_interop": "O Hermes roda dentro do WSL com o interop desligado: abra o navegador você mesmo.",
         "wsl_disk": "A pasta está no disco do WSL: copie-a para a sua pasta de usuário do Windows se o navegador recusar este caminho."
       },
@@ -181,7 +183,32 @@
       "error_title": "O Hermes não conseguiu configurar a extensão",
       "error_body": "Tente de novo, ou siga os passos à mão logo abaixo.",
       "read_failed": "Ainda não deu para conferir a pasta da extensão — tentando de novo sozinho. O botão funciona mesmo assim.",
-      "show_folder": "Mostrar a pasta"
+      "show_folder": "Mostrar a pasta",
+      "open_action": "Abrir o {browser} e a pasta",
+      "update_open": "Atualizar e abrir o {browser}",
+      "step_open": "O Hermes coloca a extensão numa pasta e abre o {browser}",
+      "step_update": "O Hermes atualiza os arquivos da extensão (versão {version})",
+      "updated_title": "Extensão atualizada",
+      "step_now_runs": "O navegador agora roda os arquivos da extensão que o Hermes traz (versão {version})",
+      "ok": "OK",
+      "art": {
+        "title": "Extensões",
+        "search": "Pesquisar extensões",
+        "pack": "Compactar extensão",
+        "update": "Atualizar",
+        "details": "Detalhes",
+        "remove": "Remover",
+        "folder": "HermesTube Extension",
+        "dev_label": "A página Extensões com a chave “{dev}” destacada no canto superior direito",
+        "load_label": "A pasta “{folder}” sendo arrastada para a página Extensões, com o botão “{load}” destacado",
+        "reload_label": "O cartão do HermesTube na página Extensões, com o botão Recarregar (uma seta em círculo) destacado ao lado da chave",
+        "next": "Feito, próximo passo",
+        "back": "Passo anterior"
+      },
+      "this_computer": {
+        "title": "Conecte esta janela ao Hermes deste computador",
+        "body": "Ela está conectada ao Hermes de outro computador. Para parear um navegador com ele, use os passos para outro computador na etapa de pareamento."
+      }
     },
     "errors": {
       "ext_endpoint_down": {
@@ -196,6 +223,41 @@
         "title": "Não conseguimos criar um código",
         "body": "O Hermes não respondeu como esperado. Tente de novo."
       }
+    },
+    "other_way": "Conectar de outro jeito",
+    "other_way_desc": "Se a extensão pedir um código, digite este.",
+    "network": {
+      "title": "Outro computador",
+      "effect": "Permite que um navegador em outro computador da mesma rede se conecte. O pareamento continua sendo com um código do Hermes.",
+      "off": "Só este computador se conecta",
+      "on": "Um navegador em outro computador pode se conectar em",
+      "turn_on": "Ativar para a minha rede",
+      "turn_off": "Desativar",
+      "pending": "O Hermes está trocando…",
+      "busy": "Reiniciando o servidor da extensão…",
+      "failed": "O Hermes não mudou a configuração. Tente de novo.",
+      "reason": {
+        "wsl": "O Hermes roda dentro do WSL, então outro computador não o alcança. Use a extensão neste computador.",
+        "unavailable": "O Hermes não achou nenhum endereço que outro computador possa usar.",
+        "needs_crypto": "Este Hermes não consegue cifrar a conexão, então só este computador se conecta."
+      },
+      "status_on": "Aberto para a rede deste computador",
+      "others": "Se esse não conectar, tente outro endereço deste computador:"
+    },
+    "download": {
+      "button": "Baixar a extensão (.zip)",
+      "update": "Baixar a versão nova (.zip)",
+      "saved": "Escolha onde salvar {file}",
+      "failed": "O Hermes não conseguiu preparar a extensão. Tente de novo.",
+      "hint": "Para um navegador em outro computador"
+    },
+    "remote": {
+      "title": "Um navegador neste computador",
+      "desc": "Esta janela usa o Hermes de outro computador. Um navegador daqui se conecta a ele pela rede deste computador.",
+      "step_network": "Ative \"Outro computador\" aqui embaixo.",
+      "step_download": "Baixe a extensão, descompacte e carregue a pasta no navegador (Modo do desenvolvedor, depois Carregar sem compactação).",
+      "step_pair": "Na extensão, escolha Hermes em outro computador e digite um endereço e o código mostrado aqui.",
+      "update_hint": "Um navegador com uma cópia antiga: baixe a versão nova e carregue no lugar da antiga, ou atualize pela própria página da extensão."
     }
   },
   "done": {
@@ -264,6 +326,13 @@
     "seen": "Ativo {when}",
     "never_seen": "Ainda não apareceu",
     "online": "Conectado agora",
+    "network_on": "Aberto para a rede deste computador",
+    "network_turn_off": "Desativar",
+    "network_failed": "O Hermes não mudou a configuração. Tente de novo.",
+    "outdated": "Extensão mais antiga ({version}). Atualize os arquivos e aperte Recarregar. Se continuar, vem de outra pasta: caminho em Detalhes.",
+    "outdated_unknown": "Extensão mais antiga. Atualize os arquivos e aperte Recarregar. Se continuar, vem de outra pasta: caminho em Detalhes.",
+    "other_files": "Roda arquivos diferentes dos que o Hermes traz. Atualize os arquivos e aperte Recarregar. Se continuar, vem de outra pasta: caminho em Detalhes.",
+    "reload_left": "Aperte Recarregar no cartão do HermesTube no navegador. Se nada mudar, ele carrega outra cópia: o caminho está em Detalhes.",
     "revoke": "Desconectar",
     "revoke_label": "Desconectar {name}",
     "revoke_title": "Desconectar {name}?",
@@ -276,11 +345,36 @@
     "error": "Não conseguimos carregar os navegadores conectados."
   },
   "reach": {
-    "remote_title": "Você está conectado a {name}, não a este computador",
-    "remote_body": "A extensão conversa com o Hermes do computador onde está o seu navegador. Troque para {local} para configurar.",
-    "local_default": "This device",
-    "anyway": "Meu navegador está em {name}",
     "off_title": "O plugin não está ligado em “{profile}”",
     "off_body": "Você está no perfil “{profile}”. Volte ao perfil onde instalou o plugin, ou ligue aqui: Capabilities → Plugins → HermesTube."
+  },
+  "browser": {
+    "title": "No navegador",
+    "desc": "Como o HermesTube aparece no YouTube.",
+    "position": "Posição da barra",
+    "position_left": "No menu do YouTube",
+    "position_right": "Painel à direita",
+    "position_off": "Escondida",
+    "only_favorites": "Mostrar só favoritos no navegador",
+    "only_favorites_hint": "Mostra as pastas favoritas com tudo o que há nelas e a aba Favoritos.",
+    "sync_note": "O navegador recebe a mudança em até meio minuto.",
+    "error": "Não deu para carregar as opções do navegador.",
+    "save_failed": "Não deu para salvar: {error}"
+  },
+  "update_banner": {
+    "seen": "Visto {when}",
+    "offer": "{name} está com uma extensão do HermesTube mais antiga. A versão {bundled} está pronta.",
+    "offer_files": "{name} não roda os arquivos da extensão que o Hermes traz.",
+    "busy": "Atualizando…",
+    "updated": "Arquivos atualizados. Falta um passo:",
+    "in_place": "Os arquivos já estão no lugar. Falta um passo:",
+    "loads_other_folder": "O {browser} carrega o HermesTube de outra pasta, não desta. Remova essa cópia na página Extensões e carregue esta pasta:",
+    "other_folder_if": "Se você já apertou Recarregar e nada mudou, o {browser} carrega o HermesTube de outra pasta. Remova essa cópia na página Extensões e carregue esta pasta:",
+    "title": "Atualização da extensão",
+    "silent": "Não respondeu. Se estiver fechado: quando abrir, aperte Recarregar no cartão do HermesTube.",
+    "row_updated": "Atualizado ({version})",
+    "browsers_label": "Navegadores",
+    "self": "Abra a extensão e clique em Atualizar.",
+    "other_way": "Atualizar de outro jeito"
   }
 }

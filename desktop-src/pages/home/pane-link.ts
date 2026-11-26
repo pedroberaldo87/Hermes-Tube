@@ -7,6 +7,7 @@
 // On mount, a request up to `PANE_FRESH_MS` old still counts (the pane writes and navigates right after).
 import { useEffect, useRef } from 'react'
 import type { Tab } from '../../../shared/api-types'
+import { maybePluginContext } from '../../lib/ctx'
 import type { ScopeFilter } from './feed'
 import { STORAGE_KEYS, isText, readPref } from './prefs'
 
@@ -57,7 +58,8 @@ export function usePaneLink(handlers: PaneLinkHandlers): { noteTab: (tabId: stri
     const first = readPref<PaneTarget | null>(STORAGE_KEYS.paneTarget, null, isPaneTarget)
     lastAt.current = first?.at ?? 0
     if (first && Date.now() - first.at <= PANE_FRESH_MS) ref.current.onTarget(first)
-    const id = setInterval(() => {
+    // the ctx's interval: cleared on unmount and on unload (plan A12)
+    return maybePluginContext()?.setInterval(() => {
       const target = readPref<PaneTarget | null>(STORAGE_KEYS.paneTarget, null, isPaneTarget)
       const tab = readPref<string | null>(STORAGE_KEYS.tab, null, isText)
       if (target && target.at > lastAt.current) {
@@ -71,7 +73,6 @@ export function usePaneLink(handlers: PaneLinkHandlers): { noteTab: (tabId: stri
         ref.current.onTab(tab)
       }
     }, PANE_POLL_MS)
-    return () => clearInterval(id)
   }, [])
 
   return {

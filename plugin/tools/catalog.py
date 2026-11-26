@@ -14,7 +14,8 @@ Answer (JSON, for the model):
   text; an unexpected exception becomes ``internal`` (traceback only in the log). Never raises.
 
 No tool approves an unsubscription, resubscribes or runs the queue: the cleanup only **lists**,
-and approval is human (the app's Cleanup page or ``/tube faxina``).
+and approval is the owner's (the Cleanup section in Hermes Desktop, or ``/tube cleanup`` in the
+local Hermes CLI; a chat app only lists: plan B13).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from typing import Any, NamedTuple
 from tube_pkg import wiring
 from tube_pkg._id import PLUGIN_ID
 from tube_pkg.api._common import contract
+from tube_pkg.core import background
 from tube_pkg.core import types as T
 from tube_pkg.core.ai import NO_MODEL_MESSAGE, PROVIDER_UNAVAILABLE
 from tube_pkg.tools import _impl
@@ -67,8 +69,12 @@ TOOLS: tuple[ToolSpec, ...] = (
         description=(
             "Overview of the user's YouTube subscriptions: new videos per tab and folder, new "
             "videos from favorite channels, approved cancellations waiting, and whether the "
-            "browser extension is connected. Also starts an RSS check when one is due. Use first "
-            "when the user asks what is new on YouTube; then use tube_feed to list videos. "
+            "browser extension is connected. Side effects: starts the browser extension's own "
+            "server on this computer if it is not running (on 127.0.0.1, and also on the local "
+            "network when the user turned it on in Hermes Desktop), and starts an RSS check when "
+            "one is due. Also lists cron jobs left by blueprints of older versions, with how to "
+            "remove them. Use first when the user asks what is new on YouTube; then use tube_feed "
+            "to list videos. "
             f"Workflow and examples: load the skill {SKILL_NAME}."
         ),
         parameters=_params({}),
@@ -178,7 +184,8 @@ TOOLS: tuple[ToolSpec, ...] = (
             "Build and list the cleanup candidates (stale, ignored, off-profile channels) with "
             "reasons. Use when the user asks for a cleanup or which subscriptions to cancel. It "
             "never approves or cancels anything and you must never promise a cancellation: the "
-            "user approves in the app's Cleanup page or with /tube cleanup."
+            "user approves in the Cleanup section of HermesTube in Hermes Desktop or with /tube "
+            "cleanup in the Hermes CLI; a chat app only lists them."
         ),
         parameters=_params(
             {
@@ -195,8 +202,9 @@ TOOLS: tuple[ToolSpec, ...] = (
         description=(
             "Research YouTube for a topic (e.g. 'AI agents', 'rust for beginners') and return a "
             "preview of a theme tab: curated videos and seed channels. Use when the user asks "
-            "for a tab about a subject. Returns a preview only; nothing is applied or saved "
-            "until the user saves it in the app. Takes up to 90 s."
+            "for a tab about a subject. The preview is stored as a draft that expires after 7 "
+            "days unless the user saves it in the app; no tab is added and no channel is followed "
+            "until then. Takes up to 90 s and uses the AI model and YouTube searches."
         ),
         parameters=_params(
             {
@@ -336,7 +344,14 @@ def _run(name: str, args: Any, kwargs: Mapping[str, Any]) -> str:
         if not isinstance(args, Mapping):
             data = _fail("invalid", "Arguments must be a JSON object.")
         else:
-            data = _impl.RUNNERS[name](args, _impl.Call(kwargs))
+            # a background task tied to no database: a code generation swap stops it (a model
+            # answer is not waited for) and waits for it before closing the databases
+            with background.task(f"tool {name}"):
+                data = _impl.RUNNERS[name](args, _impl.Call(kwargs))
+    except background.Stopped:
+        # the same answer as any failure, without a traceback (asked again, the new code runs it)
+        logger.info("%s: tool %s stopped for a code reload", PLUGIN_ID, name)
+        data = _fail("internal", f"{name} failed with an internal error.")
     except T.TubeError as exc:
         details = exc.details if isinstance(exc.details, Mapping) else {}
         extra: dict[str, Any] = {"options": details.get("options")}

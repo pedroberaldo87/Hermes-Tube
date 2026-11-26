@@ -4,7 +4,8 @@
 // (code generated, waiting, connected, expired…) come through `initial` (fixed state), so the screenshot does not
 // depend on the collector's clock. Only the preview imports this file (outside the bundle).
 // Data: real channels and avatars from plugin/data/demo_channels.json; devices and numbers are illustrative.
-import type { ReactNode } from 'react'
+import { host } from '@hermes/plugin-sdk'
+import { type ReactNode, useEffect } from 'react'
 import type { Channel, Device, ExtensionBrowser, ExtensionSetupResult, ExtensionSetupStatus, StatusResponse } from '../../../shared/api-types'
 import { OnboardingDialog, type OnboardingSeed } from './index'
 import type { LinkItem } from './link'
@@ -80,11 +81,30 @@ function status(extra: Partial<StatusResponse> = {}): StatusResponse {
   }
 }
 
+/** Browser preferences as the plugin keeps them (the home options of the next round stay hidden). */
+const PREFS = { bar_position: 'left', only_favorites: false, home_enabled: false, home_replaces_youtube: false, updated_at: null }
+
 const REPORT = { channels: 40, folders: 6, tags: 0, tabs: 1, videos: 0, skipped: 0, warnings: [] }
 
-/** Empty backend of someone who just installed (no RPC: `pair.start` falls back to POST /pair/start). */
+/**
+ * `GET /network` as the 0.2.2 contract has it: the stored choice (`bind`), what the server listens on now
+ * (`listening`, null while it is down), whether a restart onto the stored choice is still to happen (`pending`), the
+ * private IPv4 addresses of this computer and why none can be served (`reason`). The default: this computer only.
+ */
+function network(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { bind: 'loopback', listening: 'loopback', pending: false, port: 47615, addresses: [{ address: '192.168.0.24' }], reason: '', ...extra }
+}
+
+/** Empty backend of someone who just installed (no RPC: `pair.start` falls back to POST /pair/start). The extension
+ * folder already holds the copy this plugin ships and the server listens on this computer only. */
 function base(extra: Scenario['rest'] = {}): Scenario['rest'] {
   return {
+    'GET /extension/setup': SHIPPED,
+    'GET /network': network(),
+    'POST /network': (req: { body?: unknown }) => {
+      const bind = (req.body as { bind?: string } | undefined)?.bind === 'local_network' ? 'local_network' : 'loopback'
+      return network({ bind, listening: bind })
+    },
     'GET /demo': { loaded: false },
     'GET /devices': { items: [] },
     'GET /channels': { items: [], total: 0 },
@@ -93,6 +113,9 @@ function base(extra: Scenario['rest'] = {}): Scenario['rest'] {
     'POST /demo/load': REPORT,
     'POST /demo/clear': REPORT,
     'POST /refresh': { result: 'started' },
+    // "In the browser" (shown with a paired browser)
+    'GET /prefs/browser': PREFS,
+    'PATCH /prefs/browser': (req: { body: unknown }) => ({ ...PREFS, ...(req.body as object), updated_at: nowS() }),
     ...extra
   }
 }
@@ -101,6 +124,101 @@ const RPC: Scenario['rpc'] = { 'runtime.describe': { capabilities: [] } }
 
 const show = (initial?: OnboardingSeed, step?: 'pair' | 'link' | 'demo') => () => (
   <OnboardingDialog onClose={() => undefined} initial={initial} step={step} />
+)
+
+/**
+ * Preview only: scrolls the dialog body so every `part` is in view, with "Connected browsers" (the section that holds
+ * it) from its top when it fits; the product still opens at the top. At the narrow width that section sits below the
+ * fold. The screenshot collector walks every inner scroller and puts it back at the top before the shot, so with
+ * `&shot=1` the body is scrolled again each time it comes to rest at the top; in the interactive preview, only once,
+ * when the part first shows.
+ */
+function ScrolledTo({ part, children }: { part: string; children: ReactNode }) {
+  useEffect(() => {
+    const shot = document.documentElement.dataset.previewShot === 'true'
+    let body: HTMLElement | null = null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const place = (): boolean => {
+      const targets = [...document.querySelectorAll<HTMLElement>(`[data-part="${part}"]`)]
+      // a part inside a folded section ("Connect another way") is shown unfolded, as after the click
+      for (const t of targets) {
+        const fold = t.closest('details')
+        if (fold && !fold.open) fold.open = true
+      }
+      const scroller = targets[0]?.closest<HTMLElement>('[data-part="dialog-body"]')
+      if (!targets.length || !scroller) return false
+      const box = scroller.getBoundingClientRect()
+      const top = Math.min(...targets.map((t) => t.getBoundingClientRect().top))
+      const bottom = Math.max(...targets.map((t) => t.getBoundingClientRect().bottom))
+      if (top < box.top || bottom > box.bottom) {
+        const section = targets[0].closest<HTMLElement>('[data-part="devices"]') ?? targets[0]
+        const from = section.getBoundingClientRect().top
+        // the section's top, unless that leaves the last part below the fold
+        const by = bottom - from + 24 <= box.height ? from - box.top - 12 : bottom - box.bottom + 12
+        scroller.scrollTop += by
+      }
+      if (shot && body !== scroller) {
+        body?.removeEventListener('scroll', onScroll)
+        body = scroller
+        body.addEventListener('scroll', onScroll)
+      }
+      return true
+    }
+    function onScroll() {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        if (body && body.scrollTop === 0) place()
+      }, 250)
+    }
+    const watch = new MutationObserver(() => {
+      if (place()) watch.disconnect()
+    })
+    if (!place()) watch.observe(document.body, { childList: true, subtree: true })
+    return () => {
+      watch.disconnect()
+      clearTimeout(timer)
+      body?.removeEventListener('scroll', onScroll)
+    }
+  }, [part])
+  return <>{children}</>
+}
+
+/**
+ * Preview only: the window is connected to the Hermes of another computer (\"Studio\" in the Desktop's connection list),
+ * as `useGatewayPlace()` reads it. Set before the dialog's first render and taken back when the scenario unmounts.
+ */
+function OtherComputer({ children }: { children: ReactNode }) {
+  // defined on the preview host as the Desktop would (no cast over the typed host: test/sdk-floor.test.ts)
+  Object.defineProperty(host, 'connections', {
+    configurable: true,
+    writable: true,
+    value: () =>
+      Promise.resolve([
+        { id: 'local', kind: 'local', label: 'This device', primary: false, tokenSet: false, tokenPreview: null },
+        { id: 'studio', kind: 'remote', label: 'Studio', url: 'https://192.168.0.24:9443', primary: true, tokenSet: true, tokenPreview: null }
+      ])
+  })
+  useEffect(
+    () => () => {
+      Reflect.deleteProperty(host, 'connections')
+    },
+    []
+  )
+  return <>{children}</>
+}
+
+const showRemote = (part: string, initial?: OnboardingSeed) => () => (
+  <OtherComputer>
+    <ScrolledTo part={part}>
+      <OnboardingDialog onClose={() => undefined} initial={initial} />
+    </ScrolledTo>
+  </OtherComputer>
+)
+
+const showAt = (part: string, initial?: OnboardingSeed) => () => (
+  <ScrolledTo part={part}>
+    <OnboardingDialog onClose={() => undefined} initial={initial} />
+  </ScrolledTo>
 )
 
 const waitingSeed = (leftS: number): OnboardingSeed => ({
@@ -144,6 +262,38 @@ const SETUP_RESULT: ExtensionSetupResult = {
   browser: CHROME_BROWSER
 }
 
+const OPERA_BROWSER: ExtensionBrowser = { ...CHROME_BROWSER, key: 'opera', name: 'Opera', extensions_url: 'opera://extensions/' }
+const OPERA_RESULT: ExtensionSetupResult = { ...SETUP_RESULT, browser: OPERA_BROWSER }
+
+/** The folder already holds the extension this plugin ships (what the connected browsers are compared with). */
+const SHIPPED = setupStatus({ state: 'installed', bundled_version: '0.2.0', installed_version: '0.2.0' })
+
+/** The folder still holds an older copy than the one this plugin ships: "Update the files" is still to do. */
+const FOLDER_OLDER = setupStatus({ state: 'update_available', bundled_version: '0.2.0', installed_version: '0.1.9' })
+
+/** "Update the files" answered: the folder now holds 0.2.0; the browser still has to reload it. */
+const UPDATED_RESULT: ExtensionSetupResult = { ...SETUP_RESULT, action: 'updated', version: '0.2.0' }
+
+/** How long the "reloaded" scenario's browser keeps reporting the older version (under one poll of the list). */
+export const RELOAD_AFTER_MS = 1_000
+
+/**
+ * A browser that was on an older copy when the files were written and reports the new version `ms` later: the only
+ * thing the setup part takes as a Reload. The clock starts at the first read and again after the list was left alone
+ * for a while (the scenario was closed and opened again).
+ */
+function reloadedAfter(ms: number): () => { items: Device[] } {
+  let first = 0
+  let last = 0
+  return () => {
+    const now = Date.now()
+    if (!first || now - last > IDLE_RESET_MS) first = now
+    last = now
+    return { items: [{ ...CHROME, ext_version: now - first < ms ? '0.1.9' : '0.2.0' }] }
+  }
+}
+const IDLE_RESET_MS = 5_000
+
 /** The pairing step as most people first see it: the setup part, the live code and one older browser. */
 const setupSeed = (extra: Partial<PairState> = {}): OnboardingSeed => {
   const seed = waitingSeed(287)
@@ -186,11 +336,74 @@ export const scenarios: Scenario[] = [
     title: 'Welcome · with devices and the demo loaded',
     widths: WIDTHS,
     rest: base({
+      'GET /extension/setup': SHIPPED,
       'GET /demo': { loaded: true },
       'GET /devices': { items: [CHROME, device('dev_0', 'Brave — Linux', 40 * 86400, 3 * 86400)] }
     }),
     rpc: RPC,
     render: show()
+  },
+  {
+    id: 'onboarding-browser-prefs',
+    title: 'Welcome · "In the browser": the bar docked on the right, only favorites on',
+    widths: WIDTHS,
+    rest: base({
+      'GET /extension/setup': SHIPPED,
+      'GET /devices': { items: [CHROME] },
+      'GET /prefs/browser': { ...PREFS, bar_position: 'right', only_favorites: true, updated_at: nowS() - 600 }
+    }),
+    rpc: RPC,
+    render: show()
+  },
+  {
+    id: 'onboarding-browser-prefs-error',
+    title: 'Welcome · "In the browser" could not be read (retry)',
+    widths: WIDTHS,
+    rest: base({
+      'GET /extension/setup': SHIPPED,
+      'GET /devices': { items: [CHROME] },
+      'GET /prefs/browser': () => {
+        throw { code: 'internal', message: 'database is locked' }
+      }
+    }),
+    rpc: RPC,
+    render: show()
+  },
+  {
+    id: 'onboarding-browser-prefs-restart',
+    title: 'Welcome · "In the browser" after an update with Hermes open (restart Hermes)',
+    widths: WIDTHS,
+    rest: base({
+      'GET /extension/setup': SHIPPED,
+      'GET /devices': { items: [CHROME] },
+      'GET /prefs/browser': () => {
+        throw { code: 'not_found', message: 'unknown route' }
+      }
+    }),
+    rpc: RPC,
+    render: showAt('browser-prefs-restart')
+  },
+  {
+    id: 'onboarding-devices-outdated',
+    title: 'Welcome · a browser runs an older extension, another does not report its version',
+    widths: WIDTHS,
+    rest: base({
+      'GET /devices': { items: [{ ...CHROME, ext_version: '0.1.9' }, { ...device('dev_0', 'Brave — Linux', 40 * 86400, 3 * 86400), ext_version: null }] },
+      'GET /extension/setup': FOLDER_OLDER
+    }),
+    rpc: RPC,
+    render: showAt('device-outdated')
+  },
+  {
+    id: 'onboarding-devices-reload-left',
+    title: 'Welcome · the files are updated, the browser has not loaded them yet: only Reload is left',
+    widths: WIDTHS,
+    rest: base({
+      'GET /devices': { items: [{ ...CHROME, ext_version: '0.1.9' }] },
+      'GET /extension/setup': SHIPPED
+    }),
+    rpc: RPC,
+    render: showAt('device-outdated')
   },
   {
     id: 'onboarding-devices-error',
@@ -274,6 +487,90 @@ export const scenarios: Scenario[] = [
     rpc: RPC,
     render: show(waitingSeed(212))
   },
+  // "Another computer" (GET /network): one scenario per state of the 0.2.2 contract, the section unfolded and in view
+  {
+    id: 'pair-network-off',
+    title: 'Pairing · another computer: off (this computer only), the default',
+    widths: WIDTHS,
+    rest: base(),
+    rpc: RPC,
+    render: showAt('pair-network', waitingSeed(287))
+  },
+  {
+    id: 'pair-network-on',
+    title: 'Pairing · another computer: on, with the addresses another computer dials',
+    widths: WIDTHS,
+    rest: base({
+      'GET /network': network({ bind: 'local_network', listening: 'local_network', addresses: [{ address: '192.168.0.24' }, { address: '10.0.0.7' }] })
+    }),
+    rpc: RPC,
+    render: showAt('pair-network', waitingSeed(287))
+  },
+  {
+    id: 'pair-network-pending',
+    title: 'Pairing · another computer: turned on, the extension server has not restarted on it yet (pending)',
+    widths: WIDTHS,
+    rest: base({ 'GET /network': network({ bind: 'local_network', listening: 'loopback', pending: true }) }),
+    rpc: RPC,
+    render: showAt('pair-network', waitingSeed(287))
+  },
+  {
+    id: 'pair-network-wsl',
+    title: 'Pairing · another computer: on inside WSL (no address another computer can reach)',
+    widths: WIDTHS,
+    rest: base({ 'GET /network': network({ bind: 'local_network', listening: 'local_network', addresses: [], reason: 'wsl' }) }),
+    rpc: RPC,
+    render: showAt('pair-network', waitingSeed(287))
+  },
+  {
+    id: 'pair-network-missing',
+    title: 'Pairing · another computer: this Hermes does not know GET /network yet (updated with Hermes open)',
+    widths: WIDTHS,
+    rest: base({
+      'GET /network': () => {
+        throw { code: 'not_found', message: 'unknown route' }
+      }
+    }),
+    rpc: RPC,
+    render: showAt('pair-network', waitingSeed(287))
+  },
+  // the window connected to the Hermes of another computer: the code, the addresses and the download, that Hermes's own
+  {
+    id: 'pair-remote',
+    title: 'Pairing · window connected to the Hermes of another computer: the code, the addresses, "Download the extension"',
+    widths: WIDTHS,
+    rest: base({
+      'GET /network': network({ bind: 'local_network', listening: 'local_network', addresses: [{ address: '192.168.0.24' }] }),
+      'GET /status': status({ desktop_build: { version: '0.2.2', build: '' } })
+    }),
+    rpc: RPC,
+    render: showRemote('pair-remote', waitingSeed(287))
+  },
+  {
+    id: 'pair-remote-update',
+    title: 'Pairing · window connected to another computer, a browser on an older extension: "Download the new version"',
+    widths: WIDTHS,
+    rest: base({
+      'GET /network': network({ bind: 'local_network', listening: 'local_network', addresses: [{ address: '192.168.0.24' }] }),
+      'GET /status': status({ desktop_build: { version: '0.2.2', build: '' } }),
+      'GET /devices': { items: [{ ...device('dev_9', 'Chrome — macOS', 6 * 86400, 120), ext_version: '0.2.1' }] }
+    }),
+    rpc: RPC,
+    render: showRemote('pair-remote-update', waitingSeed(287))
+  },
+  {
+    id: 'onboarding-devices-network-on',
+    title: 'Welcome · Connected browsers with "Another computer" on: the state and Turn off',
+    widths: WIDTHS,
+    rest: base({
+      'GET /extension/setup': SHIPPED,
+      'GET /demo': { loaded: true },
+      'GET /network': network({ bind: 'local_network', listening: 'local_network' }),
+      'GET /devices': { items: [CHROME, device('dev_0', 'Brave — Linux', 40 * 86400, 3 * 86400)] }
+    }),
+    rpc: RPC,
+    render: showAt('devices-network')
+  },
   {
     id: 'onboarding-setup-offer',
     title: 'Pairing · "Set up the extension" offered next to the code',
@@ -281,6 +578,34 @@ export const scenarios: Scenario[] = [
     rest: base({ 'GET /extension/setup': setupStatus(), 'POST /extension/setup': SETUP_RESULT }),
     rpc: RPC,
     render: show(setupSeed())
+  },
+  {
+    id: 'onboarding-setup-guide',
+    title: 'Pairing · after the first click: the steps with where to click (Developer mode); nothing opened yet',
+    widths: WIDTHS,
+    rest: base({ 'GET /extension/setup': setupStatus(), 'POST /extension/setup': SETUP_RESULT }),
+    rpc: RPC,
+    render: show(setupSeed({ setupShown: true }))
+  },
+  {
+    id: 'onboarding-setup-guide-drag',
+    title: 'Pairing · after the first click, the person moved to the drag step (where to drop the folder)',
+    widths: WIDTHS,
+    rest: base({ 'GET /extension/setup': setupStatus(), 'POST /extension/setup': SETUP_RESULT }),
+    rpc: RPC,
+    render: show(setupSeed({ setupShown: true, setupGesture: 'drag' }))
+  },
+  {
+    id: 'onboarding-setup-update-guide',
+    title: 'Pairing · "Update the extension" clicked once: where Reload is, then "Update and open Google Chrome"',
+    widths: WIDTHS,
+    rest: base({
+      'GET /extension/setup': setupStatus({ state: 'update_available', installed_version: '0.1.0', bundled_version: '0.2.0' }),
+      'POST /extension/setup': UPDATED_RESULT,
+      'GET /devices': { items: [{ ...CHROME, ext_version: '0.1.0' }] }
+    }),
+    rpc: RPC,
+    render: show(setupSeed({ setupShown: true }))
   },
   {
     id: 'onboarding-setup-ready',
@@ -296,11 +621,62 @@ export const scenarios: Scenario[] = [
   },
   {
     id: 'onboarding-setup-done',
-    title: 'Pairing · after "Set up the extension" (the browser gestures left)',
+    title: 'Pairing · after "Set up the extension" (the browser gestures left; where the Developer mode switch is)',
     widths: WIDTHS,
     rest: base({ 'GET /extension/setup': setupStatus({ state: 'installed', installed_version: '0.1.0' }), 'POST /extension/setup': SETUP_RESULT }),
     rpc: RPC,
     render: show(setupSeed({ setup: SETUP_RESULT }))
+  },
+  {
+    id: 'onboarding-setup-done-drag',
+    title: 'Pairing · after "Set up the extension", second gesture: drag the folder (where to drop it)',
+    widths: WIDTHS,
+    rest: base({ 'GET /extension/setup': setupStatus({ state: 'installed', installed_version: '0.1.0' }), 'POST /extension/setup': SETUP_RESULT }),
+    rpc: RPC,
+    render: show(setupSeed({ setup: SETUP_RESULT, setupGesture: 'drag' }))
+  },
+  {
+    id: 'onboarding-setup-done-opera',
+    title: 'Pairing · after "Set up the extension" in Opera (its own button names in the drawing)',
+    widths: WIDTHS,
+    rest: base({
+      'GET /extension/setup': setupStatus({ state: 'installed', installed_version: '0.1.0', browsers: [OPERA_BROWSER] }),
+      'POST /extension/setup': OPERA_RESULT
+    }),
+    rpc: RPC,
+    render: show(setupSeed({ setup: OPERA_RESULT }))
+  },
+  {
+    id: 'onboarding-setup-done-code',
+    title: 'Pairing · the extension asked for the code (it moved to the code step by itself; the code stands out)',
+    widths: WIDTHS,
+    rest: base({ 'GET /extension/setup': setupStatus({ state: 'installed', installed_version: '0.1.0' }), 'POST /extension/setup': SETUP_RESULT }),
+    rpc: RPC,
+    render: show(setupSeed({ setup: SETUP_RESULT, setupGesture: 'code' }))
+  },
+  {
+    id: 'onboarding-setup-updated-waiting',
+    title: 'Pairing · after "Update the files": Reload not seen yet (the browser still reports the older version; where Reload is)',
+    widths: WIDTHS,
+    rest: base({
+      'GET /extension/setup': SHIPPED,
+      'POST /extension/setup': UPDATED_RESULT,
+      'GET /devices': { items: [{ ...CHROME, ext_version: '0.1.9' }] }
+    }),
+    rpc: RPC,
+    render: show(setupSeed({ setup: UPDATED_RESULT }))
+  },
+  {
+    id: 'onboarding-setup-updated-reloaded',
+    title: 'Pairing · after "Update the files": the browser reports the new version ("Extension updated", waits for OK)',
+    widths: WIDTHS,
+    rest: base({
+      'GET /extension/setup': SHIPPED,
+      'POST /extension/setup': UPDATED_RESULT,
+      'GET /devices': reloadedAfter(RELOAD_AFTER_MS)
+    }),
+    rpc: RPC,
+    render: show(setupSeed({ setup: UPDATED_RESULT }))
   },
   {
     id: 'onboarding-setup-manual',

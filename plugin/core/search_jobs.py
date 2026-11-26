@@ -6,9 +6,12 @@
    ``expires_at = created_at + min(timeout, 15 s)``. ``ExtState.search_pending`` and ``/status``
    count the unexpired ``pending`` rows straight from the table.
 2. **One** wait window for the whole batch — and none if no device showed up in 60 s
-   (``DeviceAuth.any_seen_within``) or the extension server is down (``ext_endpoint_up``): then
-   the jobs are born ``expired`` (record only; nothing to hand out). The window closes early once
-   every job in the batch has settled (``done``/``failed``).
+   (``DeviceAuth.any_seen_within``), the extension server is down (``ext_endpoint_up``) or there
+   is no proof that the extension executes searches (no device fetched ``GET /ext/search-jobs``
+   in ``SEARCH_EXECUTOR_WINDOW_S``; ``claim`` stores that instant in ``meta``): then the jobs are
+   born ``expired`` (record only; nothing to hand out). A paired browser alone is not proof: an
+   extension without a search executor would make every batch wait the full window for nothing.
+   The window closes early once every job in the batch has settled (``done``/``failed``).
 3. Atomic close: whatever did not arrive becomes ``expired`` (late result → ``Conflict``, nothing
    written) and the batch is read in a single transaction.
 4. Whatever is missing goes to the host (``YouTubeClient.search``), at most ``HOST_WORKERS`` in
@@ -45,6 +48,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from tube_pkg.core import background
 from tube_pkg.core import types as T
 
 logger = logging.getLogger(__name__)
@@ -59,6 +63,9 @@ caller's 90 s (``theme_expand`` + searches + ``theme_curate``)."""
 MAX_QUERY_CHARS = 200
 CLAIM_MAX = 8
 """Cap for the ``limit`` of ``GET /ext/search-jobs`` (api.yaml: 1..8, default 4)."""
+META_SEARCH_POLL_AT = "ext_search_poll_at"
+"""``meta``: last instant (s) a device fetched ``GET /ext/search-jobs`` (``claim``), with or
+without jobs. The proof that the extension executes searches (``SEARCH_EXECUTOR_WINDOW_S``)."""
 
 MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 """Cap for the extension payload (search ``ytInitialData`` ≈ 0.85 MB; HTML page ≈ 1.7 MB)."""
@@ -366,6 +373,8 @@ class SearcherImpl:
     # ------------------------------------------------------------------ extension reachable?
 
     def _extension_reachable(self) -> bool:
+        """Worth waiting for the extension: a device online, the server up and proof that the
+        extension executes searches. Any doubt → do not wait (the host covers everything)."""
         try:
             if not self.devices.any_seen_within(T.DEVICE_ONLINE_WINDOW_S):
                 return False
@@ -373,10 +382,38 @@ class SearcherImpl:
             logger.debug("any_seen_within failed", exc_info=True)
             return False
         try:
-            return bool(self.ext_endpoint_up())
+            if not self.ext_endpoint_up():
+                return False
         except Exception:  # noqa: BLE001
             logger.debug("ext_endpoint_up failed", exc_info=True)
             return False
+        return self._executor_seen()
+
+    def _executor_seen(self) -> bool:
+        """Some device fetched ``GET /ext/search-jobs`` within ``SEARCH_EXECUTOR_WINDOW_S``."""
+        try:
+            row = self.db.query_one("SELECT value FROM meta WHERE key = ?", (META_SEARCH_POLL_AT,))
+            seen = int(row["value"]) if row is not None and row["value"] is not None else None
+        except Exception:  # noqa: BLE001 — unreadable or database busy: no proof
+            logger.debug("reading the search poll mark failed", exc_info=True)
+            return False
+        if seen is None:
+            return False
+        now = self._now()
+        return now - T.SEARCH_EXECUTOR_WINDOW_S <= seen <= now + T.SEARCH_EXECUTOR_WINDOW_S
+
+    def _mark_executor(self) -> None:
+        """Best effort: stores now as the last search-jobs poll (failure only loses the proof)."""
+        now = str(self._now())
+        try:
+            self.db.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+                " WHERE meta.value IS NOT excluded.value",
+                (META_SEARCH_POLL_AT, now),
+            )
+        except Exception:  # noqa: BLE001 — a busy database never fails the poll
+            logger.debug("storing the search poll mark failed", exc_info=True)
 
     # ------------------------------------------------------------------ jobs
 
@@ -444,6 +481,8 @@ class SearcherImpl:
             remaining = deadline - self._monotonic()
             if remaining <= 0 or self._now() >= expires_at:
                 return
+            if background.stopped():
+                return  # a code reload stops the task this search runs in (checked by the caller)
             self._sleep(min(POLL_S, remaining))
 
     def _close_batch(self, batch_id: str) -> list[Mapping[str, Any]]:
@@ -499,7 +538,8 @@ class SearcherImpl:
                 ctx = contextvars.copy_context()
                 fut = pool.submit(ctx.run, self._host_one, slot.query, slot.order, stop)
                 futures[fut] = slot
-            done, _ = concurrent.futures.wait(futures, timeout=budget)
+            # also returns at once when a code reload stops the task this search runs in
+            done = background.wait_done(futures, timeout=budget)
             for fut, slot in futures.items():
                 if fut in done and fut.exception() is None:
                     hits, error = fut.result()
@@ -571,8 +611,10 @@ class SearcherImpl:
                     slot.hits = tuple(hits_from_payload(row["payload"]))
                     slot.via = T.SearchVia.extension
                     slot.settled = True
+        background.check()  # stopped by a code reload while waiting for the extension
         missing = [slot for slot in unique if not slot.settled]
         rate_limited = self._run_host(missing)
+        background.check()
         self.stats["rate_limited"] = rate_limited
 
         seen: set[str] = set()
@@ -625,9 +667,12 @@ class SearcherImpl:
 
     def claim(self, device_id: str, limit: int = 4) -> list[T.SearchJob]:
         """Unexpired ``pending`` → ``claimed`` by *device_id*, oldest first. Atomic
-        (``BEGIN IMMEDIATE``): two devices never get the same job."""
+        (``BEGIN IMMEDIATE``): two devices never get the same job. Every call, even one that
+        finds nothing, is the proof that the extension executes searches
+        (``META_SEARCH_POLL_AT``)."""
         if not isinstance(device_id, str) or not device_id:
             raise T.ValidationError("missing device")
+        self._mark_executor()
         try:
             limit = int(limit)
         except (TypeError, ValueError):
@@ -758,6 +803,7 @@ __all__ = [
     "MAX_PAYLOAD_BYTES",
     "MAX_PAYLOAD_DEPTH",
     "MAX_PAYLOAD_NODES",
+    "META_SEARCH_POLL_AT",
     "SearcherImpl",
     "build",
     "hits_from_payload",

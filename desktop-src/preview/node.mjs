@@ -21,6 +21,8 @@ export const DEFAULT_OUTDIR = join(process.env.TMPDIR || tmpdir(), 'preview')
 export const SHOTS_DIR = join(REPO_ROOT, 'docs', 'design', 'shots')
 export const WIDTHS = [360, 900, 1440]
 export const THEMES = ['light', 'dark']
+/** Languages of the screenshots: English first (the default; its files keep the plain name), pt-BR on request. */
+export const LANGS = ['en']
 /** Name of the scenario file the collector discovers (outside preview/). */
 export const SCENARIO_FILE = 'preview.scenarios.tsx'
 
@@ -195,6 +197,9 @@ export function runPreviewBuild() {
 // ------------------------------------------------------------------ browser
 
 /** Is Playwright's Chromium installed? (the screenshot tests skip without it) */
+/** the app's real CSS (ref/hermes-desktop/host-compiled.css, git-ignored) is in this checkout */
+export const hostCssAvailable = () => existsSync(HOST_CSS)
+
 export function chromiumAvailable() {
   try {
     const require = createRequire(import.meta.url)
@@ -207,7 +212,7 @@ export function chromiumAvailable() {
 }
 
 /** URL of a preview page: composition (`home`) or scenario (`real-<id>`). */
-function pageUrl(outdir, view, theme, lang = 'pt') {
+function pageUrl(outdir, view, theme, lang = 'en') {
   const base = pathToFileURL(join(outdir, 'index.html')).href
   const target = view.startsWith('real-') ? `scenario=${encodeURIComponent(view.slice(5))}` : `view=${view}`
   return `${base}?${target}&theme=${theme}&lang=${lang}&shot=1`
@@ -292,7 +297,8 @@ function auditPage({ prefix, view }) {
     weights: [],
     accent: { misuse: [], primaryButtons: 0 },
     iconAlign: [],
-    missing: []
+    missing: [],
+    ellipsized: []
   }
   // only drawn images (an avatar hidden by CSS — e.g. compact card — does not load and does not count)
   const shown = (i) => i.getClientRects().length > 0
@@ -313,16 +319,22 @@ function auditPage({ prefix, view }) {
     const cls = [...el.classList].find((c) => c.startsWith(prefix)) ?? el.tagName.toLowerCase()
     return `${cls.replace(prefix, '')} "${(el.textContent || '').trim().slice(0, 40)}"`
   }
+  // read by screen readers, not drawn (the kit's `sr` and every screen's own 1 px clipped box)
+  const visuallyHidden = (el, r, cs) => (r.width <= 1 && r.height <= 1) || cs.clipPath === 'inset(50%)' || /^rect\(0(px)?,? 0(px)?,? 0(px)?,? 0(px)?\)$/.test(cs.clip)
   for (const el of kit) {
     const r = el.getBoundingClientRect()
     if (r.width === 0 || r.height === 0) continue
+    const cs = getComputedStyle(el)
+    if (visuallyHidden(el, r, cs)) continue
     // decorative layer that bleeds on purpose (e.g. the stage's blurred background): clipped by its own wrapper
     if (el.closest('[data-bleed]')) continue
     if (r.right > vw + 1 && !el.closest(`.${prefix}tabbar-scroll`)) out.offscreen.push(label(el))
-    const cs = getComputedStyle(el)
     const clips = cs.overflowX === 'hidden' || cs.overflow === 'hidden'
     if (clips && el.scrollWidth > el.clientWidth + 1 && cs.textOverflow !== 'ellipsis' && cs.webkitLineClamp === 'none' && !el.matches(`.${prefix}sr, .${prefix}thumb, .${prefix}thumb *, .${prefix}tabbar-scroll, .${prefix}sgroup, .${prefix}count, .${prefix}avatar, [data-skeleton] *`))
       out.clipped.push(label(el))
+    // text cut on purpose ("…" or a line clamp): not a problem, but measured (a screen can promise none)
+    else if (clips && ((cs.textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth + 1) || (cs.webkitLineClamp !== 'none' && el.scrollHeight > el.clientHeight + 1)))
+      out.ellipsized.push(label(el))
   }
   // contrast: the kit's text leaves against the effective background
   const parse = (s) => {
@@ -509,30 +521,37 @@ export function issuesOf(r) {
   ].filter(Boolean)
 }
 
-/** Takes the screenshots (light/dark × widths × compositions/scenarios) and audits each one. */
-export async function takeShots({ outdir = DEFAULT_OUTDIR, views, widths = WIDTHS, widthsFor, themes = THEMES, shotsDir = SHOTS_DIR, prefix, writeReport = true }) {
+/** File of a screenshot: `<view>.<theme>.<width>.jpg` in English, `<view>.<theme>.<width>.<lang>.jpg` otherwise. */
+export const shotFile = (view, theme, width, lang = 'en') => `${view}.${theme}.${width}${lang === 'en' ? '' : `.${lang}`}.jpg`
+
+/** Takes the screenshots (languages × light/dark × widths × compositions/scenarios) and audits each one; `onShot`
+ * gets each entry as soon as it is taken (long runs print as they go). */
+export async function takeShots({ outdir = DEFAULT_OUTDIR, views, widths = WIDTHS, widthsFor, themes = THEMES, langs = LANGS, shotsDir = SHOTS_DIR, prefix, writeReport = true, onShot }) {
   const { chromium } = await import('playwright')
   mkdirSync(shotsDir, { recursive: true })
   const browser = await chromium.launch()
   const report = []
   try {
     for (const view of views)
-      for (const theme of themes)
-        for (const width of widthsFor?.(view) ?? widths) {
-          const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 1 })
-          const errors = []
-          page.on('pageerror', (e) => errors.push(String(e)))
-          await page.goto(pageUrl(outdir, view, theme))
-          await settle(page)
-          if (view.startsWith('home')) await page.locator('[role="gridcell"]').nth(1).hover().catch(() => undefined)
-          await page.waitForTimeout(view.startsWith('real-') ? 700 : 500)
-          const audit = await page.evaluate(auditPage, { prefix, view })
-          // JPEG q85: thumbnails are photos; a full-page PNG went over 1 MB per screenshot
-          const file = `${view}.${theme}.${width}.jpg`
-          await page.screenshot({ path: join(shotsDir, file), fullPage: true, type: 'jpeg', quality: 85 })
-          report.push({ file, view, theme, width, errors, ...audit })
-          await page.close()
-        }
+      for (const lang of langs)
+        for (const theme of themes)
+          for (const width of widthsFor?.(view) ?? widths) {
+            const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 1 })
+            const errors = []
+            page.on('pageerror', (e) => errors.push(String(e)))
+            await page.goto(pageUrl(outdir, view, theme, lang))
+            await settle(page)
+            if (view.startsWith('home')) await page.locator('[role="gridcell"]').nth(1).hover().catch(() => undefined)
+            await page.waitForTimeout(view.startsWith('real-') ? 700 : 500)
+            const audit = await page.evaluate(auditPage, { prefix, view })
+            // JPEG q85: thumbnails are photos; a full-page PNG went over 1 MB per screenshot
+            const file = shotFile(view, theme, width, lang)
+            await page.screenshot({ path: join(shotsDir, file), fullPage: true, type: 'jpeg', quality: 85 })
+            const entry = { file, view, lang, theme, width, errors, ...audit }
+            report.push(entry)
+            onShot?.(entry)
+            await page.close()
+          }
   } finally {
     await browser.close()
   }

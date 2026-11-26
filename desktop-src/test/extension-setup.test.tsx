@@ -1,5 +1,6 @@
 // "Set up the extension" in the pairing dialog: the button asks the plugin backend to copy the bundled
-// extension into a folder and open Chrome (POST /extension/setup, only on a click); the screen then shows the
+// extension into a folder and open Chrome (POST /extension/setup, only on the second click: the first one shows the
+// steps); the screen then shows the
 // gestures Chrome still needs, numbered, with the folder path to copy; update, a folder that is not ours,
 // Chrome not opened (and Hermes on another computer), an older backend without the route, the screen moving
 // on by itself once the browser pairs, and both languages.
@@ -18,7 +19,7 @@ import { LIVE_POLL_MS } from '../dialogs/onboarding/model'
 import { ExtensionSetup } from '../dialogs/onboarding/setup'
 import { ASK_ATTEMPTS, ASK_RETRY_MS, buildHermesRequest, flatpakAccessCommand } from '../dialogs/onboarding/setup-request'
 import { setPluginContext } from '../lib/ctx'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { $windowVisible } from '../lib/status'
 import enJson from '../locales/en/onboarding.json'
 import ptJson from '../locales/pt-BR/onboarding.json'
@@ -114,6 +115,11 @@ const posts = () => sdkMock.restCalls.filter((c) => String(c.opts?.method ?? 'GE
 const $ = (root: ParentNode, sel: string) => root.querySelector(sel)
 const $$ = (root: ParentNode, sel: string) => [...root.querySelectorAll(sel)]
 const setupButton = (root: ParentNode) => $(root, '[data-part="ext-setup-action"]')
+/** The two clicks: the first shows the steps, the second writes the folder and opens the browser. */
+const setUp = (root: ParentNode) => {
+  click(setupButton(root))
+  click($(root, '[data-part="ext-setup-go"]'))
+}
 const stepStatuses = (root: ParentNode) => $$(root, '[data-part="ext-setup"] [data-part="steps"] li').map((li) => li.getAttribute('data-status'))
 
 const hostAny = host as unknown as Record<string, unknown>
@@ -153,8 +159,8 @@ describe('set up the extension', () => {
     backend({ 'GET /extension/setup': statusOf(), 'POST /extension/setup': () => gate.then(() => resultOf()) })
     const view = render(<ExtensionSetup connected={false} />)
     await flush(10)
-    click(setupButton(view.container))
-    click(setupButton(view.container)) // a second click while busy does not send another request
+    setUp(view.container)
+    click($(view.container, '[data-part="ext-setup-go"]')) // a second click while busy does not send another request
     await flush(5)
     expect(posts()).toBe(1)
     release()
@@ -177,19 +183,19 @@ describe('set up the extension', () => {
     expect(view.text()).not.toContain(L('pair.setup.not_opened_title', { browser: 'Google Chrome' }))
   })
 
-  it('Chrome did not open: says so, the address can be copied, and Hermes-on-another-computer is explained', async () => {
+  it('Chrome did not open: says so, and the address can be copied', async () => {
     backend({
       'GET /extension/setup': statusOf(),
       'POST /extension/setup': resultOf({ opened: { extensions_page: false, folder: false }, open_problem: 'no_display' })
     })
     const view = render(<ExtensionSetup connected={false} />)
     await flush(10)
-    click(setupButton(view.container))
+    setUp(view.container)
     await flush(10)
     const banner = $(view.container, '[data-part="ext-setup-not-opened"]')!
     expect(banner.textContent).toContain(L('pair.setup.not_opened_title', { browser: 'Google Chrome' }))
     expect(banner.textContent).toContain(L('pair.setup.problem.no_display', { browser: 'Google Chrome' }))
-    expect(banner.textContent).toContain(L('pair.setup.other_computer'))
+    expect(banner.textContent).not.toMatch(/another computer/i)
     expect($(banner, '[data-slot="copy-button"]')?.getAttribute('data-text')).toBe('chrome://extensions/')
     // the path is still there to copy
     expect($(view.container, '[data-part="ext-setup-path-copy"] [data-slot="copy-button"]')?.getAttribute('data-text')).toBe(PATH)
@@ -205,7 +211,7 @@ describe('set up the extension', () => {
     expect(view.text()).toContain(L('pair.setup.update_title'))
     expect(view.text()).toContain(L('pair.setup.update_desc', { version: '0.2.0' }))
     expect(setupButton(view.container)?.textContent).toContain(L('pair.setup.update_action'))
-    click(setupButton(view.container))
+    setUp(view.container)
     await flush(10)
     const steps = $$(view.container, '[data-part="ext-setup"] [data-part="steps"] li')
     expect(steps).toHaveLength(2)
@@ -223,9 +229,11 @@ describe('set up the extension', () => {
     expect(view.text()).toContain(L('pair.setup.ready_title'))
     expect($(root, '[data-part="ext-setup-path"]')?.textContent).toBe(PATH)
     expect(setupButton(view.container)?.textContent).toContain(L('pair.setup.reopen'))
+    // the folder is there: one click opens the Extensions page (only the page)
     click(setupButton(view.container))
     await flush(10)
     expect(posts()).toBe(1)
+    expect(postBodies()).toEqual([{ browser: 'chrome', open_folder: false }])
     expect(root.getAttribute('data-phase')).toBe('done')
   })
 
@@ -257,7 +265,7 @@ describe('set up the extension', () => {
     })
     const view = render(<ExtensionSetup connected={false} />)
     await flush(10)
-    click(setupButton(view.container))
+    setUp(view.container)
     await flush(10)
     expect(view.text()).toContain(L('pair.setup.error_title'))
     expect(view.text()).not.toContain('/secret/path')
@@ -283,26 +291,47 @@ describe('set up the extension', () => {
     expect(setupButton(view.container)).toBeNull()
   })
 
-  it('Hermes on another computer (remote connection): says where the button acts', async () => {
+  it('a window connected to a Hermes on another computer: one notice, no button, no download, no link', async () => {
     hostAny.activeConnectionId = () => 'conn-2'
     hostAny.connections = () => Promise.resolve([{ id: 'conn-2', kind: 'remote', label: 'Studio Mac', primary: false, tokenSet: true, tokenPreview: null }])
     backend({ 'GET /extension/setup': statusOf(), 'POST /extension/setup': resultOf() })
     const view = render(<ExtensionSetup connected={false} />)
     await flush(10)
-    const notice = $(view.container, '[data-part="ext-setup-remote"]')
-    expect(notice?.textContent).toContain(L('pair.setup.remote_title', { name: 'Studio Mac' }))
-    expect(notice?.textContent).toContain(L('pair.setup.remote_body'))
-    // the button stays (it acts on the Hermes computer), the person is just told so
-    expect(setupButton(view.container)).not.toBeNull()
+    const part = $(view.container, '[data-part="ext-setup"]')
+    expect(part?.getAttribute('data-phase')).toBe('this-computer')
+    expect(view.text()).toContain(L('pair.setup.this_computer.title'))
+    expect(view.text()).toContain(L('pair.setup.this_computer.body'))
+    expect(part?.querySelectorAll('button, a').length).toBe(0)
+    expect(setupButton(view.container)).toBeNull()
+    expect(posts()).toBe(0)
   })
 
-  it('a local connection says nothing about another computer', async () => {
+  it('another computer with the folder already there: no "Open the Extensions page", no "Show the folder", no POST', async () => {
+    hostAny.activeConnectionId = () => 'conn-2'
+    hostAny.connections = () => Promise.resolve([{ id: 'conn-2', kind: 'remote', label: 'Studio Mac', primary: false, tokenSet: true, tokenPreview: null }])
+    backend({ 'GET /extension/setup': statusOf({ state: 'installed', installed_version: '0.1.0' }), 'POST /extension/setup': resultOf({ action: 'unchanged' }) })
+    const view = render(<ExtensionSetup connected={false} />)
+    await flush(10)
+    expect($(view.container, '[data-part="ext-setup"]')?.getAttribute('data-phase')).toBe('this-computer')
+    for (const part of ['ext-setup-action', 'ext-setup-open-page', 'ext-setup-show-folder', 'ext-setup-go']) {
+      expect($(view.container, `[data-part="${part}"]`)).toBeNull()
+    }
+    expect(view.text()).not.toContain(L('pair.setup.reopen'))
+    expect(view.text()).not.toContain(L('pair.setup.show_folder'))
+    // whatever a person could click there sends nothing to that computer
+    for (const b of $$(view.container, 'button')) click(b)
+    await advance(60_000)
+    expect(posts()).toBe(0)
+  })
+
+  it('a local connection shows the setup button, not the notice', async () => {
     hostAny.activeConnectionId = () => 'conn-1'
     hostAny.connections = () => Promise.resolve([{ id: 'conn-1', kind: 'local', label: 'This Mac', primary: true, tokenSet: false, tokenPreview: null }])
     backend({ 'GET /extension/setup': statusOf() })
     const view = render(<ExtensionSetup connected={false} />)
     await flush(10)
-    expect($(view.container, '[data-part="ext-setup-remote"]')).toBeNull()
+    expect($(view.container, '[data-part="ext-setup"]')?.getAttribute('data-phase')).not.toBe('this-computer')
+    expect(view.text()).not.toContain(L('pair.setup.this_computer.title'))
   })
 
   it('PT-BR: the texts follow the app language', async () => {
@@ -315,7 +344,7 @@ describe('set up the extension', () => {
       expect(setupButton(view.container)?.textContent).toContain(P('pair.setup.action'))
       // the manual way is in Portuguese too
       expect($(view.container, '[data-part="ext-setup-manual"]')?.textContent).toContain(P('pair.setup.manual_title'))
-      click(setupButton(view.container))
+      setUp(view.container)
       await flush(10)
       expect(view.text()).toContain(P('pair.setup.step_dev', { dev: P('pair.setup.browsers.chrome.dev') }))
       expect(P('pair.setup.browsers.chrome.dev')).toBe('Modo do desenvolvedor')
@@ -348,7 +377,7 @@ describe('any Chromium browser', () => {
     // the manual way already follows the choice: Edge's own page and where its switch is
     expect(copies(manual(view.container))).toContain('edge://extensions/')
     expect(manual(view.container)?.textContent).toContain(L('pair.setup.browsers.edge.where'))
-    click(setupButton(view.container))
+    setUp(view.container)
     await flush(10)
     expect(postBodies()).toEqual([{ browser: 'edge' }])
     const steps = $$(view.container, '[data-part="ext-setup"] [data-part="steps"] li')
@@ -363,7 +392,7 @@ describe('any Chromium browser', () => {
     await flush(10)
     expect(browserButtons(view.container)).toHaveLength(0)
     expect(view.text()).toContain(L('pair.setup.desc', { browser: 'Brave' }))
-    click(setupButton(view.container))
+    setUp(view.container)
     await flush(10)
     expect(postBodies()).toEqual([{ browser: 'brave' }])
   })
@@ -377,7 +406,7 @@ describe('any Chromium browser', () => {
       const st = status as ExtensionSetupStatus
       if (st.browsers) expect($(view.container, '[data-part="ext-setup-no-browser"]')?.textContent).toContain(L('pair.setup.no_browser_found'))
       expect(copies(manual(view.container))).toContain('chrome://extensions/')
-      click(setupButton(view.container))
+      setUp(view.container)
       await flush(10)
       expect(postBodies()).toEqual([undefined])
       view.unmount()
@@ -404,7 +433,7 @@ describe('any Chromium browser', () => {
     backend({ 'GET /extension/setup': statusOf(), 'POST /extension/setup': () => Promise.reject({ code: 'internal', message: 'x' }) })
     const view = render(<ExtensionSetup connected={false} />)
     await flush(10)
-    click(setupButton(view.container))
+    setUp(view.container)
     await flush(10)
     expect(view.text()).toContain(L('pair.setup.error_title'))
     expect(copies(manual(view.container))).toEqual(expect.arrayContaining(['chrome://extensions/', PATH]))
@@ -420,7 +449,7 @@ describe('any Chromium browser', () => {
     await flush(10)
     expect(copies(manual(view.container))).toContain(WIN)
     expect(view.text()).toContain(WIN)
-    click(setupButton(view.container))
+    setUp(view.container)
     await flush(10)
     expect($(view.container, '[data-part="ext-setup-path"]')?.textContent).toBe(WIN)
     expect($(view.container, '[data-part="ext-setup-path-copy"] [data-slot="copy-button"]')?.getAttribute('data-text')).toBe(WIN)
@@ -493,7 +522,7 @@ describe('ask Hermes to help', () => {
     expect(submit).not.toHaveBeenCalled()
     const [id, text] = drafts.at(-1)!
     expect(id).toBe('new')
-    expect(text).toBe(buildHermesRequest({ platform: 'macos', path: PATH, browser: browserOf('vivaldi'), folderReady: false, remote: false }))
+    expect(text).toBe(buildHermesRequest({ platform: 'macos', path: PATH, browser: browserOf('vivaldi'), folderReady: false }))
     expect($(view.container, '[data-part="ext-setup-ask"]')?.textContent).toContain(L('pair.setup.ask.sent'))
     expect(postBodies()).toEqual([]) // asking Hermes does not run the setup either
   })
@@ -509,7 +538,7 @@ describe('ask Hermes to help', () => {
     await flush(10)
     const box = $(view.container, '[data-part="ext-setup-ask"]')!
     expect(box.textContent).toContain(L('pair.setup.ask.failed'))
-    expect(copies(box)).toEqual([buildHermesRequest({ platform: 'macos', path: PATH, browser: CHROME, folderReady: false, remote: false })])
+    expect(copies(box)).toEqual([buildHermesRequest({ platform: 'macos', path: PATH, browser: CHROME, folderReady: false })])
   })
 
   it('a Desktop without the composer API: the button becomes "Copy a request for Hermes" with the same text', async () => {
@@ -518,8 +547,10 @@ describe('ask Hermes to help', () => {
     await flush(10)
     expect(askButton(view.container)).toBeNull()
     const box = $(view.container, '[data-part="ext-setup-ask"]')!
-    expect(box.textContent).toContain(L('pair.setup.ask.copy_title'))
-    expect(copies(box)).toEqual([buildHermesRequest({ platform: 'macos', path: PATH, browser: CHROME, folderReady: true, remote: false })])
+    expect(box.textContent).toContain(L('pair.setup.ask.title'))
+    // the row's title does not repeat the button's label (the test SDK's CopyButton renders its label as an attribute)
+    expect(box.textContent).not.toContain(L('pair.setup.ask.copy_label'))
+    expect(copies(box)).toEqual([buildHermesRequest({ platform: 'macos', path: PATH, browser: CHROME, folderReady: true })])
   })
 
   it('the request: in English, says the system, folder and browser, the steps, and the rules', () => {
@@ -527,14 +558,13 @@ describe('ask Hermes to help', () => {
       platform: 'linux',
       path: '/home/Ana/HermesTube Extension',
       browser: browserOf('chrome', { sandbox: 'flatpak', app_id: 'com.google.Chrome', folder_visible: false }),
-      folderReady: true,
-      remote: true
+      folderReady: true
     })
     expect(text).toContain('Computer where Hermes runs: Linux')
     expect(text).toContain('/home/Ana/HermesTube Extension')
     expect(text).toContain('Google Chrome (Extensions page: chrome://extensions/)')
     expect(text).toContain('Flatpak (com.google.Chrome)')
-    expect(text).toContain('another computer')
+    expect(text).not.toContain('another computer')
     expect(text).toContain('"Developer mode"')
     expect(text).toContain('"Load unpacked"')
     expect(text).toMatch(/Do not read, change or delete anything in the browser's profile/)
@@ -544,7 +574,7 @@ describe('ask Hermes to help', () => {
     // nothing from the screen's language: always English
     sdkMock.locale.set('pt-BR')
     try {
-      expect(buildHermesRequest({ platform: 'windows', path: 'C:\\Users\\Ana\\HermesTube Extension', browser: null, folderReady: false, remote: false })).toContain(
+      expect(buildHermesRequest({ platform: 'windows', path: 'C:\\Users\\Ana\\HermesTube Extension', browser: null, folderReady: false })).toContain(
         'Computer where Hermes runs: Windows'
       )
     } finally {
@@ -553,13 +583,15 @@ describe('ask Hermes to help', () => {
   })
 
   it('Hermes inside WSL: the request says so, and what to do when something on the Windows side is missing', () => {
-    const base = { platform: 'windows' as const, path: 'C:\\Users\\Ana\\HermesTube Extension', browser: CHROME, folderReady: true, remote: false }
+    const base = { platform: 'windows' as const, path: 'C:\\Users\\Ana\\HermesTube Extension', browser: CHROME, folderReady: true }
     const plain = buildHermesRequest(base)
     expect(plain).not.toContain('WSL')
     const all = buildHermesRequest({ ...base, wsl: { distro: 'Ubuntu', interop: true, windows_folder: true } })
     expect(all).toContain('Computer where Hermes runs: Windows, with Hermes inside WSL (Ubuntu)')
     expect(all).toContain('127.0.0.1')
-    expect(all).toContain('networkingMode=mirrored')
+    expect(all).toContain('on this same computer')
+    // the request describes the computer; it never proposes changing how the computer is set up
+    expect(all).not.toMatch(/wslconfig|wsl --shutdown|networking/)
     expect(all).not.toContain('interop is off')
     const bare = buildHermesRequest({
       ...base,
@@ -578,7 +610,7 @@ describe('ask Hermes to help', () => {
     const view = render(<ExtensionSetup connected={false} />)
     await flush(10)
     const box = $(view.container, '[data-part="ext-setup-ask"]')!
-    expect(copies(box)).toEqual([buildHermesRequest({ platform: 'windows', path: WIN, browser: CHROME, folderReady: false, remote: false, wsl })])
+    expect(copies(box)).toEqual([buildHermesRequest({ platform: 'windows', path: WIN, browser: CHROME, folderReady: false, wsl })])
   })
 })
 
@@ -595,7 +627,7 @@ describe('Hermes inside WSL: what the screen says', () => {
     expect(view.text()).not.toContain(L('pair.setup.wsl.title'))
   })
 
-  it('WSL with everything on: only the short note about localhost forwarding', async () => {
+  it('WSL with everything on: only the short note that both run on this computer', async () => {
     backend({ 'GET /extension/setup': statusOf({ platform: 'windows', path: WIN, wsl: { distro: 'Ubuntu', interop: true, windows_folder: true } }) })
     const view = render(<ExtensionSetup connected={false} />)
     await flush(10)
@@ -617,7 +649,7 @@ describe('Hermes inside WSL: what the screen says', () => {
     const box = notice(view.container)!
     expect(box.textContent).toContain(L('pair.setup.wsl.no_interop'))
     expect(box.textContent).toContain(L('pair.setup.wsl.wsl_disk'))
-    click(setupButton(view.container))
+    setUp(view.container)
     await flush(10)
     // the "could not open" banner gives the WSL reason, not the generic "this system"
     const banner = $(view.container, '[data-part="ext-setup-not-opened"]')!
@@ -664,7 +696,7 @@ describe('inside the pairing dialog', () => {
     // order on screen: setup before the code
     const code = $(pair, '[data-part="pairing"]')!
     expect(setup.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    click(setupButton(view.container))
+    setUp(view.container)
     await flush(10)
     expect(stepStatuses(view.container)).toEqual(['done', 'running', 'waiting', 'waiting'])
     items = [{ id: 'dev_1', name: 'Chrome — macOS', created_at: NOW_S + 5, last_seen: NOW_S + 5, revoked_at: null, origin: null }]

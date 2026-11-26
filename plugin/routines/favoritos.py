@@ -1,8 +1,8 @@
-"""Routine ``favoritos``.
+"""Routine ``favorites-alert`` (0.1.0 key: ``favoritos``).
 
 ⚡ every 30 min: only when a new video from ⭐ arrives (otherwise silence).
 
-Self-contained script of the cron job: the shim ``<profile>/scripts/<id>-favoritos.py``
+Self-contained script of the cron job: the shim ``<profile>/scripts/<id>-favorites-alert.py``
 runs this file with ``argv[1]`` = the shim path. Up to ``_header.bootstrap`` (loaded by path) it
 only uses the standard library; the rest is ``tube_pkg.routines.runner``.
 stdout = delivery; empty = silence; exit ≠ 0 = alert.
@@ -14,7 +14,7 @@ import runpy
 import sys
 from pathlib import Path
 
-KEY = "favoritos"
+KEY = "favorites-alert"
 
 
 def main(argv: list[str] | None = None) -> int:

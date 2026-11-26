@@ -29,9 +29,7 @@ const STUBS: DialogRegistry = {
   'tab-editor': stub('tab-editor'),
   organize: stub('organize'),
   theme: stub('theme'),
-  'list-import': stub('list-import'),
-  history: stub('history'),
-  'create-tab': stub('create-tab')
+  history: stub('history')
 }
 
 beforeEach(() => {
@@ -117,7 +115,25 @@ describe('openDialog + DialogHost', () => {
     warn.mockRestore()
   })
 
+  it('the missing-component warning is not a render side effect: once per id, however often the host renders (C17)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    registerDialogs({ ...STUBS, theme: undefined } as unknown as DialogRegistry)
+    const view = render(<DialogHost />)
+    act(() => {
+      openDialog('theme', {})
+    })
+    view.rerender(<DialogHost />)
+    view.rerender(<DialogHost />)
+    act(() => {
+      openDialog('theme', {})
+    })
+    expect(shown(view.container)).toEqual([])
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
   it('DIALOG_IDS covers exactly the DialogProps keys used in the registry', () => {
-    expect(Object.keys(STUBS).sort()).toEqual(Object.values(DIALOG_IDS).sort())
+    // create-tab and list-import have no screen (UnbuiltDialogId, plan B6)
+    expect(Object.keys(STUBS).sort()).toEqual(Object.values(DIALOG_IDS).filter((id) => id !== 'create-tab' && id !== 'list-import').sort())
   })
 })

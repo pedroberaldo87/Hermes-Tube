@@ -20,8 +20,8 @@ const H = 3600
 // ------------------------------------------------------------------ data
 
 const FOLDERS: Folder[] = [
-  { id: 'f-sci', name: 'Ciência', parent_id: null, color: null, sort: 0 } as unknown as Folder,
-  { id: 'f-tech', name: 'Tecnologia', parent_id: null, color: null, sort: 1 } as unknown as Folder
+  { id: 'f-sci', name: 'Science', parent_id: null, color: null, sort: 0 } as unknown as Folder,
+  { id: 'f-tech', name: 'Technology', parent_id: null, color: null, sort: 1 } as unknown as Folder
 ]
 
 const CHANNELS: Record<string, Pick<Channel, 'id' | 'title' | 'handle' | 'folder_id'>> = {
@@ -113,7 +113,9 @@ const REST = {
   'GET /videos': (req: Req) => ({ items: String(req.query?.ids ?? '').split(',').map((id) => BY_ID.get(id)).filter(Boolean) }),
   'GET /folders': { items: FOLDERS },
   'POST /videos/state': (req: { body?: unknown }) => ({ changed: (req.body as { video_ids?: string[] })?.video_ids?.length ?? 0 }),
-  'GET /status': {}
+  'GET /status': {},
+  // the header asks which browsers are connected (the error state too)
+  'GET /devices': { items: [] }
 }
 
 // ------------------------------------------------------------------ stage: the single page at the Watch section
@@ -152,7 +154,7 @@ function Stage({ state, large = false, tipDismissed = false, edit }: { state: Om
   return <div style={{ height: '100vh' }}>{state ? <ShellPage sections={SECTIONS} /> : <WatchPage />}</div>
 }
 
-const fromTab = (item: FeedItem, over: Partial<WatchState> = {}) => ({ id: item.video.id, item, list: LIST, source: 'Ciência', ...over })
+const fromTab = (item: FeedItem, over: Partial<WatchState> = {}) => ({ id: item.video.id, item, list: LIST, source: 'Science', ...over })
 
 // ------------------------------------------------------------------ scenarios
 
@@ -172,7 +174,7 @@ export const scenarios: Scenario[] = [
     render: () => (
       <Stage
         tipDismissed
-        state={fromTab({ ...CURRENT, state: 'watched', reaction: 'up', is_new: false, why: { via: 'theme', label: 'Como funcionam os LLMs', detail: null } })}
+        state={fromTab({ ...CURRENT, state: 'watched', reaction: 'up', is_new: false, why: { via: 'theme', label: 'How LLMs work', detail: null } })}
       />
     )
   },

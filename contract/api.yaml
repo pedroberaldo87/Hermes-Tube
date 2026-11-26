@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Plugin REST contract (plugin_api + extension server)
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Source of truth for the plugin's HTTP routes. Extension prose: `contract/ext-protocol.md`;
     RPC and events: `contract/rpc.yaml` and `contract/events.md`. Generated TS types: `shared/api-types.ts`.
@@ -16,10 +16,19 @@ info:
       when the route says so. In the gateway topology the gateway strips `Authorization`, cookies and tokens before the plugin host: routes
       get neither identity nor `ctx` (configuration through `load_config_readonly()` via `Settings`). REST routes **emit no event**.
       Invalid body → `invalid` (no FastAPI 422: read the body as a `dict` and validate it).
-    - **The extension's own server (x-transport: ext)** — `http://127.0.0.1:<port>`, preferred port 47615, range
-      of 10 (47615–47624). Only the extension's service worker calls it. Auth `Authorization: Bearer <device token>`
-      (`deviceToken`) everywhere except `GET /health` and `POST /pair/complete`. Here the HTTP status follows `x-error-codes[*].http`
-      (the body is still the envelope). Each route has `x-handler` (pure function in `x-module`, signature in ext-protocol.md)
+    - **The extension's own server (x-transport: ext)** — `http://127.0.0.1:<port>` by default, preferred port 47615,
+      range of 10 (47615–47624); on `0.0.0.0` only when the person chose the local network (`meta.ext_bind`) and
+      `cryptography` is present, admitting only loopback or a private IPv4 peer of this computer's own subnets, with a
+      `Host` from the served addresses (ext-protocol.md §1). Only the extension's service worker calls it. Every route
+      with `deviceToken` goes through the sealed channel v2 (ext-protocol.md §4.1: `X-HTBox-Device`, `X-HTBox-Session`,
+      `X-HTBox-Counter`, `X-HTBox-Auth` on the request, `application/octet-stream` bodies, a reply sealed with
+      `X-HTBox-Sealed: 2` and the HTTP status of its code); `Authorization: Bearer` is accepted only from a loopback
+      peer. Open routes: `GET /health`, `POST /pair/complete`, `POST /pair/invite` (loopback only) and
+      `GET /ext/uninstalled`. Here the HTTP status follows `x-error-codes[*].http`
+      (the body is still the envelope). The route and the device token are checked from the request head before the body
+      is read; bodies are capped per route (16 KiB for pairing, 1 MiB by default, 16 MiB only for the subscription list
+      and a search page; over the cap → `422 invalid` and the connection closed); at most 32 connections at once, then
+      `503 ext_endpoint_down`. Each route has `x-handler` (pure function in `x-module`, signature in ext-protocol.md)
       and `x-deps` (services that `wiring` injects). Transport errors possible on any route: `x-transport-errors`.
     - `x-module` = implementing file; `x-unit` = owner (contract/owners.yaml). Stubs return the `example`.
     - Time = integer seconds, UTC (`Timestamp`). Ids: channel `UC`+22, video 11 characters, the rest opaque.
@@ -38,7 +47,7 @@ x-error-codes:
   not_found: {http: 404, where: domain, description: Entity does not exist (NotFound).}
   conflict: {http: 409, where: domain, description: 'The state does not allow it (invalid transition, default tab, expired item, Extra off).'}
   invalid: {http: 422, where: domain, description: 'Invalid body/parameter (ValidationError); `details.field` when there is one.'}
-  unauthorized: {http: 401, where: domain, description: 'Device token missing, wrong, Basic or revoked. On the extension server it comes with `WWW-Authenticate: Bearer`.'}
+  unauthorized: {http: 401, where: domain, description: 'Device token missing, wrong, Basic or revoked. On the extension server it comes with `WWW-Authenticate: Bearer`; every refusal of the sealed channel, and Bearer from a peer that is not loopback, is this code with the message `channel: refused`, in clear.'}
   undo_refused: {http: 409, where: domain, description: 'Undo refused; `reason` = already_executed | not_undoable | already_undone. Nothing changes.'}
   approval_refused: {http: 403, where: domain, description: 'Unsubscribe approval outside `desktop_rpc`/`ask_choice` (ApprovalRefused).'}
   timeout: {http: 504, where: domain, description: The operation ran out of time (OperationTimeout).}
@@ -51,13 +60,14 @@ x-error-codes:
   origin_forbidden: {http: 403, where: ext, description: '`Origin` present and not `chrome-extension://` (a web page). Response without CORS headers.'}
   origin_required: {http: 403, where: ext, description: '`POST /pair/complete` without `Origin` (the service worker always sends it on POST): the origin is pinned at pairing.'}
   origin_mismatch: {http: 403, where: ext, description: 'Token paired by another extension (the pinned origin differs from the `Origin` present).'}
-  host_forbidden: {http: 403, where: ext, description: '`Host` other than `127.0.0.1:<port>`/`localhost:<port>` (anti DNS rebinding).'}
+  host_forbidden: {http: 403, where: ext, description: '`Host` other than `127.0.0.1:<port>`/`localhost:<port>` or, on the wide bind, a served address of this computer with the port (anti DNS rebinding; never the machine''s name), or a request relayed by another program (it carries `Forwarded`, `Via`, `X-Real-IP` or an `X-Forwarded-*` header). Also `POST /pair/invite` and the plain `{code, name}` pairing from a peer that is not loopback.'}
   plugin_disabled: {http: 503, where: ext, description: 'Plugin disabled in the profile; the server answers this and shuts down.'}
   no_active_code: {http: 400, where: ext, description: No active pairing code on this server.}
   invalid_code: {http: 400, where: ext, description: 'Wrong code (uses 1 of the 5 attempts).'}
   expired: {http: 400, where: ext, description: 'Expired code (300 s).'}
   used: {http: 400, where: ext, description: 'Code already used (single use).'}
   locked: {http: 400, where: ext, description: '5 wrong attempts; ask the Desktop for a new code.'}
+  invite_refused: {http: 400, where: ext, description: 'The invitation of the extension package cannot be exchanged (`POST /pair/invite`); `reason` = unknown | used | expired | replaced. Nothing was created; the extension asks for the code.'}
   # general transport
   ext_endpoint_down: {http: 503, where: rest, description: 'The extension server did not start (range busy/error); `POST /pair/start` and `pair.start`.'}
   internal: {http: 500, where: any, description: 'Unhandled exception (bug); short message, no stack.'}
@@ -76,7 +86,7 @@ components:
     deviceToken:
       type: http
       scheme: bearer
-      description: 'Device token (`PairedDevice.token`, 32 urlsafe bytes); the database keeps only the hash.'
+      description: 'Device token (`PairedDevice.token`, 32 urlsafe bytes, handed over sealed as `sealed_token`); the database keeps only the hash. On the extension server a route with this scheme is reached through the sealed channel v2 (keys derived from that hash, ext-protocol.md §4.1); the Bearer header itself is accepted only from a loopback peer.'
 
   schemas:
     # ------------------------------------------------------------------ envelope and errors
@@ -86,7 +96,7 @@ components:
       enum: [not_found, conflict, invalid, unauthorized, undo_refused, approval_refused, timeout, busy,
              llm_unavailable, llm_invalid, youtube_error, http_error, origin_forbidden, origin_required,
              origin_mismatch, host_forbidden, plugin_disabled, no_active_code, invalid_code, expired, used,
-             locked, ext_endpoint_down, internal]
+             locked, invite_refused, ext_endpoint_down, internal]
     ApiError:
       type: object
       required: [code, message]
@@ -95,7 +105,7 @@ components:
         message: {type: string, description: 'Readable text (backend language); the interface may translate it by `code`.'}
         reason:
           type: string
-          description: 'Stable sub-reason. `undo_refused`: already_executed | not_undoable | already_undone.'
+          description: 'Stable sub-reason. `undo_refused`: already_executed | not_undoable | already_undone | other_actor (the extension asked to undo a change it did not make). `invite_refused`: unknown | used | expired | replaced.'
         details: {type: object, description: 'Free extra (e.g. `{"field": "rules.include"}`).'}
     OkEnvelope:
       type: object
@@ -121,6 +131,13 @@ components:
       required: [ids]
       properties:
         ids: {type: array, items: {type: string}, minItems: 1}
+    ExtIdList:
+      description: 'The browser''s id list (reorder): closed body, 1 to 500 ids (`MAX_REORDER_IDS`); anything else → `invalid` (422).'
+      type: object
+      required: [ids]
+      additionalProperties: false
+      properties:
+        ids: {type: array, items: {type: string, minLength: 1}, minItems: 1, maxItems: 500}
     CountResult:
       type: object
       required: [count]
@@ -140,6 +157,18 @@ components:
           description: Return value of `Refresher.kick_if_due` / `kick_channel`.
 
     # ------------------------------------------------------------------ state
+    DesktopTexts:
+      description: '`GET /texts`: every namespace of the Desktop interface texts of one locale.'
+      type: object
+      required: [locale, version, namespaces]
+      additionalProperties: false
+      properties:
+        locale: {type: string, enum: [en, pt-BR], description: 'Canonical locale folder that answered.'}
+        version: {type: string, description: 'Version of the plugin that answered (`plugin.yaml`; empty when unreadable).'}
+        namespaces:
+          type: object
+          description: 'Namespace (file name without `.json`) → its messages (nested objects of strings).'
+          additionalProperties: {type: object}
     StatusResponse:
       description: '`GET /status`: `StatusSnapshot` + `ext_port` (extension server port, `null` when down). Contract request: `ext_port` in `StatusSnapshot`.'
       allOf:
@@ -163,6 +192,29 @@ components:
             ext_last_sync_at:
               type: [integer, 'null']
               description: 'UTC seconds of the last subscription read the extension delivered (`POST /ext/sync/subscriptions` accepted with `signal` complete, or partial with at least one channel). Moves forward even when the read brings no new channel (re-pairing), so the welcome dialog can tell the read finished. `null` = no read yet; absent = not known yet (older backend).'
+            ext_pairing_seen_at:
+              type: [integer, 'null']
+              description: 'UTC seconds of the last time the extension''s pairing screen (its first-load tab, or the popup while not paired) said it was open (`GET /health?seen=pairing` from the browser extension, recorded only while a pairing code is active). The welcome dialog moves to the code step by itself once this passes the moment Hermes opened the browser. `null` = never; absent = not known yet (older backend).'
+            rss_unreachable:
+              type: string
+              description: 'Present only while this computer is set to send web requests another way: HermesTube then makes no request, so no RSS check reaches YouTube, and this is the readable reason for the screen. Absent = direct requests are possible (or an older backend).'
+            mascot_favorites:
+              type: boolean
+              description: 'Plugin option `mascot_favorites` (Settings form, default `true`): `false` = the mascot does not announce new videos from ⭐ channels. Absent = not known yet (older backend): the screen keeps the mascot on.'
+            texts:
+              $ref: '#/components/schemas/DesktopTexts'
+              description: 'Additive: only with `?texts=<locale>`, the same answer as `GET /texts?locale=<locale>`. Absent otherwise (and from a backend older than this field).'
+            desktop_build:
+              $ref: '#/components/schemas/DesktopBuild'
+              description: 'Additive: build of the Desktop half on disk (this package''s `desktop/plugin.js`). The screen compares it with its own build: an older screen shows the reload notice. Absent = not known (no build fingerprint in that file, or a backend older than this field).'
+    DesktopBuild:
+      description: 'Identity of a Desktop `plugin.js`: plugin version and the build fingerprint embedded by the Desktop build (`tube-build:<sha256>`).'
+      type: object
+      required: [version, build]
+      additionalProperties: false
+      properties:
+        version: {type: string, description: 'Plugin version (`plugin.yaml` of the package; empty when unreadable).'}
+        build: {type: string, pattern: '^[0-9a-f]{64}$', description: 'SHA-256 of the bundle, as the Desktop build embedded it.'}
     StateResponse:
       type: object
       required: [counts, videos]
@@ -230,8 +282,34 @@ components:
         muted: {type: boolean}
         ai_note: {type: [string, 'null']}
         title: {type: string, minLength: 1}
-        tag_ids: {type: array, items: {type: string}}
+        tag_ids: {type: array, items: {type: string}, maxItems: 500}
         relation: {enum: [followed, ignored]}
+    ExtNetworkBody:
+      description: '`bind` = `loopback` (only this computer) or `local_network` (another computer of the same local network may dial it).'
+      type: object
+      required: [bind]
+      properties:
+        bind: {type: string, enum: [loopback, local_network]}
+    ExtNetwork:
+      description: 'Answer of `GET /network` and `POST /network`.'
+      type: object
+      required: [bind, listening, pending, port, addresses, suggested, reason]
+      additionalProperties: false
+      properties:
+        bind: {type: string, enum: [loopback, local_network]}
+        listening: {type: ['string', 'null'], enum: [loopback, local_network, null]}
+        pending: {type: boolean}
+        port: {type: [integer, 'null']}
+        addresses:
+          type: array
+          items:
+            type: object
+            required: [address]
+            additionalProperties: false
+            properties:
+              address: {type: string}
+        suggested: {type: ['string', 'null']}
+        reason: {type: string, enum: ['', wsl, unavailable, needs_crypto]}
     ChannelBatchBody:
       description: '`op` = BatchOp or `unsubscribe`. `unsubscribe` **only** creates cleanup candidates (`Cleanup.propose`, manual group): never a queue item.'
       type: object
@@ -271,13 +349,14 @@ components:
         parent_id: {type: [string, 'null']}
         color: {type: [string, 'null']}
     FolderPatch:
-      description: '`parent_id` present = move (cycle → invalid).'
+      description: '`parent_id` present = move (cycle → invalid). `favorite` = ⭐ folder (additive).'
       type: object
       minProperties: 1
       properties:
         name: {type: string, minLength: 1}
         color: {type: [string, 'null']}
         parent_id: {type: [string, 'null']}
+        favorite: {type: boolean}
     TagCreate:
       type: object
       required: [name]
@@ -368,6 +447,7 @@ components:
         state: {type: string, enum: [not_installed, installed, update_available, not_ours, unavailable]}
         path: {type: string}
         bundled_version: {type: [string, 'null']}
+        bundled_build: {type: [string, 'null'], pattern: '^[0-9a-f]{64}$', description: 'Build stamp of the extension this plugin ships (the SHA-256 of its built files, compiled into its service worker); `null` without a bundled build or without a stamp. Compare it with `GET /devices` `ext_build`. Absent from an older plugin.'}
         installed_version: {type: [string, 'null'], description: 'Version in our marker; `null` without our folder.'}
         platform: {$ref: '#/components/schemas/ExtensionSetupPlatform'}
         browsers:
@@ -387,7 +467,7 @@ components:
         interop: {type: boolean}
         windows_folder: {type: boolean}
     ExtensionSetupRequest:
-      description: 'Optional. At most one field, `browser`: a key of the closed list (never a path or a command). Any other field or value is refused with `invalid`.'
+      description: 'Optional. `browser`: a key of the closed list (never a path or a command). `open_folder`: `false` opens only the Extensions page, never the file manager (default `true`; the file manager never opens after an update in place anyway). Any other field or value is refused with `invalid`.'
       type: object
       additionalProperties: false
       properties:
@@ -395,6 +475,7 @@ components:
           anyOf:
             - $ref: '#/components/schemas/ExtensionBrowserKey'
             - type: 'null'
+        open_folder: {type: boolean}
     ExtensionSetupResult:
       description: |
         After the click. `action`: `installed` (folder created) · `updated` (our files rewritten in place: press "reload"
@@ -402,7 +483,9 @@ components:
         `opened` says what Hermes managed to open on its own computer; `open_problem` explains a page that did not open:
         `no_browser` (the chosen browser, or any Chromium browser, was not found) · `no_display` (no screen, e.g. a
         server) · `failed` · `unsupported` (an operating system Hermes cannot open things on) · `disabled` (test mode).
-        `browser`: the browser used (or that would have been used); `null` when none.
+        `browser`: the browser used (or that would have been used); `null` when none. `build`: the build stamp of the
+        files now in the folder (the bundled build's when the folder holds its version); `null` without one; absent from
+        an older plugin.
       type: object
       required: [state, action, path, version, opened, open_problem, platform, browser]
       properties:
@@ -410,6 +493,7 @@ components:
         action: {type: string, enum: [installed, updated, unchanged]}
         path: {type: string}
         version: {type: string}
+        build: {type: [string, 'null'], pattern: '^[0-9a-f]{64}$'}
         opened:
           type: object
           required: [extensions_page, folder]
@@ -437,13 +521,12 @@ components:
 
     # ------------------------------------------------------------------ data
     ImportBody:
-      description: 'Exactly one: `data` (JSON already read) or `path` (file on the **backend**, chosen through `ctx.os.pickOpenPath`).'
+      description: 'Exactly `{data}`: the backup JSON the Desktop already read on its own computer. A body with any other field (a `path` included) → `invalid`; the backend never opens a file for an import.'
       type: object
-      minProperties: 1
-      maxProperties: 1
+      required: [data]
+      additionalProperties: false
       properties:
         data: {type: object}
-        path: {type: string, minLength: 1}
     ExportData:
       description: 'Output of `DataOps.export_json`: channels, folders, tags, tabs, themes, video state. Never contains `EXPORT_EXCLUDED_TABLES`.'
       type: object
@@ -465,6 +548,10 @@ components:
           type: object
           description: 'channel_id → channel, for each candidate.'
           additionalProperties: {$ref: '../shared/domain.schema.json#/$defs/Channel'}
+        ex_retention_days:
+          type: integer
+          minimum: 0
+          description: 'How many days a cancelled channel stays in Ex-subscriptions (the `ex_retention_days` setting). Absent on an older backend.'
     QueueView:
       description: 'A `done` item''s `error` carries the note `not_subscribed` / `already_subscribed` (nothing was clicked), else `null`.'
       type: object
@@ -512,13 +599,63 @@ components:
         proof:
           type: string
           pattern: '^[0-9a-f]{64}$'
-          description: 'Server proof (additive): only with `?device=&nonce=` and a live (not revoked) device; otherwise absent. `HMAC-SHA256(key = hex sha256(token), "hermestube-server-v1|" + nonce + "|" + port)`, lowercase hex. The extension sends its token only to a port that proved it.'
+          description: 'Server proof (additive): only with `?device=&nonce=` and a live (not revoked) device; otherwise absent. `HMAC-SHA256(key = hex sha256(token) as text, "hermestube-server-v2|" + nonce + "|" + port + "|" + channel.nonce)`, lowercase hex, with `""` for `channel.nonce` when the answer announces no channel. The extension uses a port, and the session it announces, only after it proved it.'
+        channel:
+          type: object
+          required: [v, nonce]
+          properties:
+            v: {type: integer, enum: [2]}
+            nonce:
+              type: string
+              pattern: '^[0-9a-f]{64}$'
+              description: 'Sealed channel v2 session, issued and signed by this server instance (ext-protocol.md, Sealed channel v2). Absent when the host has no `cryptography`.'
     PairCompleteBody:
       type: object
       required: [code, name]
       properties:
         code: {type: string, pattern: '^[0-9]{6}$'}
         name: {type: string, minLength: 1, maxLength: 80, description: 'Device name (e.g. "Chrome — Mac").'}
+    PairInviteBody:
+      description: 'The invitation the extension read from its own package (ext-protocol.md §3). Single use.'
+      type: object
+      required: [invite, name]
+      additionalProperties: false
+      properties:
+        invite: {type: string, pattern: '^inv_[A-Za-z0-9_-]{43}$', description: 'The ticket (`inv_` + 32 random bytes, urlsafe).'}
+        name: {type: string, minLength: 1, maxLength: 80, description: 'Device name (e.g. "Chrome — Mac").'}
+    ExtPackageFile:
+      type: object
+      required: [path, sha256, size, data]
+      properties:
+        path: {type: string, minLength: 1, maxLength: 200, description: 'Relative POSIX path inside the extension folder: no `..`, no leading `/`, no backslash, no drive or device name.'}
+        sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        size: {type: integer, minimum: 0}
+        data: {type: string, contentEncoding: base64}
+    ExtensionDownload:
+      description: 'The extension as a zip (`GET /extension/download`): the build plus the folder''s marker, never the invitation. `zip_b64` is the zip in base64; `size` and `sha256` are of the zip bytes.'
+      type: object
+      required: [file_name, size, sha256, zip_b64]
+      additionalProperties: false
+      properties:
+        file_name: {type: string, pattern: '^HermesTube-extension-[0-9]+([.][0-9]+){0,3}[.]zip$'}
+        size: {type: integer, minimum: 0}
+        sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        zip_b64: {type: string, contentEncoding: base64}
+    ExtPackageFiles:
+      description: |
+        What a paired extension writes into its own folder to update itself (ext-protocol.md §3 "Updating in place"):
+        `name`/`version` of the new `manifest.json`, the folder's marker file name (`marker`) and every file of the
+        build plus that marker, with its `sha256`. `manifest.json` comes last. Never the invitation, never a file
+        outside the build.
+      type: object
+      required: [name, version, marker, files]
+      properties:
+        name: {type: string}
+        version: {type: string, pattern: '^[0-9]+([.][0-9]+){0,3}$'}
+        marker: {type: string}
+        files:
+          type: array
+          items: {$ref: '#/components/schemas/ExtPackageFile'}
     PairPakeStartBody:
       description: 'PAKE round 1 (additive; the code never travels): the client''s SPAKE2 element. Spends one attempt of the code, as a wrong code does.'
       type: object
@@ -542,6 +679,14 @@ components:
           properties:
             session: {type: string, minLength: 1, description: '`pake.session` from the round 1 answer (single use, 60 s).'}
             confirm: {type: string, description: '`HMAC-SHA256(session key, "hermestube-pair-v1|client")`, lowercase hex.'}
+    PairSealedDevice:
+      description: 'PAKE round 2: the device and its token sealed under the SPAKE2 key (`sealed_token` = base64(iv12 || AES-GCM(HKDF(pake_key, "", "hermestube-token-v2"), iv12, token, AAD = device id))). The token never travels in clear.'
+      type: object
+      required: [device, sealed_token]
+      additionalProperties: false
+      properties:
+        device: {$ref: '../shared/domain.schema.json#/$defs/Device'}
+        sealed_token: {type: string, pattern: '^[A-Za-z0-9+/]+={0,2}$'}
     PairPakeChallenge:
       description: 'Answer to PAKE round 1 (additive). Only a server that knows the code, on the port the extension dialled, can produce `confirm`.'
       type: object
@@ -647,6 +792,156 @@ components:
       properties:
         playlist: {$ref: '#/components/schemas/Playlist'}
         changed: {type: integer, minimum: 0, description: 'Videos added (already there = not counted) or removed.'}
+    ExtPlaylistItemsResult:
+      description: 'Answer of `POST /ext/playlists/{id}/items`: `PlaylistItemsResult` + the history entry of the add. An older server answers without `change_id` (the bar then offers no Undo).'
+      type: object
+      required: [playlist, changed]
+      properties:
+        playlist: {$ref: '#/components/schemas/Playlist'}
+        changed: {type: integer, minimum: 0, description: 'Videos added (already there = not counted).'}
+        change_id:
+          type: [integer, 'null']
+          description: 'History entry of this add (`playlist_add`, `actor=extension`, only the videos it added); `POST /ext/changes/{id}/undo` with it takes them out again. `null` = nothing added (the video was already there).'
+    ExtVideoStateResult:
+      description: 'Answer of `POST /ext/videos/state`: `ChangedResult` + the history entry of the change. An older server answers without `change_id` (the bar then offers no Undo).'
+      type: object
+      required: [changed]
+      properties:
+        changed: {type: integer, minimum: 0}
+        change_id:
+          type: [integer, 'null']
+          description: 'History entry of this change (`video_state`, `actor=extension`); `POST /ext/changes/{id}/undo` with it puts the videos back exactly as they were. `null` = nothing changed (already in that state).'
+
+    # ------------------------------------------------------------------ browser: bar, preferences and library
+    BrowserPrefsPatch:
+      description: 'Partial write of `BrowserPrefs`: only the keys sent change; `updated_at` is set by the server. Unknown key, wrong type or value outside the enum → `invalid` and nothing changes.'
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        bar_position: {$ref: '../shared/domain.schema.json#/$defs/BarPosition'}
+        only_favorites: {type: boolean}
+        home_enabled:
+          type: boolean
+          description: 'Reserved for a home on youtube.com that is not part of this version: accepted and ignored (never stored; `BrowserPrefs.home_enabled` is always `false`). A write that only sends reserved keys changes nothing.'
+        home_replaces_youtube:
+          type: boolean
+          description: 'Reserved for a home on youtube.com that is not part of this version: accepted and ignored (never stored; `BrowserPrefs.home_replaces_youtube` is always `false`).'
+    ExtLibrary:
+      description: '`GET /ext/library`: what the bar needs to draw the folder tree and place every channel. Read when the bar opens or enters edit mode; between reads, the counters of `ExtState` (30 s) keep it fresh.'
+      type: object
+      required: [folders, channels, new_by_channel, unfiled_new, new_total]
+      properties:
+        folders:
+          type: array
+          description: 'Every folder, in tree order: a parent comes before its children; siblings by `sort`, then name. `count` = new videos, recursive (subfolders included); `favorite`; `sort`.'
+          items: {$ref: '../shared/domain.schema.json#/$defs/FolderCount'}
+        channels:
+          type: array
+          description: '`subscribed` and `followed` channels (muted ones included), by title. `folder_id` places the channel in the tree (`null` = no folder); `favorite` = ⭐; `relation` = subscribed | followed.'
+          items: {$ref: '../shared/domain.schema.json#/$defs/Channel'}
+        new_by_channel:
+          type: object
+          description: 'channel_id → new videos; only channels with at least one.'
+          additionalProperties: {type: integer, minimum: 1}
+        unfiled_new: {type: integer, minimum: 0, description: 'New videos of channels without a folder.'}
+        new_total: {type: integer, minimum: 0, description: 'Same as `ExtState.new_total`.'}
+    ExtChannelView:
+      description: '`GET /ext/channels/{id}`: the channel of the page the person is on (channel or video page).'
+      type: object
+      required: [known, channel, folder_path, new_count]
+      properties:
+        known: {type: boolean, description: '`false` = not in the library under any relation: `channel` is `null` and the card offers "Follow".'}
+        channel:
+          description: 'The channel: `relation` (subscribed | followed | ex | ignored), `folder_id`, `favorite`. `null` when unknown.'
+          anyOf:
+            - $ref: '../shared/domain.schema.json#/$defs/Channel'
+            - type: 'null'
+        folder_path:
+          type: array
+          description: 'The channel''s folder and its parents, root first (empty = no folder or unknown channel).'
+          items: {$ref: '../shared/domain.schema.json#/$defs/Folder'}
+        new_count: {type: integer, minimum: 0, description: 'New videos of the channel (0 when unknown).'}
+    ExtChannelPatch:
+      description: 'What the browser may change on a channel: its folder (`null` = no folder) and ⭐. Relation, title, tags, mute and note stay with Hermes.'
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        folder_id: {type: [string, 'null']}
+        favorite: {type: boolean}
+    ExtFollowBody:
+      description: 'Follow without subscribing (the same path as pasting a channel in Hermes). Only `url_or_handle` and `folder_id`.'
+      type: object
+      required: [url_or_handle]
+      additionalProperties: false
+      properties:
+        url_or_handle: {type: string, minLength: 2, maxLength: 300, description: 'The page''s channel: `UC…` id (preferred, no lookup), @handle or channel/video link.'}
+        folder_id: {type: [string, 'null'], description: 'Put the channel in this folder right away (same history group).'}
+    ExtChannelChange:
+      description: 'Answer of a channel write from the browser.'
+      type: object
+      required: [channel, change_id]
+      properties:
+        channel: {$ref: '../shared/domain.schema.json#/$defs/Channel'}
+        change_id:
+          type: [integer, 'null']
+          description: 'History entry of this request (`actor=extension`); `POST /ext/changes/{id}/undo` with it undoes the whole request. `null` = nothing changed.'
+    ExtFolderCreate:
+      description: 'Create a folder from the browser ("New folder…" while moving a channel). No color: that stays with Hermes.'
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        parent_id: {type: [string, 'null']}
+        channel_id: {type: string, description: 'Also move this channel into the new folder, in the same history group (one undo reverts both).'}
+    ExtFolderPatch:
+      description: 'What the browser may change on a folder: ⭐ only (no rename, no move, no delete).'
+      type: object
+      required: [favorite]
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        favorite: {type: boolean}
+    ExtFolderChange:
+      description: 'Answer of a folder write from the browser.'
+      type: object
+      required: [folder, change_id]
+      properties:
+        folder: {$ref: '../shared/domain.schema.json#/$defs/Folder'}
+        change_id:
+          type: [integer, 'null']
+          description: 'History entry of this request (`actor=extension`); `null` = nothing changed.'
+    ExtReorderResult:
+      description: 'Answer of `POST /ext/folders/reorder`.'
+      type: object
+      required: [count, change_id]
+      properties:
+        count: {type: integer, minimum: 0}
+        change_id:
+          type: [integer, 'null']
+          description: 'History entry (`actor=extension`); `null` = the order was already that.'
+    UndoResult:
+      description: 'Entries undone (one, or the whole group), newest first.'
+      type: object
+      required: [undone]
+      properties:
+        undone:
+          type: array
+          items: {$ref: '../shared/domain.schema.json#/$defs/ChangeRecord'}
+    PlaylistsView:
+      description: 'Every local playlist (most recently changed first) and, with `video_id`, the ones that hold it.'
+      type: object
+      required: [items, member_of]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Playlist'}
+        member_of:
+          type: array
+          description: 'Ids of the playlists that hold `video_id` (empty without it).'
+          items: {type: string}
 
 paths:
   # ==================================================================== state and refresh
@@ -660,10 +955,21 @@ paths:
         The Desktop polls every ≤ 5 s while the window is visible; no event is needed.
         `channels_total`/`subscribed_total` (`Refresher.channel_totals`) for the welcome screen and the extension banner
         without `GET /channels`; optional (absent while not known).
+        `texts=<locale>` (additive, optional): the answer also carries `texts`, the same `DesktopTexts` as
+        `GET /texts?locale=<locale>` (same locale check: another value → `invalid`, `details.field = texts`). It is how
+        the Desktop gets its texts from a Hermes that was left open while the plugin was updated from its first
+        version: that router mounted one route per entry of the first version's table when Hermes started, and Hermes
+        never loads it again, so `GET /texts` is a bare 404 there until Hermes restarts, while `GET /status` reaches
+        the current code. Without `texts`, the answer is exactly the same as before.
+        `desktop_build` (additive, when known): the build of the Desktop half on disk; the screen compares it with its
+        own to tell that Hermes Desktop still runs an older copy (`hermes plugins update` does not renew the copy the
+        Desktop runs) and then offers to reload the window.
       x-module: plugin/api/status.py
       x-unit: area-status
+      parameters:
+        - {name: texts, in: query, required: false, description: 'Additive: also answer the Desktop texts of this locale (`texts`).', schema: {type: string, enum: [en, pt-BR]}}
       x-data: {$ref: '#/components/schemas/StatusResponse'}
-      x-errors: []
+      x-errors: [invalid]
       responses:
         '200':
           description: Envelope; `data` follows x-data
@@ -692,6 +998,38 @@ paths:
                   subscribed_total: 47
                   details_pending: 0
                   ext_last_sync_at: 1762699950
+                  ext_pairing_seen_at: null
+
+  /texts:
+    get:
+      operationId: getTexts
+      summary: Interface texts of the Desktop plugin for one language (every namespace)
+      description: |
+        The Desktop plugin does not carry its texts in `plugin.js`: it asks this route for the language the app shows
+        and registers the answer with `ctx.i18n.register`. Every namespace of ONE locale (about 85 KB of JSON; one call
+        instead of one per namespace, since the first screen already needs several). Read from the plugin's copy of the
+        texts (`plugin/locales/<locale>/<namespace>.json`). `locale` is matched against the known list
+        (case-insensitive) and never used as a path; another value → `invalid` (`details.field = locale`).
+        `version` = the plugin version that answered (a Desktop left open across an update can compare it with its own).
+      x-module: plugin/api/status.py
+      x-unit: area-status
+      parameters:
+        - {name: locale, in: query, required: true, description: 'Locale folder of the texts.', schema: {type: string, enum: [en, pt-BR]}}
+      x-data: {$ref: '#/components/schemas/DesktopTexts'}
+      x-errors: [invalid]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example:
+                ok: true
+                data:
+                  locale: en
+                  version: 0.2.2
+                  namespaces:
+                    common: {plugin_name: HermesTube, retry: Try again}
 
   /refresh:
     post:
@@ -1167,7 +1505,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AnyEnvelope'}
-              example: {ok: true, data: {items: [{id: f_tech, name: Tech, parent_id: null, color: null, sort: 0}, {id: f_ai, name: IA, parent_id: f_tech, color: '#7c3aed', sort: 0}]}}
+              example: {ok: true, data: {items: [{id: f_tech, name: Tech, parent_id: null, color: null, sort: 0, favorite: true}, {id: f_ai, name: IA, parent_id: f_tech, color: '#7c3aed', sort: 0, favorite: false}]}}
     post:
       operationId: postFolder
       summary: Create a folder
@@ -1527,6 +1865,7 @@ paths:
     get:
       operationId: getDevices
       summary: Paired devices (not revoked)
+      description: 'Every item carries `ext_version`: the extension version that browser last reported in `GET /ext/state?v=` (`N.N.N`), or `null` when it never did (an older extension). Compare it with `GET /extension/setup` `bundled_version` to tell that the browser still runs an older copy. Every item also carries `ext_build`: the build stamp it reported with that version in `b` (64 lowercase hex), or `null` when its last report had none (an extension older than the stamp). Compare it with `bundled_build` to tell a browser that runs other files under the same version.'
       x-module: plugin/api/pair.py
       x-unit: area-pair
       x-data:
@@ -1543,7 +1882,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AnyEnvelope'}
-              example: {ok: true, data: {items: [{id: dev_1, name: Chrome — Mac, created_at: 1762600000, last_seen: 1762700000, revoked_at: null, origin: chrome-extension://abcdefghijklmnopabcdefghijklmnop}]}}
+              example: {ok: true, data: {items: [{id: dev_1, name: Chrome — Mac, created_at: 1762600000, last_seen: 1762700000, revoked_at: null, origin: chrome-extension://abcdefghijklmnopabcdefghijklmnop, ext_version: 0.2.2, ext_build: 9f2c4e1a7b3d5f60817263544a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7}]}}
 
   /devices/{id}/revoke:
     post:
@@ -1566,6 +1905,43 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AnyEnvelope'}
               example: {ok: true, data: {revoked: true}}
+  /network:
+    get:
+      operationId: getExtNetwork
+      summary: Where the extension server listens
+      description: '`bind` is the stored choice: `loopback` (only this computer) or `local_network` (another computer of the same local network may dial it). `listening` is where the server answers now, as its owner (in any process of the profile) published it, `null` when no server answers; `pending` is `true` while the owner has not moved to the choice yet (it stops on its own within seconds and starts again on the new bind). `port` is the port the server answers on now (`null` when none). `addresses` are this computer''s private IPv4 addresses on its own subnets (interfaces that are up and not point to point); IPv6 and link-local are not served. `suggested` is the one of `addresses` that this computer''s routing table uses toward the rest of the network, listed first (`null` when there is no such route or it leaves through an interface that is not served); every address stays listed. `reason`: `wsl` (another computer cannot reach a Hermes inside WSL), `needs_crypto` (without the `cryptography` package the server never leaves loopback), `unavailable` (no address of this computer can be served) or empty. Nothing here opens a port by itself.'
+      x-module: plugin/api/pair.py
+      x-unit: area-pair
+      x-data: {$ref: '#/components/schemas/ExtNetwork'}
+      x-errors: []
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {bind: loopback, listening: loopback, pending: false, port: 47615, addresses: [{address: 192.168.0.24}], suggested: 192.168.0.24, reason: ''}}
+    post:
+      operationId: postExtNetwork
+      summary: Choose where the extension server listens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExtNetworkBody'}
+            example: {bind: local_network}
+      description: '`{bind: loopback}` keeps it on this computer; `{bind: local_network}` lets another computer of the same local network dial it, with pairing still approved here. A server of this process restarts on the new bind; one owned by another process moves within seconds (`pending: true` until then). Without the `cryptography` package `local_network` is refused (`invalid`, `reason: needs_crypto`) and nothing is stored. The answer is the same shape as `GET /network`.'
+      x-module: plugin/api/pair.py
+      x-unit: area-pair
+      x-data: {$ref: '#/components/schemas/ExtNetwork'}
+      x-errors: [invalid]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {bind: local_network, listening: local_network, pending: false, port: 47615, addresses: [{address: 192.168.0.24}], suggested: 192.168.0.24, reason: ''}}
 
   # ==================================================================== extension setup
   /extension/setup:
@@ -1595,8 +1971,9 @@ paths:
         Only on a click in the Desktop. Copies the extension shipped in the plugin to `<home>/HermesTube Extension`
         (fixed: no path is read from the body or the query) with a marker file, then opens the chosen browser's own
         Extensions page and shows the folder in the file manager — on the computer where Hermes runs, with fixed argument
-        lists, no shell and time limits. The body may name **one** browser from the closed list (`browser`); without it
-        the first browser found is used. Any other field, or a value outside the list, is refused (`invalid`) before
+        lists, no shell and time limits. After an update in place (`action: updated`) only the Extensions page opens (the
+        browser already loads that folder); `open_folder: false` asks for the page only in every case. The body may name
+        **one** browser from the closed list (`browser`); without it the first browser found is used. Any other field, or a value outside the list, is refused (`invalid`) before
         anything is written. A folder with that name without our marker is refused (`conflict`, `reason: not_ours`) and
         left as it is; an update rewrites only our files. The browser still needs two gestures from the person (Developer
         mode, then drag the folder or "Load unpacked"). Errors are generic; details go to the log.
@@ -1618,7 +1995,29 @@ paths:
               schema: {$ref: '#/components/schemas/AnyEnvelope'}
               example: {ok: true, data: {state: installed, action: installed, path: '/home-folder/HermesTube Extension', version: 0.1.0, opened: {extensions_page: true, folder: true}, open_problem: null, platform: macos, browser: {key: chrome, name: Google Chrome, extensions_url: 'chrome://extensions/', sandbox: null, app_id: null, folder_visible: true}}}
 
-  # ==================================================================== data
+  /extension/download:
+    get:
+      operationId: getExtensionDownload
+      summary: The extension as a zip for a browser on another computer (reads only)
+      description: |
+        Only on a click in the Desktop. The extension shipped in the plugin as a zip, for a browser on another computer
+        of this computer's network: every file of the build plus the folder's marker (the unpacked copy can then update
+        itself through `GET /ext/package`), never the invitation and never a file outside the build. The REST router
+        only answers JSON, so the zip travels base64 inside the envelope; the Desktop saves it as
+        `HermesTube-extension-<version>.zip`. The same build gives the same bytes. Without a bundled extension:
+        `conflict`, `reason: no_bundle`. Reads only: never writes and never opens anything.
+      x-module: plugin/api/extension.py
+      x-unit: area-extension
+      x-data: {$ref: '#/components/schemas/ExtensionDownload'}
+      x-errors: [conflict]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {file_name: HermesTube-extension-0.2.2.zip, size: 22, sha256: 8739c76e681f900923b900c9df0ef75cf421d39cabb54650c4b9ad19b6a76d85, zip_b64: UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==}}
+
   /demo:
     get:
       operationId: getDemo
@@ -1692,7 +2091,7 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ImportBody'}
-            example: {path: ~/Downloads/mytube-backup.json}
+            example: {data: {version: 1, channels: []}}
       x-data: {$ref: '../shared/domain.schema.json#/$defs/DataReport'}
       x-errors: [invalid, not_found]
       responses:
@@ -1868,6 +2267,7 @@ paths:
                       - {id: cc_1, channel_id: UCBJycsmduvYEL83R_U4JriQ, group: stale, why: Sem vídeo novo há 240 dias, status: pending, scan_id: scan_3, created_at: 1762700000}
                   channels:
                     UCBJycsmduvYEL83R_U4JriQ: {id: UCBJycsmduvYEL83R_U4JriQ, title: Marques Brownlee, relation: subscribed, source: extension, added_at: 1762000000, handle: '@mkbhd', thumb: null, url: null, folder_id: null, favorite: false, muted: false, unsubscribed_at: null, last_video_at: 1741000000, videos_per_week: 0.0, shorts_ratio: null, ai_note: null, tag_ids: []}
+                  ex_retention_days: 30
 
   /cleanup/dismiss:
     post:
@@ -2262,12 +2662,52 @@ paths:
               schema: {$ref: '#/components/schemas/AnyEnvelope'}
               example: {ok: true, data: {count: 1}}
 
+  # ==================================================================== browser preferences
+  /prefs/browser:
+    get:
+      operationId: getBrowserPrefs
+      summary: Preferences of the HermesTube bar and home in the browser (shared with the extension)
+      description: '`BrowserPrefsService.get()` (`meta.browser_prefs`). Missing or unreadable record = defaults. The browser picks a change up on its next state read (up to 30 s, or at once when the tab gets focus).'
+      x-module: plugin/api/prefs.py
+      x-unit: area-prefs
+      x-data: {$ref: '../shared/domain.schema.json#/$defs/BrowserPrefs'}
+      x-errors: []
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {bar_position: left, only_favorites: false, home_enabled: false, home_replaces_youtube: false, updated_at: null}}
+    patch:
+      operationId: patchBrowserPrefs
+      summary: Change the browser preferences (only the keys sent)
+      description: '`BrowserPrefsService.update(patch)`: partial; `updated_at` = server time; invalid → `invalid` and nothing changes. Not history (no undo), like the other panel options.'
+      x-module: plugin/api/prefs.py
+      x-unit: area-prefs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BrowserPrefsPatch'}
+            example: {bar_position: right, only_favorites: true}
+      x-data: {$ref: '../shared/domain.schema.json#/$defs/BrowserPrefs'}
+      x-errors: [invalid, busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {bar_position: right, only_favorites: true, home_enabled: false, home_replaces_youtube: false, updated_at: 1762700200}}
+
   # ==================================================================== the extension's own server
   /health:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615', enum: ['47615', '47616', '47617', '47618', '47619', '47620', '47621', '47622', '47623', '47624']}
     get:
       operationId: extHealth
@@ -2278,6 +2718,7 @@ paths:
       parameters:
         - {name: device, in: query, required: false, description: 'Additive: id of the paired device asking for the server proof (with `nonce`).', schema: {type: string, minLength: 1, maxLength: 64}}
         - {name: nonce, in: query, required: false, description: 'Additive: fresh random hex chosen by the extension; with `device` the answer carries `proof`.', schema: {type: string, pattern: '^[0-9a-f]{32,128}$'}}
+        - {name: seen, in: query, required: false, description: 'Additive: `pairing` = the extension''s pairing screen (first-load tab, or the popup while not paired) is open. Without `device`, from the browser extension and while a pairing code is active, the server records the instant (`ext_pairing_seen_at` in `GET /status`); the answer is the same.', schema: {type: string, enum: [pairing]}}
       x-data: {$ref: '#/components/schemas/HealthResponse'}
       x-errors: []
       responses:
@@ -2291,8 +2732,9 @@ paths:
   /pair/complete:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     post:
       operationId: extPairComplete
@@ -2314,11 +2756,12 @@ paths:
                 - {$ref: '#/components/schemas/PairPakeConfirmBody'}
             example: {code: '482913', name: Chrome — Mac}
       x-data:
-        description: '`PairedDevice` for `{code, name}` and for PAKE round 2; `PairPakeChallenge` for PAKE round 1.'
+        description: '`PairedDevice` for `{code, name}` (this computer only); `PairPakeChallenge` for PAKE round 1; `PairSealedDevice` for PAKE round 2.'
         anyOf:
           - {$ref: '../shared/domain.schema.json#/$defs/PairedDevice'}
           - {$ref: '#/components/schemas/PairPakeChallenge'}
-      x-errors: [no_active_code, invalid_code, expired, used, locked, origin_required, invalid]
+          - {$ref: '#/components/schemas/PairSealedDevice'}
+      x-errors: [no_active_code, invalid_code, expired, used, locked, origin_required, host_forbidden, invalid]
       x-example-error: {ok: false, error: {code: invalid_code, message: Código errado (4 tentativas restantes), details: {remaining: 4}}}
       responses:
         '200':
@@ -2328,11 +2771,45 @@ paths:
               schema: {$ref: '#/components/schemas/AnyEnvelope'}
               example: {ok: true, data: {device: {id: dev_1, name: Chrome — Mac, created_at: 1762700000, last_seen: null, revoked_at: null, origin: chrome-extension://abcdefghijklmnopabcdefghijklmnop}, token: tok_Zx8kq3mR0vH2bN5yT1wC7pL4sD9fG6jA}}
 
+  /pair/invite:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    post:
+      operationId: extPairInvite
+      summary: Exchanges the invitation in the extension package for a token (single use)
+      description: 'Additive. The extension read `<plugin id>-invite.json` from its own folder (the one `POST /extension/setup` wrote) and sends the ticket once, to the address in that file. A known, open and unexpired ticket creates the same device and token as the code does (the request''s `chrome-extension://…` origin is pinned) and is closed in the same transaction; anything else answers `invite_refused` with `reason` (unknown | used | expired | replaced) and creates nothing. Only `sha256` of the ticket is stored.'
+      x-module: plugin/ext/pair.py
+      x-unit: area-pair
+      x-handler: pair_invite
+      x-deps: [db, devices]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PairInviteBody'}
+            example: {invite: inv_Zx8kq3mR0vH2bN5yT1wC7pL4sD9fG6jAa1b2c3d4e5f, name: Chrome — Mac}
+      x-data: {$ref: '../shared/domain.schema.json#/$defs/PairedDevice'}
+      x-errors: [invite_refused, origin_required, host_forbidden, invalid]
+      x-example-error: {ok: false, error: {code: invite_refused, message: 'this invitation was already used; pair with the code', reason: used}}
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data. Errors carry the HTTP status from x-error-codes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {device: {id: dev_1, name: Chrome — Mac, created_at: 1762700000, last_seen: null, revoked_at: null, origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop'}, token: tok_Zx8kq3mR0vH2bN5yT1wC7pL4sD9fG6jA}}
+
   /ext/unpair:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     post:
       operationId: extUnpair
@@ -2356,21 +2833,97 @@ paths:
               schema: {$ref: '#/components/schemas/AnyEnvelope'}
               example: {ok: true, data: {revoked: true}}
 
+  /ext/uninstall-key:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    post:
+      operationId: extUninstallKey
+      summary: A disconnect-only key for this device (the browser opens the removal page with it)
+      description: 'Additive. Answers a new random key (32 urlsafe bytes) that can only revoke the calling device, through `GET /ext/uninstalled`. The database keeps only `sha256(key)`, one per device; a new call replaces the previous key. The extension calls it when it pairs, when its service worker starts paired and when the port changes, and registers `http://<host>:<port>/ext/uninstalled?d=<device_id>&k=<key>` (the pairing''s host) with `chrome.runtime.setUninstallURL` (cleared on unpairing). No body.'
+      x-module: plugin/ext/pair.py
+      x-unit: area-pair
+      x-handler: uninstall_key
+      x-deps: [db]
+      security: [{deviceToken: []}]
+      x-data:
+        type: object
+        required: [key]
+        properties:
+          key: {type: string, minLength: 22, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$', description: 'Shown once; disconnects only this device.'}
+      x-errors: [unauthorized]
+      x-example-error: {ok: false, error: {code: unauthorized, message: invalid or revoked token}}
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {key: Qm9vZ2llLXdvb2dpZS1rZXktZXhhbXBsZS0xMjM0NTY}}
+
+  /ext/uninstalled:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    get:
+      operationId: extUninstalled
+      summary: The browser removed the extension (opened by the browser itself, no token)
+      description: 'Additive. The address the extension registers with `chrome.runtime.setUninstallURL`; the browser opens it in a tab after the extension is removed. With the device''s current disconnect-only key (`POST /ext/uninstall-key`; compared in constant time) it revokes that device and nothing else (as `POST /devices/{id}/revoke` does). A wrong key, an unknown device or one already revoked change nothing. A request that accepts `text/html` (the browser) gets a minimal page in the Hermes language, without any external resource: 200 when this call disconnected the device, 404 with the same neutral page for anything else (it tells nothing about devices or keys). Any other request gets the envelope below (always 200).'
+      x-module: plugin/ext/pair.py
+      x-unit: area-pair
+      x-handler: uninstalled
+      x-deps: [db, devices, settings]
+      security: []
+      parameters:
+        - {name: d, in: query, required: false, description: 'Device id.', schema: {type: string, maxLength: 64}, example: dev_1}
+        - {name: k, in: query, required: false, description: 'The device''s disconnect-only key.', schema: {type: string, maxLength: 128}, example: Qm9vZ2llLXdvb2dpZS1rZXktZXhhbXBsZS0xMjM0NTY}
+      x-data:
+        type: object
+        required: [revoked, lang]
+        properties:
+          revoked: {type: boolean, description: 'This call disconnected the device.'}
+          lang: {type: string, enum: [en, pt-BR], description: 'Language of the page (the Hermes language).'}
+      x-errors: []
+      responses:
+        '200':
+          description: 'Envelope (`data` follows x-data); or, when the request accepts `text/html`, the page saying the extension was removed and the browser disconnected'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {revoked: false, lang: en}}
+            text/html:
+              schema: {type: string}
+        '404':
+          description: 'Only for `text/html`: the neutral page (nothing was disconnected by this call)'
+          content:
+            text/html:
+              schema: {type: string}
+
   /ext/state:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     get:
       operationId: extGetState
       summary: State for the extension (chrome.alarms every 30 s while paired)
-      description: '`SyncIngest.ext_state(device_id)`: calls `Refresher.kick_if_due` and answers right away. `search_pending > 0` turns on polling `/ext/search-jobs` every 3 s.'
+      description: '`SyncIngest.ext_state(device_id)`: calls `Refresher.kick_if_due` and answers right away. `search_pending > 0` turns on polling `/ext/search-jobs` every 3 s. Additive: `prefs` (`BrowserPrefsService.get()`, built on `db`) and, in each folder, `favorite` and `sort` (from `taxonomy`); `favorites_new_total` (new videos counted once each in the channels of the ⭐ folders, subfolders included, together with the ⭐ channels). Optional query `v`: the extension''s `manifest.json` version (`N.N.N`), stored per device and shown by `GET /devices` as `ext_version`; a malformed value is ignored (never an error). Optional query `b`: the build stamp compiled into the extension''s service worker (64 lowercase hex), stored with the version and shown as `ext_build`; malformed, or sent without a valid `v`, it is ignored the same way.'
       x-module: plugin/ext/state.py
       x-unit: area-state
       x-handler: get_state
-      x-deps: [sync]
+      x-deps: [sync, taxonomy, db]
       security: [{deviceToken: []}]
+      parameters:
+        - {name: v, in: query, required: false, description: 'Version of the extension''s manifest.json (N.N.N); malformed = ignored.', schema: {type: string, maxLength: 32}, example: 0.2.2}
+        - {name: b, in: query, required: false, description: 'Build stamp compiled into the extension''s service worker (64 lowercase hex: the SHA-256 of its built files); malformed = ignored. Only the service worker sends it.', schema: {type: string, maxLength: 128}, example: 9f2c4e1a7b3d5f60817263544a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7}
       x-data: {$ref: '../shared/domain.schema.json#/$defs/ExtState'}
       x-errors: []
       responses:
@@ -2384,7 +2937,7 @@ paths:
                 data:
                   new_total: 12
                   tabs: [{tab_id: all-new, name: Tudo novo, count: 12, icon: null}]
-                  folders: [{folder_id: f_tech, name: Tech, count: 9, parent_id: null}]
+                  folders: [{folder_id: f_tech, name: Tech, count: 9, parent_id: null, favorite: true, sort: 0}]
                   search_pending: 0
                   queue_pending: 1
                   home_on_youtube: true
@@ -2397,12 +2950,15 @@ paths:
                   language: auto
                   device_id: dev_1
                   server_time: 1762700100
+                  favorites_new_total: 9
+                  prefs: {bar_position: left, only_favorites: false, home_enabled: false, home_replaces_youtube: false, updated_at: null}
 
   /ext/sync/subscriptions:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     post:
       operationId: extSyncSubscriptions
@@ -2434,8 +2990,9 @@ paths:
   /ext/sync/watch:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     post:
       operationId: extSyncWatch
@@ -2464,8 +3021,9 @@ paths:
   /ext/feed:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     get:
       operationId: extGetFeed
@@ -2494,12 +3052,14 @@ paths:
   /ext/videos/state:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     post:
       operationId: extPostVideosState
       summary: Quick actions of the Home on youtube.com (seen, later, archive, 👍/👎)
+      description: 'Same body and rules as `POST /videos/state`, written as the browser: one history group with `actor=extension` and the device id in the payload. `change_id` is what the bar''s Undo sends to `POST /ext/changes/{id}/undo`.'
       x-module: plugin/ext/feed.py
       x-unit: area-feed
       x-handler: post_videos_state
@@ -2511,7 +3071,7 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/VideoStateChange'}
             example: {video_ids: [dQw4w9WgXcQ], state: later}
-      x-data: {$ref: '#/components/schemas/ChangedResult'}
+      x-data: {$ref: '#/components/schemas/ExtVideoStateResult'}
       x-errors: [invalid]
       responses:
         '200':
@@ -2519,13 +3079,14 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AnyEnvelope'}
-              example: {ok: true, data: {changed: 1}}
+              example: {ok: true, data: {changed: 1, change_id: 62}}
 
   /ext/read:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     post:
       operationId: extPostRead
@@ -2554,8 +3115,9 @@ paths:
   /ext/queue:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     get:
       operationId: extGetQueue
@@ -2586,8 +3148,9 @@ paths:
   /ext/queue/{id}/result:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     post:
       operationId: extPostQueueResult
@@ -2618,8 +3181,9 @@ paths:
   /ext/search-jobs:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     get:
       operationId: extGetSearchJobs
@@ -2650,8 +3214,9 @@ paths:
   /ext/search-jobs/{id}/result:
     x-transport: ext
     servers:
-      - url: 'http://127.0.0.1:{port}'
+      - url: 'http://{host}:{port}'
         variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
           port: {default: '47615'}
     post:
       operationId: extPostSearchResult
@@ -2678,3 +3243,415 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AnyEnvelope'}
               example: {ok: false, error: {code: conflict, message: Busca vencida; o host já completou}}
+
+  # -------------------------------------------------------------------- browser: library, actions and preferences
+  # Rules for every route below (ext-protocol.md §6, "Browser library and actions"): writes only change channels,
+  # folders, preferences and local playlists; channel/folder writes record `actor=extension`; nothing here reaches
+  # the unsubscribe queue or the cleanup; no folder is deleted or renamed and no channel is deleted.
+  /ext/library:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    get:
+      operationId: extGetLibrary
+      summary: Folder tree (order, ⭐, new counts) and the channels in it, for the bar
+      description: 'Read only. `TaxonomyService.list_folders` + `ChannelService.list(subscribed, followed)` + `FeedEngine.new_counts`, no network.'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: get_library
+      x-deps: [taxonomy, channels, feed]
+      security: [{deviceToken: []}]
+      x-data: {$ref: '#/components/schemas/ExtLibrary'}
+      x-errors: [busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example:
+                ok: true
+                data:
+                  folders:
+                    - {folder_id: f_tech, name: Tech, count: 9, parent_id: null, favorite: true, sort: 0}
+                    - {folder_id: f_ai, name: AI, count: 4, parent_id: f_tech, favorite: false, sort: 0}
+                    - {folder_id: f_music, name: Music, count: 0, parent_id: null, favorite: false, sort: 1}
+                  channels:
+                    - {id: UCBJycsmduvYEL83R_U4JriQ, title: Marques Brownlee, relation: subscribed, source: extension, added_at: 1762000000, handle: '@mkbhd', thumb: null, url: 'https://www.youtube.com/@mkbhd', folder_id: f_tech, favorite: true, muted: false, unsubscribed_at: null, last_video_at: 1762690000, videos_per_week: 2.5, shorts_ratio: 0.1, ai_note: null, tag_ids: []}
+                  new_by_channel: {UCBJycsmduvYEL83R_U4JriQ: 2}
+                  unfiled_new: 3
+                  new_total: 12
+
+  /ext/channels/{id}:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    get:
+      operationId: extGetChannel
+      summary: The channel of the current page (known or not, folder, ⭐, relation)
+      description: '`{id}` = `UC…` id, or `@handle` (URL-encoded) when the page only shows the handle; lookup through `ChannelService.find_duplicate`, no network. Unknown channel = `known: false` (not an error).'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: get_channel
+      x-deps: [channels, taxonomy, feed]
+      security: [{deviceToken: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, minLength: 2, maxLength: 120}, example: UCBJycsmduvYEL83R_U4JriQ}
+      x-data: {$ref: '#/components/schemas/ExtChannelView'}
+      x-errors: [invalid, busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example:
+                ok: true
+                data:
+                  known: true
+                  channel: {id: UCBJycsmduvYEL83R_U4JriQ, title: Marques Brownlee, relation: subscribed, source: extension, added_at: 1762000000, handle: '@mkbhd', thumb: null, url: 'https://www.youtube.com/@mkbhd', folder_id: f_ai, favorite: false, muted: false, unsubscribed_at: null, last_video_at: 1762690000, videos_per_week: 2.5, shorts_ratio: 0.1, ai_note: null, tag_ids: []}
+                  folder_path:
+                    - {id: f_tech, name: Tech, parent_id: null, color: null, sort: 0, favorite: true}
+                    - {id: f_ai, name: AI, parent_id: f_tech, color: null, sort: 0, favorite: false}
+                  new_count: 2
+    patch:
+      operationId: extPatchChannel
+      summary: Move the channel to a folder and/or (un)star it, from the browser
+      description: 'Only `folder_id` and `favorite` (`ChannelService.update`, `actor=extension`, one history group per request). The channel must be in the library (unknown → `not_found`: follow it first). Never changes the relation.'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: patch_channel
+      x-deps: [db, channels, taxonomy, changelog]
+      security: [{deviceToken: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, minLength: 24, maxLength: 24}, example: UCBJycsmduvYEL83R_U4JriQ}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExtChannelPatch'}
+            example: {folder_id: f_tech, favorite: true}
+      x-data: {$ref: '#/components/schemas/ExtChannelChange'}
+      x-errors: [not_found, invalid, busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example:
+                ok: true
+                data:
+                  channel: {id: UCBJycsmduvYEL83R_U4JriQ, title: Marques Brownlee, relation: subscribed, source: extension, added_at: 1762000000, handle: '@mkbhd', thumb: null, url: 'https://www.youtube.com/@mkbhd', folder_id: f_tech, favorite: true, muted: false, unsubscribed_at: null, last_video_at: 1762690000, videos_per_week: 2.5, shorts_ratio: 0.1, ai_note: null, tag_ids: []}
+                  change_id: 57
+
+  /ext/channels/follow:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    post:
+      operationId: extFollowChannel
+      summary: Follow the page's channel without subscribing
+      description: 'Same path as pasting a channel in Hermes (`ChannelService.add(relation=followed, actor=extension)`; with a `UC…` id no lookup is needed, otherwise 1 short request to YouTube). Already `subscribed`/`followed` → answers the channel with `change_id: null`. `ex`/`ignored` → becomes `followed`; for an `ex` channel the answer also carries `change_id: null`: the change is in the history, but the browser cannot undo it (that would set `ex` again; undo it in Hermes). Past the deadline → `timeout` with `details.pending: true`: the lookup keeps going and the channel shows up shortly; the same request sent again meanwhile joins it (no second lookup). Never creates `subscribed` and never touches YouTube''s subscription.'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: follow_channel
+      x-deps: [db, channels, taxonomy, changelog, refresher]
+      security: [{deviceToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExtFollowBody'}
+            example: {url_or_handle: UCsBjURrPoezykLs9EqgamOA, folder_id: f_tech}
+      x-data: {$ref: '#/components/schemas/ExtChannelChange'}
+      x-errors: [invalid, not_found, conflict, youtube_error, timeout, busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example:
+                ok: true
+                data:
+                  channel: {id: UCsBjURrPoezykLs9EqgamOA, title: Fireship, relation: followed, source: link, added_at: 1762700100, handle: '@fireship', thumb: null, url: 'https://www.youtube.com/@fireship', folder_id: f_tech, favorite: false, muted: false, unsubscribed_at: null, last_video_at: null, videos_per_week: null, shorts_ratio: null, ai_note: null, tag_ids: []}
+                  change_id: 58
+
+  /ext/folders:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    post:
+      operationId: extCreateFolder
+      summary: Create a folder from the browser (optionally moving a channel into it)
+      description: '`TaxonomyService.create_folder(actor=extension)`; with `channel_id`, also `ChannelService.move` in the same history group. Same name rules as the Desktop (empty, longer than 200 or repeated under the same parent → `invalid`/`conflict`). From the browser a folder sits at most 10 levels deep (a deeper `parent_id` → `invalid`, `details.field: parent_id`) and no new folder is created once the library has 500 (`conflict`); Hermes itself is not limited.'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: create_folder
+      x-deps: [db, taxonomy, channels, changelog]
+      security: [{deviceToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExtFolderCreate'}
+            example: {name: Web dev, parent_id: f_tech, channel_id: UCsBjURrPoezykLs9EqgamOA}
+      x-data: {$ref: '#/components/schemas/ExtFolderChange'}
+      x-errors: [invalid, conflict, not_found, busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {folder: {id: f_web, name: Web dev, parent_id: f_tech, color: null, sort: 1, favorite: false}, change_id: 59}}
+
+  /ext/folders/{id}:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    patch:
+      operationId: extPatchFolder
+      summary: (Un)star a folder from the browser
+      description: '`TaxonomyService.update_folder(favorite=, actor=extension)`. Only `favorite`.'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: patch_folder
+      x-deps: [db, taxonomy, changelog]
+      security: [{deviceToken: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 120}, example: f_tech}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExtFolderPatch'}
+            example: {favorite: true}
+      x-data: {$ref: '#/components/schemas/ExtFolderChange'}
+      x-errors: [not_found, invalid, busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {folder: {id: f_tech, name: Tech, parent_id: null, color: null, sort: 0, favorite: true}, change_id: 60}}
+
+  /ext/folders/reorder:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    post:
+      operationId: extReorderFolders
+      summary: Reorder sibling folders from the browser
+      description: '`TaxonomyService.reorder_folders(ids, actor=extension)`: the given ids first, in that order, the other siblings after; ids of different parents → `invalid`.'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: reorder_folders
+      x-deps: [db, taxonomy, changelog]
+      security: [{deviceToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExtIdList'}
+            example: {ids: [f_music, f_tech]}
+      x-data: {$ref: '#/components/schemas/ExtReorderResult'}
+      x-errors: [not_found, invalid, busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {count: 2, change_id: 61}}
+
+  /ext/changes/{id}/undo:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    post:
+      operationId: extUndoChange
+      summary: Undo a change the extension made (the "Undo" of the bar's notice)
+      description: 'Only entries whose `actor` is `extension` and whose `payload.device_id` is the calling device (the whole group; any entry made in Hermes or by another paired browser → `undo_refused`, `reason: other_actor`). `undo_refused` with `reason: not_undoable` when the group holds an action the browser routes never write (a sync''s `ex` marking, a follow of an `ex` channel), or when a later history entry, not undone and outside the group, touches the same channel or folder (changed again since: an old state never overwrites a newer one; undo it in Hermes). For the browser''s video writes (`video_state`, `playlist_add`): `not_undoable` when a later history entry changed the same video''s state, when the video''s state is no longer what the change set, or when an item the add put in the playlist is gone or was added again since. Dispatches only to channels, folders, video state and local playlists. Already undone → `undo_refused` (`already_undone`).'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: undo_change
+      x-deps: [changelog, channels, taxonomy]
+      security: [{deviceToken: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}, example: 57}
+      x-data: {$ref: '#/components/schemas/UndoResult'}
+      x-errors: [not_found, undo_refused, invalid, busy]
+      x-example-error: {ok: false, error: {code: undo_refused, reason: other_actor, message: This change was not made in the browser; undo it in Hermes}}
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example:
+                ok: true
+                data:
+                  undone:
+                    - {id: 57, ts: 1762700000, actor: extension, action: channel_move, payload: {label: Move 1 channel to Tech, count: 1, device_id: dev_1}, undo: {before: {UCBJycsmduvYEL83R_U4JriQ: f_ai}}, group_id: null, undone_at: 1762700030}
+
+  /ext/prefs:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    get:
+      operationId: extGetPrefs
+      summary: Browser preferences (the same record the Desktop edits)
+      description: '`BrowserPrefsService.get()`; also inside `ExtState.prefs` on every state read.'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: get_prefs
+      x-deps: [db, clock]
+      security: [{deviceToken: []}]
+      x-data: {$ref: '../shared/domain.schema.json#/$defs/BrowserPrefs'}
+      x-errors: [busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {bar_position: left, only_favorites: false, home_enabled: false, home_replaces_youtube: false, updated_at: 1762700200}}
+    patch:
+      operationId: extPatchPrefs
+      summary: Change the browser preferences from the bar or the popup
+      description: '`BrowserPrefsService.update(patch)` (partial; `updated_at` = server time). Not history.'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: patch_prefs
+      x-deps: [db, clock]
+      security: [{deviceToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BrowserPrefsPatch'}
+            example: {bar_position: right}
+      x-data: {$ref: '../shared/domain.schema.json#/$defs/BrowserPrefs'}
+      x-errors: [invalid, busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {bar_position: right, only_favorites: false, home_enabled: false, home_replaces_youtube: false, updated_at: 1762700300}}
+
+  /ext/playlists:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    get:
+      operationId: extGetPlaylists
+      summary: Local playlists, for "Add to playlist" on a video page
+      description: 'Same data as `GET /playlists` (`PlaylistService`); with `video_id`, `member_of` lists the playlists that already hold it. Local only: nothing is read from or written to the YouTube account.'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: get_playlists
+      x-deps: [db, clock]
+      security: [{deviceToken: []}]
+      parameters:
+        - {name: video_id, in: query, required: false, schema: {type: string, pattern: '^[A-Za-z0-9_-]{11}$'}, example: dQw4w9WgXcQ}
+      x-data: {$ref: '#/components/schemas/PlaylistsView'}
+      x-errors: [invalid, busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {items: [{id: pl_3f9a1c2b7d4e, name: Physics, count: 2, first_video_id: dQw4w9WgXcQ, created_at: 1762700000, updated_at: 1762710000}], member_of: [pl_3f9a1c2b7d4e]}}
+
+  /ext/playlists/{id}/items:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    post:
+      operationId: extAddPlaylistItems
+      summary: Add the page's video to a local playlist (at the end; already there = left as is)
+      description: 'Same rules as `POST /playlists/{id}/items` (`PlaylistService.add`; only videos the library knows, read through `VideoStore.get`). Local only. Unlike the Desktop''s, it is history: one `playlist_add` entry with `actor=extension`, the device id and only the videos it added; `change_id` undoes it (`POST /ext/changes/{id}/undo` takes out those items, never one that was already there).'
+      x-module: plugin/ext/library.py
+      x-unit: area-prefs
+      x-handler: add_playlist_items
+      x-deps: [db, clock, video_store]
+      security: [{deviceToken: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 120}, example: pl_3f9a1c2b7d4e}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlaylistVideos'}
+            example: {video_ids: [dQw4w9WgXcQ]}
+      x-data: {$ref: '#/components/schemas/ExtPlaylistItemsResult'}
+      x-errors: [not_found, invalid, conflict, busy]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {playlist: {id: pl_3f9a1c2b7d4e, name: Physics, count: 3, first_video_id: dQw4w9WgXcQ, created_at: 1762700000, updated_at: 1762710100}, changed: 1, change_id: 63}}
+
+  /ext/package:
+    x-transport: ext
+    servers:
+      - url: 'http://{host}:{port}'
+        variables:
+          host: {default: '127.0.0.1', description: '`127.0.0.1`; on the wide bind (the person chose the local network), also a served private IPv4 address of this computer (ext-protocol.md §1)'}
+          port: {default: '47615'}
+    get:
+      operationId: extGetPackage
+      summary: The files of the extension shipped in this plugin, for the extension to update itself
+      description: 'Additive. Read only by a paired extension, after the person clicked Update (it never updates on its own): the build shipped inside this plugin and the folder''s marker, each with its relative path, `sha256`, size and bytes, the manifest last (ext-protocol.md §3 "Updating in place"). The extension checks the folder, then every hash, before it writes anything. Without a bundled extension: `conflict`, `reason: no_bundle`.'
+      x-module: plugin/ext/package.py
+      x-unit: area-extension
+      x-handler: get_package
+      x-deps: []
+      security: [{deviceToken: []}]
+      x-data: {$ref: '#/components/schemas/ExtPackageFiles'}
+      x-errors: [unauthorized, conflict]
+      responses:
+        '200':
+          description: Envelope; `data` follows x-data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnyEnvelope'}
+              example: {ok: true, data: {name: HermesTube, version: 0.2.2, marker: tube-folder.json, files: [{path: background.js, sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae, size: 3, data: Zm9v}, {path: manifest.json, sha256: 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a, size: 2, data: e30=}]}}

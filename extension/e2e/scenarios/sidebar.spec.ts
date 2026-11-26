@@ -563,7 +563,7 @@ test('section in the guide with counters, aligned; pane with /ext/feed; mark as 
   const read = await stub.waitFor((r) => r.key === 'POST /ext/read', { since: markAt, timeout: 8000 })
   expect(read.at - markAt).toBeGreaterThanOrEqual(4800)
   expect(read.body).toEqual({ kind: 'folder', id: 'f_tech' })
-  expect(read.headers.authorization).toMatch(/^Bearer /)
+  expect(read.via?.kind).toBe('channel')
   await stub.waitFor((r) => r.key === 'GET /ext/state' && r.at >= read.at)
   await page.waitForTimeout(1500)
   expect(stub.requests({ key: 'POST /ext/read' })).toHaveLength(1)

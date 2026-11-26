@@ -6,8 +6,14 @@
 Rules (measured in a spike):
 
 - **Buttons only on a messaging platform** (Telegram etc.). Local session (Desktop/TUI/CLI), cron,
-  no session or a ``ctx`` without ``ask_choice`` → a text answer pointing to the Home; nothing is
-  approved and no long call runs (the Desktop cuts off at 30 s and re-runs the command).
+  no session or a ``ctx`` without ``ask_choice`` → a text answer pointing to Hermes Desktop;
+  nothing is approved and no long call runs (the Desktop cuts off at 30 s and re-runs the
+  command). The one exception is ``cleanup`` in the local Hermes CLI (below).
+- **Cleanup approval only by the account owner** (plan B13, decision D3): the Desktop's
+  ``cleanup.approve`` RPC, or ``/tube cleanup`` on an ``APPROVAL_SURFACES`` surface (the local
+  Hermes CLI). Any user a messaging gateway admits can DM the bot, so on a messaging platform
+  (Telegram, Discord, Slack...) ``/tube cleanup`` scans and **lists** the candidates and points
+  to the Desktop: it never offers the confirmation button and never calls ``Cleanup.approve``.
 - **Direct chats only.** On a messaging platform, a group, channel, forum or thread (or a run
   where Hermes passed no ``source``) gets one line pointing to a direct chat with the bot (plus
   the help for ``help``): no question, no subscriptions, no routine, nothing approved.
@@ -16,11 +22,12 @@ Rules (measured in a spike):
 - ``None`` (timeout, cancelled, free text, "Other", no human) = **stop without acting**. An
   exception while asking = ``None``. Each decision is saved right away (``/stop`` does not stop
   the loop and swallows the summary).
-- ``faxina``: two steps per group; only the confirmation choice (a new, unpredictable value per
-  question) calls ``Cleanup.approve(ids, ApprovedVia.ask_choice)``. Hermes maps a typed number
-  or label to its choice, so typing the confirmation's number or label approves too; that is why
-  the confirmation never sits where "Unsubscribe these N" was in the first step (a repeated "2"
-  stops) and the two labels differ (no typed text passes both steps). ``None``, free text, a
+- ``faxina`` (local CLI only): two steps per group; only the confirmation choice (a new,
+  unpredictable value per question) calls ``Cleanup.approve(ids, ApprovedVia.ask_choice)``.
+  Hermes maps a typed number or label to its choice, so typing the confirmation's number or
+  label approves too; that is why the confirmation never sits where "Unsubscribe these N" was in
+  the first step (a repeated "2" stops) and the two labels differ (no typed text passes both
+  steps). ``None``, free text, a
   value that is merely similar and an exception never approve.
 - Everything inside ``try/except`` returning text (an exception in the handler becomes "unknown
   command").
@@ -38,6 +45,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from tube_pkg.core import background
 from tube_pkg.core import types as T
 from tube_pkg.core.ai import (
     NO_MODEL_MESSAGE,
@@ -45,6 +53,7 @@ from tube_pkg.core.ai import (
     PROVIDER_UNAVAILABLE_MESSAGE,
     provider_route,
 )
+from tube_pkg.routines.catalog import canonical_key
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +90,11 @@ NON_MESSAGING_SURFACES = frozenset(
 """Surfaces without a human in a messaging chat (mirrors Hermes'
 ``NON_MESSAGING_SESSION_SURFACES`` + ``acp``/``cron``). Anything else = messaging platform
 (deny by default, like Hermes)."""
+
+APPROVAL_SURFACES = frozenset({"cli"})
+"""Surfaces where ``/tube cleanup`` may ask and approve (plan B13, D3): the local Hermes CLI, whose
+``ask_choice`` is the terminal's own prompt (``ctx.session_surface()`` is ``cli`` in the classic
+CLI process). Every messaging platform only lists; the Desktop approves through its RPC."""
 
 DIRECT_CHAT_TYPES = frozenset({"dm", "direct", "private"})
 """``source.chat_type`` values of a direct chat with the bot (Hermes' adapters normalize a
@@ -138,7 +152,7 @@ _TEXT: dict[str, dict[str, str]] = {
             " inscrições e poderia responder aos botões."
         ),
         "unknown": "Subcomando desconhecido: {sub}",
-        "home": "Abra a Home do plugin no Hermes Desktop.",
+        "home": "Abra Inscrições no HermesTube (Hermes Desktop).",
         "error": "/tube: erro — {err}",
         "internal": "erro interno (detalhes no log do Hermes)",
         "unavailable": "/tube {sub}: ainda não disponível nesta versão.",
@@ -148,7 +162,7 @@ _TEXT: dict[str, dict[str, str]] = {
         "no_favs": "⭐ sem novidade",
         "ext_on": "Extensão: conectada ({n} navegador(es))",
         "ext_idle": "Extensão: nenhum navegador conectado agora",
-        "ext_off": "Extensão: desconectada (abra a Home para religar)",
+        "ext_off": "Extensão: desconectada (abra o HermesTube no Hermes Desktop para religar)",
         "rss_down": "RSS do YouTube fora do ar há {ago}; mostrando o que já tem.",
         "next": "Próximo: {title} — {channel}",
         "last_rss": "Última leitura RSS: {ago}",
@@ -160,7 +174,10 @@ _TEXT: dict[str, dict[str, str]] = {
         "triage_usage": "Uso: /tube triar [n] — n de 1 a 10 (inválido: {arg}).",
         "nothing_new": "Nada novo para triar.",
         "triage_text": "Vídeos novos para triar:",
-        "triage_local": "Aqui não dá para usar botões. Trie na Home (Desktop) ou no Telegram.",
+        "triage_local": (
+            "Aqui não dá para usar botões. Trie em Inscrições no HermesTube (Hermes Desktop) ou no"
+            " Telegram."
+        ),
         "nothing_changed": "Nada foi alterado.",
         "no_answer_first": "Sem resposta (tempo esgotado, cancelado ou fora dos botões).",
         "ask_failed": "Não deu para perguntar: {err}",
@@ -193,17 +210,26 @@ _TEXT: dict[str, dict[str, str]] = {
         ),
         "cleanup_list": "Faxina: {n} canal(is) na última varredura:",
         "cleanup_local": (
-            "Aprove na página Faxina da Home (Desktop) ou com /tube faxina no Telegram."
+            "Aprove na seção Faxina do HermesTube no Hermes Desktop ou com /tube faxina na CLI"
+            " local do Hermes, no terminal."
+        ),
+        "cleanup_gateway": (
+            "Nada é aprovado por um chat: aprove na seção Faxina do HermesTube no Hermes Desktop."
         ),
         "cleanup_q1": "Faxina · {group} · {n} canal(is)",
         "cleanup_q1_tail": "Cancelar a inscrição destes?",
         "cleanup_q2": (
-            "Confirmar o cancelamento de {n} canal(is) ({group})? A extensão executa depois, um"
-            " por vez; até lá dá para desfazer na Home."
+            "Confirmar o cancelamento de {n} canal(is) ({group})? Nada roda sozinho: depois, um"
+            " clique em Executar agora no popup da extensão HermesTube libera a fila (até 100"
+            " itens, por 2 horas); até lá dá para desfazer na Faxina do HermesTube (Hermes"
+            " Desktop)."
         ),
         "more": "+{n} outro(s)",
         "more_next": "(+{n} na próxima pergunta)",
-        "cleanup_summary": "Faxina: {n} canal(is) aprovado(s) para cancelar (a extensão executa).",
+        "cleanup_summary": (
+            "Faxina: {n} canal(is) aprovado(s) para cancelar. Clique em Executar agora no popup"
+            " da extensão para a fila rodar."
+        ),
         "cleanup_none_approved": "Faxina: nada aprovado.",
         "cleanup_skipped": "Grupos pulados: {n}",
         "cleanup_stopped": "Você parou a faxina.",
@@ -212,8 +238,9 @@ _TEXT: dict[str, dict[str, str]] = {
         "cleanup_cap": "Limite de perguntas atingido; continue com /tube faxina.",
         "theme_usage": "Uso: /tube assunto <assunto> (até 200 caracteres).",
         "theme_local": (
-            "Montar uma aba por assunto leva até 1 min e meio; aqui não dá. Use Nova aba por"
-            " assunto na Home (Desktop) ou peça ao agente: monta uma aba sobre {query}."
+            "Montar uma aba por assunto leva até 1 min e meio; aqui não dá. Use + Nova aba →"
+            " Assunto em Inscrições no HermesTube (Hermes Desktop) ou peça ao agente: monta uma aba"
+            " sobre {query}."
         ),
         "theme_wait": 'Montando uma aba sobre "{query}"… (até 1 min e meio)',
         "theme_head": "{icon}{name}: {videos} vídeos · {channels} canais",
@@ -224,8 +251,14 @@ _TEXT: dict[str, dict[str, str]] = {
         "theme_empty": (
             'Nenhum vídeo encontrado para "{query}" (0 na prévia). Tente outro assunto.'
         ),
-        "theme_saved": "Aba criada: {name}. Veja na Home ou com /tube abas.",
-        "theme_kept": "Prévia guardada, não salva. Salve depois na Home (Nova aba por assunto).",
+        "theme_saved": (
+            "Aba criada: {name}. Veja em Inscrições no HermesTube (Hermes Desktop) ou com /tube"
+            " abas."
+        ),
+        "theme_kept": (
+            "Prévia guardada, não salva. Salve depois em Inscrições no HermesTube (Hermes Desktop),"
+            " em + Nova aba → Assunto."
+        ),
         "theme_save_failed": "Não salvei: {err}",
         "theme_no_model": (
             "Nenhum modelo de IA disponível. Escolha um e entre na conta em Ajustes → Modelos."
@@ -242,7 +275,7 @@ _TEXT: dict[str, dict[str, str]] = {
         "theme_busy": "Já há uma aba por assunto em andamento; espere ela terminar.",
         "theme_timeout": "A aba demorou demais e foi interrompida; tente de novo.",
         "routines_usage": "Rotinas desconhecidas: {keys}. Válidas: {valid}.",
-        "routines_local": "Instale pelo Telegram (/tube rotinas) ou pela Home. Rotinas:",
+        "routines_local": "Instale pelo Telegram (/tube rotinas). Rotinas:",
         "routines_installed": "instalada",
         "routines_missing": "não instalada",
         "routines_cancelled": "Nada instalado.",
@@ -278,7 +311,7 @@ _TEXT: dict[str, dict[str, str]] = {
             " subscriptions and could answer its buttons."
         ),
         "unknown": "Unknown subcommand: {sub}",
-        "home": "Open the plugin Home in Hermes Desktop.",
+        "home": "Open Subscriptions in HermesTube (Hermes Desktop).",
         "error": "/tube: error — {err}",
         "internal": "internal error (details in the Hermes log)",
         "unavailable": "/tube {sub}: not available in this version yet.",
@@ -288,7 +321,7 @@ _TEXT: dict[str, dict[str, str]] = {
         "no_favs": "⭐ nothing new",
         "ext_on": "Extension: connected ({n} browser(s))",
         "ext_idle": "Extension: no browser connected right now",
-        "ext_off": "Extension: disconnected (open the Home to reconnect)",
+        "ext_off": "Extension: disconnected (open HermesTube in Hermes Desktop to reconnect)",
         "rss_down": "YouTube RSS down for {ago}; showing what is already here.",
         "next": "Next: {title} — {channel}",
         "last_rss": "Last RSS read: {ago}",
@@ -301,7 +334,8 @@ _TEXT: dict[str, dict[str, str]] = {
         "nothing_new": "Nothing new to triage.",
         "triage_text": "New videos to triage:",
         "triage_local": (
-            "Buttons are not available here. Triage in the Home (Desktop) or on Telegram."
+            "Buttons are not available here. Triage in Subscriptions in HermesTube (Hermes Desktop)"
+            " or on Telegram."
         ),
         "nothing_changed": "Nothing was changed.",
         "no_answer_first": "No answer (timed out, cancelled or not a button).",
@@ -333,18 +367,28 @@ _TEXT: dict[str, dict[str, str]] = {
         "cleanup_empty": "Nothing to clean up in the last scan. To scan again: /tube cleanup new",
         "cleanup_list": "Cleanup: {n} channel(s) in the last scan:",
         "cleanup_local": (
-            "Approve in the Cleanup page of the Home (Desktop) or with /tube cleanup on Telegram."
+            "Approve in the Cleanup section of HermesTube in Hermes Desktop or with /tube cleanup "
+            "in"
+            " the local Hermes CLI, in a terminal."
+        ),
+        "cleanup_gateway": (
+            "Nothing is approved from a chat: approve in the Cleanup section of HermesTube in "
+            "Hermes"
+            " Desktop."
         ),
         "cleanup_q1": "Cleanup · {group} · {n} channel(s)",
         "cleanup_q1_tail": "Unsubscribe from these?",
         "cleanup_q2": (
-            "Confirm unsubscribing from {n} channel(s) ({group})? The extension runs it later, one"
-            " at a time; until then you can undo it in the Home."
+            "Confirm unsubscribing from {n} channel(s) ({group})? Nothing runs on its own: then one"
+            " Run now click in the HermesTube extension's popup releases the queue (up to 100"
+            " items, for 2 hours); until then you can undo it in Cleanup in HermesTube (Hermes"
+            " Desktop)."
         ),
         "more": "+{n} more",
         "more_next": "(+{n} in the next question)",
         "cleanup_summary": (
-            "Cleanup: {n} channel(s) approved to unsubscribe (the extension runs it)."
+            "Cleanup: {n} channel(s) approved to unsubscribe. Click Run now in the extension's"
+            " popup for the queue to run."
         ),
         "cleanup_none_approved": "Cleanup: nothing approved.",
         "cleanup_skipped": "Groups skipped: {n}",
@@ -354,8 +398,9 @@ _TEXT: dict[str, dict[str, str]] = {
         "cleanup_cap": "Question limit reached; continue with /tube cleanup.",
         "theme_usage": "Usage: /tube topic <subject> (up to 200 characters).",
         "theme_local": (
-            "Building a topic tab takes up to 1.5 min; not here. Use New topic tab in the Home"
-            " (Desktop) or ask the agent: build a tab about {query}."
+            "Building a topic tab takes up to 1.5 min; not here. Use + New tab → Topic in"
+            " Subscriptions in HermesTube (Hermes Desktop) or ask the agent: build a tab about"
+            " {query}."
         ),
         "theme_wait": 'Building a tab about "{query}"… (up to 1.5 min)',
         "theme_head": "{icon}{name}: {videos} videos · {channels} channels",
@@ -364,8 +409,14 @@ _TEXT: dict[str, dict[str, str]] = {
         "theme_top": "Examples:",
         "theme_ask": "Save as a tab?",
         "theme_empty": 'No videos found for "{query}" (0 in the preview). Try another topic.',
-        "theme_saved": "Tab created: {name}. See it in the Home or with /tube tabs.",
-        "theme_kept": "Preview kept, not saved. Save it later in the Home (New topic tab).",
+        "theme_saved": (
+            "Tab created: {name}. See it in Subscriptions in HermesTube (Hermes Desktop) or with"
+            " /tube tabs."
+        ),
+        "theme_kept": (
+            "Preview kept, not saved. Save it later in Subscriptions in HermesTube (Hermes"
+            " Desktop), under + New tab → Topic."
+        ),
         "theme_save_failed": "Not saved: {err}",
         "theme_no_model": NO_MODEL_MESSAGE,
         "ai_unreachable": PROVIDER_UNAVAILABLE_MESSAGE.replace("{route}", " ({route})"),
@@ -373,7 +424,7 @@ _TEXT: dict[str, dict[str, str]] = {
         "theme_busy": "A topic tab is already being built; wait for it to finish.",
         "theme_timeout": "The topic tab took too long and was interrupted; try again.",
         "routines_usage": "Unknown routines: {keys}. Valid: {valid}.",
-        "routines_local": "Install from Telegram (/tube routines) or from the Home. Routines:",
+        "routines_local": "Install from Telegram (/tube routines). Routines:",
         "routines_installed": "installed",
         "routines_missing": "not installed",
         "routines_cancelled": "Nothing installed.",
@@ -621,36 +672,49 @@ def handle(
     can_ask = (
         ctx is not None
         and callable(getattr(ctx, "ask_choice", None))
-        and surface not in NON_MESSAGING_SURFACES
+        and (
+            surface not in NON_MESSAGING_SURFACES
+            or (sub == "faxina" and surface in APPROVAL_SURFACES)  # B13: the owner's terminal
+        )
     )
     call = _Call(
         ctx=ctx, lang=lang, surface=surface, ask=_Asker(ctx, can_ask, lang=lang), args=parts[1:]
     )
     try:
-        if not sub:
-            out = _summary(call)
-        elif sub == "triar":
-            out = _triage(call)
-        elif sub == "faxina":
-            out = _cleanup(call)
-        elif sub == "tema":
-            out = _theme(call, " ".join(parts[1:]))
-        elif sub == "abas":
-            out = _tabs(call)
-        elif sub == "status":
-            out = _status(call)
-        elif sub == "rotinas":
-            out = _routines(call)
-        elif sub == "ajuda":
-            out = call.t("help")
-        else:
-            out = call.t("unknown", sub=_one_line(word, 40)) + "\n" + call.t("help")
+        # a background task tied to no database: a code generation swap stops it (a model
+        # answer is not waited for) and waits for it before closing the databases
+        with background.task(f"/tube {sub or 'summary'}"):
+            out = _dispatch(call, sub, word, parts)
     except NotImplementedError:
         out = call.t("unavailable", sub=sub or "")
+    except background.Stopped as exc:
+        # the same answer as any failure, without a traceback (asked again, the new code runs it)
+        logger.info("/tube %s stopped for a code reload", sub)
+        out = call.t("error", err=_err(exc, lang))
     except Exception as exc:  # noqa: BLE001 — an exception would become "unknown command"
         logger.exception("/tube %s failed", sub)
         out = call.t("error", err=_err(exc, lang))
     return _clip(out)
+
+
+def _dispatch(call: _Call, sub: str, word: str, parts: Sequence[str]) -> str:
+    if not sub:
+        return _summary(call)
+    if sub == "triar":
+        return _triage(call)
+    if sub == "faxina":
+        return _cleanup(call)
+    if sub == "tema":
+        return _theme(call, " ".join(parts[1:]))
+    if sub == "abas":
+        return _tabs(call)
+    if sub == "status":
+        return _status(call)
+    if sub == "rotinas":
+        return _routines(call)
+    if sub == "ajuda":
+        return call.t("help")
+    return call.t("unknown", sub=_one_line(word, 40)) + "\n" + call.t("help")
 
 
 # --------------------------------------------------------------------------- summary / status
@@ -956,6 +1020,10 @@ def _cleanup(call: _Call) -> str:
     if scan is None:
         _post(call, call.t("cleanup_scanning"))
         scan = cleanup.scan(timeout=T.TOOL_TIMEOUT_S)
+    if call.surface not in APPROVAL_SURFACES:
+        # D3 (plan B13): any user the gateway admits can DM the bot, so a chat only lists; the
+        # owner approves in the Desktop (or the local CLI). No question, no ``Cleanup.approve``.
+        return _cleanup_text(call, scan, tail_key="cleanup_gateway")
     groups = _cleanup_groups(scan)
     if not groups:
         return call.t("cleanup_empty")
@@ -1036,9 +1104,12 @@ def _cleanup_end(call: _Call, picked: str | None) -> str:
     return call.t("cleanup_no_answer")
 
 
-def _cleanup_text(call: _Call, scan: T.CleanupScan | None) -> str:
-    """No human/local: the last scan as text + the approval path (never approves)."""
-    tail = call.t("cleanup_local")
+def _cleanup_text(
+    call: _Call, scan: T.CleanupScan | None, *, tail_key: str = "cleanup_local"
+) -> str:
+    """No approval here (no human, a local surface without buttons, or a messaging chat): the
+    scan as text + where to approve (*tail_key*). Never approves."""
+    tail = call.t(tail_key)
     if scan is None:
         return call.t("cleanup_none") + "\n" + tail
     groups = _cleanup_groups(scan)
@@ -1176,6 +1247,7 @@ def _routines(call: _Call) -> str:
     removing = bool(args) and args[0] in _REMOVE_WORDS
     keys = (args[1:] if removing else args) or None
     if keys:
+        keys = [canonical_key(k) for k in keys]  # the 0.1.0 keys too (review B-06)
         unknown = [k for k in keys if k not in T.ROUTINE_KEYS]
         if unknown:
             return call.t(

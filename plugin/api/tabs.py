@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from tube_pkg import wiring
-from tube_pkg.api._common import Envelope, contract, ok
+from tube_pkg.api._common import MAX_CHANNEL_IDS, Envelope, cap_ids, contract, ok
 from tube_pkg.api.taxonomy import guard, id_list
 from tube_pkg.core import types as T
 
@@ -151,6 +151,7 @@ def post_tab_from_channels(body: Mapping[str, Any] | None, query: Mapping[str, s
     icon = _field(data, "icon", _STR_OR_NULL, required=False)
     if not channel_ids or not all(isinstance(c, str) for c in channel_ids):
         raise T.ValidationError("channel_ids: non-empty list of strings", field="channel_ids")
+    cap_ids(channel_ids, "channel_ids", MAX_CHANNEL_IDS)
     tabs = wiring.get_tabs()
     rules = T.TabRules(include=T.RuleInclude(channels=tuple(dict.fromkeys(channel_ids))))
     tabs.validate_rules(rules.to_dict())  # malformed id → invalid before looking up

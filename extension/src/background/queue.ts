@@ -7,10 +7,12 @@
 // a page/content script message or another tab; it does not decide, group or repeat on its own. There is no
 // `ExtRequests` message that orders an execution (MESSAGES is empty).
 //
-// - A human click before each round (`lib/queue-release`): with `queue_pending > 0` the module only **lists** the
-//   approved items (`GET /ext/queue?peek=1`, nothing lent) for the popup and puts the count on the toolbar badge.
-//   A round runs only after "Run now" in the popup released ids in `chrome.storage.session`, and it runs only those
-//   ids, each once; an item that was not in the list the user saw ends the round before any click.
+// - One human click releases the current queue (`lib/queue-release`): with `queue_pending > 0` the module only
+//   **lists** the approved items (`GET /ext/queue?peek=1`, nothing lent, up to 100) for the popup and puts the count on
+//   the toolbar badge. One "Run now" in the popup releases those items (id, channel and action) in
+//   `chrome.storage.session` for 2 hours; the rounds that follow (up to 20 each) run only those items, each once, with
+//   no further click while the release lasts. An item that was not in the list the user saw ends the round before any
+//   click; a released id that comes back with another channel or action is skipped (not run, release dropped).
 // - Trigger: each new `ExtState` (the core's 30 s alarm) with `queue_pending > 0` and a release starts a round, if
 //   none is running and the queue is not stopped/held. No loop of its own.
 // - Round: up to `ROUND_CAP` (20) items, **one at a time**: `GET /ext/queue` → (random 3–6 s pause if there was already an
@@ -36,6 +38,7 @@ import {
   consumeRelease,
   readRelease,
   readSnooze,
+  sameItem,
   unreleased,
   writeWaiting,
   type QueueRelease,
@@ -471,14 +474,14 @@ export function createQueueModule(opts: QueueModuleOptions = {}): QueueModule {
       const originId = typeof run.origin_tab_id === 'number' ? run.origin_tab_id : null
       if (tabId !== null) await closeAndRestore(tabId, originId, false)
       const ctl = await readCtl()
-      await writeProgress({
-        ...emptyProgress(ctx.now()),
-        ...run,
-        state: ctl ? 'stopped' : run.hold_until && run.hold_until > ctx.now() ? 'paused' : 'idle',
-        current: null,
-        tab_id: null,
-        updated_at: ctx.now()
-      })
+      const state = ctl ? 'stopped' : run.hold_until && run.hold_until > ctx.now() ? 'paused' : 'idle'
+      // a round the service worker left in the middle is repaired now, and the card says so; anything else keeps its
+      // time (the "finished" card counts from it) and is not written when nothing changes
+      const interrupted = run.state === 'running' || Boolean(cur) || tabId !== null
+      const next: QueueProgress = { ...emptyProgress(ctx.now()), ...run, state, current: null, tab_id: null }
+      const same = Object.keys(next).every((k) => k in run) && run.state === state && !run.current && run.tab_id == null
+      if (interrupted) await writeProgress({ ...next, updated_at: ctx.now() })
+      else if (!same) await writeProgress(next)
       if (cur) await flushReports(ctx)
     } catch (e) {
       console.warn('[tube] queue: recovery failed', errorMessage(e))
@@ -531,7 +534,7 @@ export function createQueueModule(opts: QueueModuleOptions = {}): QueueModule {
   }
 
   async function runRound(ctx: BackgroundContext, state: ExtState, release: QueueRelease): Promise<void> {
-    const released = new Set(release.ids)
+    const released = new Map(release.items.map((i) => [i.id, i]))
     const conn = await ctx.client.status()
     if (conn.state === 'unpaired' || conn.state === 'unauthorized') return
     const prev = await readProgress()
@@ -592,7 +595,16 @@ export function createQueueModule(opts: QueueModuleOptions = {}): QueueModule {
           break
         }
         // not in the list the user released with "Run now": no click; the next prompt lists it
-        if (!released.has(item.id)) break
+        const seen = released.get(item.id)
+        if (!seen) break
+        if (!sameItem(seen, item)) {
+          // same id, but another channel or action than the person saw: skipped, never run on this click; the
+          // release for it is dropped and the next prompt shows what the server says now
+          console.warn('[tube] queue: released item changed on the server, skipped', item.id)
+          released.delete(item.id)
+          await consumeRelease(item.id)
+          break
+        }
         if (executedThisRound > 0) {
           await sleep(PAUSE_MIN_MS + Math.floor(Math.min(Math.max(random(), 0), 0.999999) * (PAUSE_MAX_MS - PAUSE_MIN_MS + 1)))
           if (await stopRequested()) {

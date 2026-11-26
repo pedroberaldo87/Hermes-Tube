@@ -1,9 +1,18 @@
 """Cleanup RPC methods: ``cleanup.scan``, ``cleanup.approve``, ``cleanup.resubscribe``.
 
-Registered by ``register(ctx)`` (``ctx.register_rpc``) from ``wiring.RPC_METHODS``; they only
-exist in the gateway and only the Desktop calls them (the profile's native credential, which the
-agent does not have). That is why these are the **only** methods that approve, always with
-``ApprovedVia.desktop_rpc``:
+Registered by ``register(ctx)`` (``ctx.register_rpc``) from ``wiring.RPC_METHODS``. Who can call
+them, as Hermes v0.23.1 defines it (``gateway/session_plugin_rpc.py``; developer guide, plugin
+RPC → Security): any client the gateway authenticated whose connection has ``session:control``
+(the Desktop, a terminal frontend attached to the same gateway). Hermes does not check callers
+per method, and the handler gets only ``params`` and ``session_id`` (``**kwargs`` is reserved for
+later releases): there is no published caller identity, so these methods neither read nor claim
+one. A user who only reaches the bot through a messaging platform (a Telegram DM) has no gateway
+connection and cannot call them; ``/tube cleanup`` there only lists (``commands.py``, plan B13).
+
+``ApprovedVia.desktop_rpc`` names this channel, not a verified caller. Approval only **queues**
+the unsubscriptions: the human gate that runs them is the "Run now" click in the browser
+extension's popup, on the account owner's browser. These and ``/tube cleanup`` in the local CLI
+are the only paths that approve:
 
 - ``cleanup.scan`` (``kind: job``) — resolves ``Cleanup``/``JobRunner`` here (profile context)
   and returns ``{job}`` at once; the thread runs ``Cleanup.scan`` and emits ``cleanup.scanned``.

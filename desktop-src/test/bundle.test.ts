@@ -2,7 +2,45 @@
 // Desktop build: readable plugin.js, < 1 MB, only the three external imports and NO embedded React.
 // The inspector is tested against planted texts to prove it fails when it should.
 import { beforeAll, describe, expect, it } from 'vitest'
-import { type DesktopBundle, EXTERNALS, MAX_BYTES, buildDesktopBundle, inspectBundle } from './repo.mjs'
+import { EMBEDDED } from '../lib/i18n'
+import { type DesktopBundle, EXTERNALS, MAX_BYTES, buildDesktopBundle, inspectBundle, readRepoFile } from './repo.mjs'
+
+type Tree = { [k: string]: Tree | string }
+
+function leaves(tree: unknown, prefix = ''): Array<[string, string]> {
+  if (typeof tree === 'string') return [[prefix, tree]]
+  if (!tree || typeof tree !== 'object') return []
+  return Object.entries(tree as Tree).flatMap(([k, v]) => leaves(v, prefix ? `${prefix}.${k}` : k))
+}
+
+/**
+ * Interface sentences (≥ 30 characters, from desktop-src/locales) found in `code`, except the embedded ones. Long
+ * sentences only: a short word ("Close") may well be in the code for other reasons.
+ */
+function textsInBundle(code: string): string[] {
+  const embedded = new Set<string>()
+  for (const loc of ['en', 'pt-BR'] as const) for (const [, v] of leaves(EMBEDDED[loc])) embedded.add(v)
+  const found: string[] = []
+  for (const loc of ['en', 'pt-BR']) {
+    for (const ns of ['common', 'home', 'manage', 'onboarding', 'cleanup', 'theme', 'watch', 'history', 'organize', 'tab-editor']) {
+      const tree = JSON.parse(readRepoFile(`desktop-src/locales/${loc}/${ns}.json`)) as Tree
+      for (const [key, text] of leaves(tree)) {
+        // a sentence that is (part of) an embedded string is legitimately there
+        if (text.length < 30 || [...embedded].some((e) => e.includes(text))) continue
+        if (code.includes(text)) found.push(`${loc}/${ns}: ${key}`)
+      }
+    }
+  }
+  return found
+}
+
+describe('textsInBundle (negative proof)', () => {
+  it('finds a planted interface sentence', () => {
+    const tree = JSON.parse(readRepoFile('desktop-src/locales/en/onboarding.json')) as Tree
+    const [, sentence] = leaves(tree).find(([, v]) => v.length >= 30) ?? ['', '']
+    expect(textsInBundle(`const x = ${JSON.stringify(sentence)}`).length).toBeGreaterThan(0)
+  })
+})
 
 describe('inspectBundle (negative proof)', () => {
   const readable = (body: string) =>
@@ -59,6 +97,21 @@ describe('plugin.js real', () => {
     const specs = [...bundle.code.matchAll(/^import\s.*?from\s+["']([^"']+)["']/gm)].map((m) => m[1])
     expect(specs.length).toBeGreaterThan(0)
     for (const s of specs) expect(EXTERNALS).toContain(s)
+  })
+
+  it('JSX calls carry no pure annotation (the budget goes to code, not to 2,000 comments)', () => {
+    expect(bundle.code).not.toMatch(/\/\* @__PURE__ \*\/ jsxs?\d*\(/)
+  })
+
+  it('carries no interface texts: only the few embedded strings (the plugin serves the rest through GET /texts)', () => {
+    expect(textsInBundle(bundle.code)).toEqual([])
+    // the only locale modules in the bundle are the three that hold embedded strings
+    const modules = [...bundle.code.matchAll(/^\/\/ desktop-src\/locales\/([^\n]+)$/gm)].map((m) => m[1]).sort()
+    expect(modules).toEqual(['en/chrome.json', 'en/common.json', 'en/panes.json', 'pt-BR/chrome.json', 'pt-BR/common.json', 'pt-BR/panes.json'])
+  })
+
+  it('well below the 1 MiB scanner limit (< 900 KiB)', () => {
+    expect(bundle.bytes).toBeLessThan(900 * 1024)
   })
 
   it('readable: names and source comments preserved', () => {

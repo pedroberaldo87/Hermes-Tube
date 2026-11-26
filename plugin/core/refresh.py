@@ -8,10 +8,12 @@ Rules:
   ``Db.transaction()`` (``BEGIN IMMEDIATE``): gateway, plugin host, cron and ``hermes chat`` never
   run two cycles at the same time. The owner renews the lease while it works; dead owner → the
   lease expires → someone else takes over.
-- **Non-blocking** — ``kick_if_due`` only runs a short transaction and starts a (daemon) thread
-  with the caller's context (``contextvars.copy_context``); ``wait=True`` runs on the calling
-  thread (cron script). The ``Db`` arrives ready as a parameter: the core never reads the
-  environment to find the database/profile.
+- **Non-blocking** — ``kick_if_due`` runs a short transaction and starts a (daemon) thread with
+  the caller's context (``contextvars.copy_context``); ``wait=True`` runs on the calling thread
+  (cron script). When the RSS is up to date (``skipped``) it also runs the details due-check
+  (``details.kick``) on the caller's thread: a local query over the details window, no network.
+  The ``Db`` arrives ready as a parameter: the core never reads the environment to find the
+  database/profile.
 - **Pace** — up to ``workers`` (4) channels at once; database writes only on the coordinating
   thread, in short transactions (no network inside a transaction).
 - **First sight** — a channel without a watermark gets ``seen_up_to = now − 7 days`` (like
@@ -39,6 +41,20 @@ channel, sporadic 200) while the pages stay up:
   date; the RSS, once back, overwrites the approximate one with the exact one (same id, no
   duplicate).
 - **One channel** (``refresh_channel``/``kick_channel``): RSS 404/5xx → page right away.
+
+Code swap with Hermes open (``core/background``): every cycle runs as a background task. Asked to
+stop, it ends at once — saves what it read, releases the lock without writing ``last_rss_at``,
+leaves ``META_RSS_INTERRUPTED`` and logs one info line; the next ``kick_if_due`` runs a full cycle
+without waiting for the interval. A lock of this process that no live code holds (left by a
+generation whose database was closed under its cycle) is taken over at once; another process's
+lock still waits for its lease. A lock left behind at all means a cycle that did not finish: the
+next ``kick_if_due`` that may take it does not wait for the interval either.
+
+Cache cleanup (review B-03, decision D5): when ``housekeeping`` is set (``wiring`` points it at
+``Maintenance.run_cache``), ``kick_if_due`` runs it at most once every ``MAINTENANCE_EVERY_S``
+for any profile, routines or not. The turn is claimed in one ``BEGIN IMMEDIATE`` transaction
+(meta ``maintenance_at``), so two processes never both run it; the cleanup itself is a few local
+deletes on the caller's thread, with no network. A failure is logged and never stops the kick.
 """
 
 from __future__ import annotations
@@ -57,7 +73,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from tube_pkg.core import dedup
+from tube_pkg.core import background, dedup
 from tube_pkg.core import types as T
 from tube_pkg.core.details import DetailsResolver
 from tube_pkg.core.youtube import is_channel_missing, is_feed_outage
@@ -101,6 +117,8 @@ FALLBACK_PAGES_PER_CYCLE = 12
 """Plan B budget per cycle. A page ≈ 1.35 MB (≈ 300 KB gzipped) ≈ 40× the RSS: 12 pages cost as
 much as an RSS cycle of ~480 channels. Every ``OUTAGE_RETRY_S`` ≤ 72 pages/h."""
 OUTAGE_RETRY_S = 10 * 60
+"""``kick_if_due`` interval while the RSS is down (normal: ``rss_interval_min``, 30 min). Each
+attempt costs 8 RSS requests (~1.6 KB each on 404) + the page budget."""
 COLD_RETRY_S = 10
 """Channels no cycle has seen yet (freshly loaded demo, first sync, import) do not wait for
 ``rss_interval_min``: ``kick_if_due`` runs again once this slack has passed since the last
@@ -109,8 +127,6 @@ channels and the demo loaded right after stayed 30 min without any video."""
 COLD_START_PAGES = 48
 """Page cap in one cycle when there are channels **with no stored video** (fresh install, demo of
 40 channels): measured live at ~0.4 s per page with 4 in parallel."""
-"""``kick_if_due`` interval while the RSS is down (normal: ``rss_interval_min``, 30 min). Each
-attempt costs 8 RSS requests (~1.6 KB each on 404) + the page budget."""
 GONE_RECHECK_S = DAY
 """A channel the page already reported as missing: the cycle does not pay for another page for it
 before this (``refresh_channel`` always checks)."""
@@ -119,6 +135,15 @@ META_RSS_DOWN_SINCE = "rss_down_since"
 """Instant (s) at which the cycle detected the RSS outage; cleared on the first healthy cycle."""
 META_RSS_FALLBACK_CHANNELS = "rss_fallback_channels"
 """Distinct channels served by plan B since ``rss_down_since``."""
+META_RSS_INTERRUPTED = "rss_interrupted_at"
+"""Instant (s) a full cycle was stopped midway (code swap); the next ``kick_if_due`` runs one
+without waiting for the interval. Cleared by the next finished cycle."""
+META_DEMO_SWEPT = "demo_leftovers_swept"
+"""``"1"`` once the one-time sweep of videos left by an older demo clear has run."""
+META_MAINTENANCE_AT = "maintenance_at"
+"""When ``kick_if_due`` last ran the cache cleanup (``Maintenance.run_cache``), Unix seconds."""
+MAINTENANCE_EVERY_S = DAY
+"""The cache cleanup runs at most once in this many seconds (review B-03, decision D5)."""
 META_RSS_CHANNELS = "rss_channels"
 """JSON ``{channel_id: {"ok": ts, "via": "rss"|"page", "gone": ts}}``: last good read of each
 channel (budget order) and when the page said it does not exist."""
@@ -314,6 +339,52 @@ class VideoStore:
         rows = self._existing(wanted)
         return {i: _video_from_row(rows[i]) for i in wanted if i in rows}
 
+    def purge_channel_videos(self, channel_ids: Sequence[str]) -> int:
+        """See ``purge_channel_videos`` (module function)."""
+        return purge_channel_videos(self.db, channel_ids)
+
+
+def _has_table(db: T.Db, name: str) -> bool:
+    row = db.query_one(
+        "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+    )
+    return row is not None
+
+
+def purge_channel_videos(db: T.Db, channel_ids: Sequence[str]) -> int:
+    """Delete the RSS videos of channels that **left** ``channels`` (clearing the demo), and their
+    ``video_state`` rows, in one transaction. Returns how many videos left.
+
+    A video whose channel is not in ``channels`` is not garbage by itself (topic tabs, HN and
+    lists keep videos of channels nobody follows), so only the given channels are touched, and
+    of those only videos that came from the RSS feed (``origin = 'rss'``). It never deletes what
+    the person kept on purpose or what something else still points to: a video in a playlist,
+    marked "Watch later" (``video_state.state = 'later'``) or listed by a topic tab
+    (``theme_items``, any status)."""
+    ids = [c for c in dict.fromkeys(channel_ids) if isinstance(c, str) and c]
+    if not ids:
+        return 0
+    keep = [
+        "id NOT IN (SELECT video_id FROM video_state WHERE state = 'later')",
+        "id NOT IN (SELECT video_id FROM theme_items)",
+    ]
+    if _has_table(db, "playlist_items"):
+        keep.append("id NOT IN (SELECT video_id FROM playlist_items)")
+    removed = 0
+    with db.transaction():
+        for part in _chunks(ids):
+            where = (
+                f"channel_id IN ({_marks(len(part))}) AND origin = 'rss'"
+                " AND channel_id NOT IN (SELECT id FROM channels) AND " + " AND ".join(keep)
+            )
+            db.execute(
+                f"DELETE FROM video_state WHERE video_id IN (SELECT id FROM videos WHERE {where})",
+                part,
+            )
+            res = db.execute(f"DELETE FROM videos WHERE {where}", part)
+            removed += int(res.rowcount or 0)
+    return removed
+
 
 # ============================================================================ Refresher
 
@@ -373,6 +444,10 @@ class _LockLost(Exception):
     """The lock expired and another process took over: the cycle stops."""
 
 
+_NEVER_STOPPED = background.Token("unregistered")
+"""Token of a ``_run`` called without one (never stopped)."""
+
+
 class _Cycle:
     """State of one cycle (all channels or one)."""
 
@@ -401,6 +476,8 @@ class _Cycle:
         """Channels served by plan B in this cycle."""
         self.marks: dict[str, dict[str, Any]] = {}
         """``META_RSS_CHANNELS`` updates not written yet."""
+        self.stopped = False
+        """Asked to stop (code swap): ended midway, on purpose."""
 
 
 @dataclass
@@ -413,6 +490,7 @@ class _Lease:
     renew_wait: float
     last_mono: float = field(default_factory=time.monotonic)
     last_clock: int = 0
+    token: background.Token = _NEVER_STOPPED
 
 
 class Refresher:
@@ -464,6 +542,9 @@ class Refresher:
         )
         """Duration and kind of every video in the background (``core/details``); off when the
         client cannot read playlists (old fakes)."""
+        self.housekeeping: Callable[..., Any] | None = None
+        """Daily cache cleanup (``Maintenance.run_cache``), attached by ``wiring``; ``None`` =
+        off."""
 
     # ------------------------------------------------------------------ meta and lock
 
@@ -492,7 +573,13 @@ class Refresher:
         return lock if isinstance(lock, dict) else None
 
     def _lock_valid(self, lock: Mapping[str, Any] | None, now: int) -> bool:
-        return lock is not None and int(lock["expires_at"]) > now
+        """Someone may still be running a cycle under *lock*: its lease is on and it is not an
+        orphan of this process (``background.lock_is_orphan``)."""
+        return (
+            lock is not None
+            and int(lock["expires_at"]) > now
+            and not background.lock_is_orphan(lock)
+        )
 
     def _interval_s(self) -> int:
         raw = self.settings.get("rss_interval_min", DEFAULT_INTERVAL_MIN)
@@ -503,9 +590,20 @@ class Refresher:
         """Check and take the lock in a ``BEGIN IMMEDIATE`` transaction."""
         with self.db.transaction():
             now = self.clock.now()
-            if self._lock_valid(self._read_lock(), now):
+            left = self._read_lock()
+            if self._lock_valid(left, now):
                 return "running", None
-            if check_due and not force:
+            # a lock still there (an orphan of this process or a lease that ran out) or the mark
+            # of a stopped cycle: a cycle did not finish, so the next one does not wait for the
+            # interval
+            unfinished = left is not None or bool(self._meta(META_RSS_INTERRUPTED))
+            if left is not None and int(left["expires_at"]) > now:
+                log.info(
+                    "RSS lock left by an earlier code generation of this process; taking it over"
+                )
+            if check_due and not force and not (unfinished and self._has_active_channels()):
+                if not self._has_active_channels():
+                    return "skipped", None  # nothing to read: no cycle, no "last read" stamp
                 last = self.last_rss_at()
                 interval = self._interval_s()
                 if self._meta(META_RSS_DOWN_SINCE):
@@ -523,7 +621,12 @@ class Refresher:
                 "pid": os.getpid(),
                 "started_at": now,
             }
-            self._set_meta(T.META_REFRESH_LOCK, json.dumps(lock))
+            background.hold_lock(owner)
+            try:
+                self._set_meta(T.META_REFRESH_LOCK, json.dumps(lock))
+            except BaseException:
+                background.drop_lock(owner)
+                raise
         return "started", owner
 
     def _renew(self, owner: str) -> bool:
@@ -535,18 +638,37 @@ class Refresher:
             self._set_meta(T.META_REFRESH_LOCK, json.dumps(lock))
         return True
 
-    def _release(self, owner: str, *, finished_at: int | None) -> None:
-        """Release the lock (if still ours) and write ``last_rss_at`` in the same transaction."""
+    def _release(
+        self,
+        owner: str,
+        *,
+        finished_at: int | None,
+        interrupted: bool = False,
+        quiet: bool = False,
+    ) -> None:
+        """Release the lock (if still ours) and write ``last_rss_at`` in the same transaction.
+        *interrupted* (stopped midway): leave ``META_RSS_INTERRUPTED`` instead; a finished cycle
+        clears it. *quiet*: a failure is expected (the database closed under a stopped cycle)."""
         try:
             with self.db.transaction():
                 lock = self._read_lock()
                 ours = lock is not None and lock.get("owner") == owner
                 if finished_at is not None and (ours or lock is None):
                     self._set_meta(T.META_LAST_RSS_AT, str(int(finished_at)))
+                    self.db.execute("DELETE FROM meta WHERE key = ?", (META_RSS_INTERRUPTED,))
+                elif interrupted and (ours or lock is None):
+                    self._set_meta(META_RSS_INTERRUPTED, str(int(self.clock.now())))
                 if ours:
                     self.db.execute("DELETE FROM meta WHERE key = ?", (T.META_REFRESH_LOCK,))
         except Exception:  # noqa: BLE001 - releasing the lock never breaks the caller
-            log.exception("failed to release the RSS lock (expires by itself in %ss)", self.lease_s)
+            if quiet:
+                log.info("RSS lock not released (database closed); the next code takes it over")
+            else:
+                log.exception(
+                    "failed to release the RSS lock (expires by itself in %ss)", self.lease_s
+                )
+        finally:
+            background.drop_lock(owner)
 
     # ------------------------------------------------------------------ cycle
 
@@ -561,6 +683,16 @@ class Refresher:
         with self._channel_mx:
             busy = set(self._channels_active)
         return any(c not in state and c not in busy for c in active)
+
+    def _has_active_channels(self) -> bool:
+        row = self.db.query_one(
+            f"SELECT 1 AS x FROM channels WHERE relation IN {_ACTIVE_SQL} LIMIT 1"
+        )
+        return row is not None
+
+    def _channel_exists(self, channel_id: str) -> bool:
+        row = self.db.query_one("SELECT 1 AS x FROM channels WHERE id = ?", (channel_id,))
+        return row is not None
 
     def _active_channel_ids(self) -> list[str]:
         rows = self.db.query(
@@ -588,7 +720,16 @@ class Refresher:
         """Store the feed's videos (``origin=rss``). *approximate* (plan B): the page's approximate
         date only goes into a new or undated video; it never overwrites a stored one (the RSS's
         exact one or the first approximation, which is the most precise). The RSS always
-        overwrites."""
+        overwrites.
+
+        A *known* channel (in ``channels`` when the read began) that left the table while its feed
+        was on the way (clearing the demo during a cycle) gets nothing stored: its videos would
+        have no channel and nothing would ever delete them. If it leaves while the feed is being
+        written, what was written is removed again (same rule as clearing,
+        ``purge_channel_videos``)."""
+        if known and not self._channel_exists(channel_id):
+            log.info("channel %s left the table during the read; feed not stored", channel_id)
+            return
         videos = [
             v if v.channel_id else replace(v, channel_id=channel_id)
             for v in feed.videos
@@ -605,6 +746,10 @@ class Refresher:
                 for v in videos
             ]
         count = self.video_store.upsert(videos, T.VideoOrigin.rss)
+        if known and not self._channel_exists(channel_id):
+            purge_channel_videos(self.db, [channel_id])
+            log.info("channel %s left the table while its feed was stored; removed", channel_id)
+            return
         cycle.new_videos += count.inserted
         stored = self.video_store.get(ids) if ids else {}
         for v in videos:
@@ -770,7 +915,11 @@ class Refresher:
                 ctx = contextvars.copy_context()
                 in_flight[pool.submit(ctx.run, fetch, cid)] = cid
 
+        token = lease.token
         try:
+            if token.stopped:
+                cycle.partial = cycle.stopped = True
+                return
             for _ in range(self.workers):
                 submit_next()
             while in_flight:
@@ -779,10 +928,14 @@ class Refresher:
                     cycle.partial = True
                     break
                 finished, _ = wait(
-                    list(in_flight),
+                    [*in_flight, token.future],
                     timeout=min(remaining, lease.renew_wait),
                     return_when=FIRST_COMPLETED,
                 )
+                if token.stopped:
+                    # code swap: what is still on the way is dropped, nothing more is submitted
+                    cycle.partial = cycle.stopped = True
+                    break
                 for fut in finished:
                     handle(in_flight.pop(fut), fut)
                 if len(cycle.stats) >= STATS_FLUSH_EVERY:
@@ -813,6 +966,7 @@ class Refresher:
         timeout: float,
         on_progress: T.ProgressFn | None,
         single: bool = False,
+        token: background.Token = _NEVER_STOPPED,
     ) -> _Cycle:
         """Phase 1: RSS (only ``OUTAGE_PROBE`` requests until deciding whether the RSS is down;
         sliding window afterwards). Phase 2: plan B through the page for channels whose RSS
@@ -847,6 +1001,7 @@ class Refresher:
             renew_every=renew_every,
             renew_wait=min(renew_every, _RENEW_MAX_WAIT_S),
             last_clock=now,
+            token=token,
         )
         self._progress(on_progress, cycle)
         pending = iter(channel_ids)
@@ -927,7 +1082,16 @@ class Refresher:
                     on_progress=on_progress,
                 )
         finally:
-            self._flush(cycle)
+            if token.stopped:
+                try:
+                    self._flush(cycle)  # what was read stays saved
+                except Exception:  # noqa: BLE001 - the database may already be closed
+                    log.info("RSS read of the stopped cycle not saved (database closed)")
+            else:
+                self._flush(cycle)
+        if token.stopped:
+            cycle.partial = cycle.stopped = True
+            return cycle
         if not cycle.partial:
             cycle.done = cycle.total
             self._progress(on_progress, cycle)
@@ -1043,21 +1207,71 @@ class Refresher:
         self, owner: str, *, timeout: float, on_progress: T.ProgressFn | None
     ) -> T.RefreshReport:
         """Full cycle with the lock already taken; releases it and writes ``last_rss_at`` at the
-        end."""
+        end. Asked to stop (code swap, ``core/background``): ends at once with a partial report,
+        releases the lock and leaves ``META_RSS_INTERRUPTED``."""
         finished_at: int | None = None
-        try:
-            cycle = self._run(
-                self._active_channel_ids(), owner=owner, timeout=timeout, on_progress=on_progress
-            )
-            self._update_outage_meta(cycle)
-            report = self._report(cycle)
-            finished_at = report.finished_at
-        except _LockLost:
-            raise T.Busy("RSS lock lost to another process") from None
-        finally:
-            self._release(owner, finished_at=finished_at)
+        with background.task("RSS cycle", self.db) as token:
+            try:
+                cycle = self._run(
+                    self._active_channel_ids(),
+                    owner=owner,
+                    timeout=timeout,
+                    on_progress=on_progress,
+                    token=token,
+                )
+                if not cycle.stopped:
+                    self._update_outage_meta(cycle)
+                    self._sweep_demo_leftovers()
+                report = self._report(cycle)
+                # a cycle with zero channels read nothing: it is not a "last RSS read"; neither
+                # is a stopped one
+                finished_at = report.finished_at if cycle.total > 0 and not cycle.stopped else None
+            except _LockLost:
+                raise T.Busy("RSS lock lost to another process") from None
+            except Exception:
+                if not token.stopped:
+                    raise
+                # the database closed under the stopped cycle (the swap stopped waiting)
+                cycle = _Cycle(total=0, started_at=self.clock.now())
+                cycle.partial = cycle.stopped = True
+                report = self._report(cycle)
+            finally:
+                self._release(
+                    owner, finished_at=finished_at, interrupted=token.stopped, quiet=token.stopped
+                )
+            if cycle.stopped:
+                log.info(
+                    "RSS cycle stopped for a code reload after %d of %d channels;"
+                    " the new code runs it again",
+                    cycle.done,
+                    cycle.total,
+                )
+                return report
         self._emit_done(report)
         return report
+
+    def _sweep_demo_leftovers(self) -> None:
+        """One-time maintenance: videos left behind by clearing the demo with an older version
+        (it removed the demo channels and kept their videos). Same rule as clearing now
+        (``purge_channel_videos``: only RSS videos of catalog channels that are no longer in
+        ``channels``; playlists, "Watch later" and topic tabs keep theirs). Waits while the demo
+        is loaded (clearing it takes care of its own videos); ``META_DEMO_SWEPT`` marks it done.
+        Never raises."""
+        try:
+            if self._meta(META_DEMO_SWEPT) == "1" or self._meta(T.META_DEMO_LOADED) == "1":
+                return
+            from tube_pkg.core import demo  # local: demo imports this module
+
+            ids = demo.catalog_channel_ids()
+            if not ids:
+                return
+            with self.db.transaction():
+                removed = purge_channel_videos(self.db, ids)
+                self._set_meta(META_DEMO_SWEPT, "1")
+            if removed:
+                log.info("removed %d videos left behind by an earlier demo clear", removed)
+        except Exception:  # noqa: BLE001 - maintenance never brings down the cycle
+            log.exception("sweep of old demo videos failed (tried again next cycle)")
 
     def _update_outage_meta(self, cycle: _Cycle) -> None:
         """Full cycle: RSS down → set/update ``rss_down_since`` and how many channels plan B has
@@ -1102,8 +1316,25 @@ class Refresher:
             log.warning("RSS cycle interrupted: %s", exc.message)
         except Exception:  # noqa: BLE001 - a background thread never raises
             log.exception("RSS cycle failed")
+        if background.closing(self.db):
+            return  # code swap: the new code takes over
+        self._drain_resolves()
+        if background.closing(self.db):
+            return
         # right after the cycle (new videos just arrived), on the same thread
         self._kick_details(force=True, wait=True)
+
+    def _drain_resolves(self) -> None:
+        """One bounded step of the channel lookups a sync or import batch left for the
+        background (``ChannelService.resolve_pending``, plan B8); never raises."""
+        drain = getattr(self.channels, "resolve_pending", None)
+        if drain is None:
+            return
+        try:
+            with background.task("channel lookups", self.db):
+                drain()
+        except Exception:  # noqa: BLE001 - a background thread never raises (Stopped included)
+            log.info("queued channel lookups stopped or failed", exc_info=True)
 
     # ------------------------------------------------------------------ duration and kind
 
@@ -1150,13 +1381,52 @@ class Refresher:
         """Blocking: one channel (does not write ``last_rss_at``; does not use the cycle lock)."""
         if not dedup.is_channel_id(channel_id):
             raise T.ValidationError(f"invalid channel id: {channel_id!r}", field="channel_id")
-        cycle = self._run([channel_id], owner=None, timeout=timeout, on_progress=None, single=True)
-        report = self._report(cycle)
+        with background.task("channel refresh", self.db) as token:
+            try:
+                cycle = self._run(
+                    [channel_id],
+                    owner=None,
+                    timeout=timeout,
+                    on_progress=None,
+                    single=True,
+                    token=token,
+                )
+            except Exception:
+                if not token.stopped:
+                    raise
+                cycle = _Cycle(total=1, started_at=self.clock.now())
+                cycle.partial = cycle.stopped = True
+            report = self._report(cycle)
+            if cycle.stopped:
+                log.info("refresh of channel %s stopped for a code reload", channel_id)
+                return report
         self._emit_done(report, channel_id)
         return report
 
+    def _claim_housekeeping(self, now: int) -> bool:
+        """Take today's cache cleanup turn (meta ``maintenance_at``) in one transaction."""
+        with self.db.transaction():
+            last = _opt_int(self._meta(META_MAINTENANCE_AT))
+            if last is not None and 0 <= now - last < MAINTENANCE_EVERY_S:
+                return False
+            self._set_meta(META_MAINTENANCE_AT, str(now))
+            return True
+
+    def _housekeep(self) -> None:
+        run = self.housekeeping
+        if run is None:
+            return
+        try:
+            now = int(self.clock.now())
+            if self._claim_housekeeping(now):
+                run(now=now)
+        except Exception:  # noqa: BLE001 - the cleanup never stops the RSS kick
+            log.warning("daily cache cleanup failed", exc_info=True)
+
     def kick_if_due(self, force: bool = False, *, wait: bool = False) -> KickResult:
-        """Non-blocking unless ``wait=True`` (cron script: runs the cycle on the calling thread)."""
+        """Non-blocking unless ``wait=True`` (cron script: runs the cycle on the calling thread).
+        Runs the daily cache cleanup first when it is due (module docstring)."""
+        self._housekeep()
         result, owner = self._acquire(force=force, check_due=True)
         if owner is None:
             if result == "skipped":  # RSS up to date: the details fetch moves on its own
@@ -1237,6 +1507,12 @@ class Refresher:
         todo = [v for v in wanted if v in known and known[v].is_short is None][: max(limit, 0)]
         if not todo:
             return {}
+        with background.task("Shorts check", self.db) as token:
+            return self._resolve_shorts(todo, timeout=timeout, token=token)
+
+    def _resolve_shorts(
+        self, todo: Sequence[str], *, timeout: float, token: background.Token
+    ) -> dict[str, bool]:
         out: dict[str, bool] = {}
         deadline = time.monotonic() + max(timeout, 0.0)
         pool = ThreadPoolExecutor(max_workers=min(self.workers, len(todo)))
@@ -1245,12 +1521,17 @@ class Refresher:
                 pool.submit(contextvars.copy_context().run, self.youtube.is_short, v): v
                 for v in todo
             }
-            not_done = set(futures)
+            not_done: set[Future[Any]] = set(futures)
             while not_done:
                 remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if remaining <= 0 or token.stopped:
                     break
-                finished, not_done = wait(not_done, timeout=remaining, return_when=FIRST_COMPLETED)
+                finished, not_done = wait(
+                    [*not_done, token.future], timeout=remaining, return_when=FIRST_COMPLETED
+                )
+                not_done.discard(token.future)
+                if token.stopped:
+                    break  # code swap: the answers on the way are dropped
                 for fut in finished:
                     v = futures[fut]
                     try:
@@ -1511,6 +1792,7 @@ __all__ = [
     "FIRST_SIGHT_WINDOW_S",
     "GONE_RECHECK_S",
     "LEASE_S",
+    "META_DEMO_SWEPT",
     "META_RSS_CHANNELS",
     "META_RSS_DOWN_SINCE",
     "META_RSS_FALLBACK_CHANNELS",
@@ -1523,4 +1805,5 @@ __all__ = [
     "VideoStore",
     "build",
     "build_video_store",
+    "purge_channel_videos",
 ]

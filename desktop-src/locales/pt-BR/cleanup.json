@@ -26,7 +26,8 @@
     "ignored": {
       "title": "Você não assiste",
       "rule": "8 ou mais vídeos nos últimos 90 dias e nenhum assistido.",
-      "needs_history": "Precisa do histórico da extensão do navegador para achar estes."
+      "needs_history": "Precisa do histórico da extensão do navegador para achar estes.",
+      "needs_history_paired": "Há um navegador pareado, mas ainda não chegou histórico. A extensão registra os vídeos que você assiste no YouTube daqui em diante, e este grupo se preenche conforme esse histórico cresce."
     },
     "off_profile": {
       "title": "Fora do seu perfil",
@@ -64,12 +65,13 @@
     "effect_other": "A extensão vai cancelar {count} inscrições no YouTube, no seu navegador, uma por vez.",
     "effect_resubscribe": "Dá para reinscrever por {days} dias em Ex-inscrições.",
     "effect_undo": "Enquanto não executar, dá para desfazer na fila.",
-    "effect_offline": "A extensão está desconectada: fica na fila até o navegador abrir.",
+    "effect_offline": "A extensão está desconectada: fica na fila até o navegador estar aberto e você clicar em Executar agora.",
     "confirm_one": "Cancelar {count} inscrição",
     "confirm_other": "Cancelar {count} inscrições",
     "more": "+{count}",
     "refused": "Aprovação recusada: só um clique aqui, no Hermes Desktop, aprova um cancelamento.",
     "failed": "Não deu para pôr na fila: {error}",
+    "timeout": "O Hermes demorou demais para responder. O pedido pode ter entrado: confira a fila antes de tentar de novo.",
     "show_all": "Ver todos os {count}",
     "show_less": "Ver menos",
     "list_label": "Canais a cancelar"
@@ -95,8 +97,8 @@
       "resubscribe": "reinscrever"
     },
     "status": {
-      "approved": "aprovado · esperando a extensão",
-      "approved_offline": "aprovado · espera o navegador abrir",
+      "approved": "aprovado · clique em Executar agora na extensão",
+      "approved_offline": "aprovado · abra o navegador e clique em Executar agora na extensão",
       "running": "em andamento no seu navegador",
       "done": "feito {when}",
       "failed": "falhou: {reason}",
@@ -105,6 +107,22 @@
     "note": {
       "not_subscribed": "Já não havia inscrição no YouTube; nada foi clicado.",
       "already_subscribed": "A inscrição no YouTube já existia; nada foi clicado."
+    },
+    "reason": {
+      "not_subscribed": "o canal já não tinha inscrição no YouTube",
+      "already_subscribed": "o canal já tinha inscrição no YouTube",
+      "button_not_found": "o botão de inscrição não apareceu na página do canal",
+      "confirm_not_found": "a confirmação do YouTube não apareceu",
+      "state_unchanged": "o botão não mudou depois do clique; a próxima sincronização confere",
+      "wrong_channel": "a página aberta não era deste canal; nada foi clicado",
+      "logged_out": "fora da conta do YouTube",
+      "challenge": "o YouTube pediu uma verificação",
+      "timeout": "o YouTube demorou demais para responder",
+      "stopped": "parado por você antes do clique",
+      "interrupted": "a extensão foi interrompida no meio; nada é repetido sozinho",
+      "tab_closed": "a aba foi fechada antes do fim",
+      "invalid_item": "item inválido; nada foi feito",
+      "page_error": "a página do YouTube estava diferente do esperado"
     }
   },
   "ex": {
@@ -159,5 +177,8 @@
     "keep_failed": "Não deu para tirar a sugestão: {error}",
     "scan_done": "Varredura concluída",
     "scan_unavailable": "A varredura precisa da IA do Hermes pelo backend do Desktop."
+  },
+  "run_now": {
+    "effect": "Depois clique em Executar agora no popup da extensão HermesTube: um clique libera a fila atual (até 100 itens, por 2 horas)."
   }
 }

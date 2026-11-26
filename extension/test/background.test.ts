@@ -8,8 +8,8 @@ import { createBackground, type BackgroundModule } from '../src/lib/background'
 import { ExtClient, chromeConnectionStore } from '../src/lib/client'
 import { BACKGROUND_MODULES } from '../src/lib/registry-background'
 import { EXT_REQUEST_TYPES } from '../src/lib/routes'
-import { EXT_STATE_EXAMPLE } from '../src/lib/stubs'
-import { chromeFake } from './setup-chrome'
+import { EXT_STATE_EXAMPLE } from './contract-examples'
+import { chromeFake, installChromeFake } from './setup-chrome'
 import { FakeNet } from './setup-net'
 
 const PORT = EXT_PORTS[0]
@@ -86,15 +86,70 @@ describe('state alarm', () => {
     const before = net.requests({ path: '/ext/state' }).length
     await chromeFake().fire(ALARMS.state)
 
-    await expect.poll(() => net.requests({ path: '/ext/state' }).length).toBe(before + 1)
-    const reqs = net.requests({ path: '/ext/state' })
-    expect(reqs.at(-1)?.headers.authorization).toBe('Bearer tok-A')
+    // the start's own read may still be in flight when `before` is taken (sealed reads run WebCrypto): what this
+    // test needs is that the alarm's read goes through the channel with this device's token
+    await expect
+      .poll(() => net.requests({ path: '/ext/state' }).slice(before).filter((r) => r.via?.kind === 'channel' && r.via?.token === 'tok-A').length)
+      .toBeGreaterThanOrEqual(1)
+    expect(net.requests({ path: '/ext/state' }).slice(before).every((r) => r.via?.kind === 'channel')).toBe(true)
     // the cache is written and the modules are told after the answer is read: wait for it, not for the request
     await expect.poll(() => chromeFake().storage.get(STORAGE_KEYS.stateCache)).toEqual({
       state: { ...EXT_STATE_EXAMPLE, search_pending: 2 },
       fetched_at: 42_000
     })
     await expect.poll(() => seen.at(-1)?.search_pending).toBe(2)
+  })
+
+  it('every state read tells Hermes the version of this extension (from its own manifest)', async () => {
+    const fake = installChromeFake({ manifest_version: 3, version: '0.2.1' })
+    await chrome.storage.local.set({ [STORAGE_KEYS.connection]: CONN })
+    const { bg, net } = world()
+    bg.start()
+    await fake.fire(ALARMS.state)
+    await expect.poll(() => net.requests({ path: '/ext/state' }).length).toBe(1)
+    // reads that overlap share one request: let the alarm's read finish before counting the next ones
+    await bg.refreshState()
+    const settled = net.requests({ path: '/ext/state' }).length
+    await bg.refreshState()
+    await send('state.get', { refresh: true })
+    const reqs = net.requests({ path: '/ext/state' })
+    expect(reqs.length).toBe(settled + 2)
+    for (const r of reqs) expect(r.query).toEqual({ v: '0.2.1' })
+  })
+
+  it('a reload or update of the extension tells Hermes the new version right away, not at the next alarm', async () => {
+    const fake = installChromeFake({ manifest_version: 3, version: '0.2.0' })
+    await chrome.storage.local.set({ [STORAGE_KEYS.connection]: CONN })
+    const { bg, net } = world()
+    bg.start()
+    await fake.flush()
+    expect(net.requests({ path: '/ext/state' })).toHaveLength(0)
+    fake.events.installed.emit({ reason: 'update', previousVersion: '0.1.0' } as chrome.runtime.InstalledDetails)
+    await expect.poll(() => net.requests({ path: '/ext/state' }).length).toBe(1)
+    expect(net.requests({ path: '/ext/state' })[0].query).toEqual({ v: '0.2.0' })
+  })
+
+  it('a reload while not paired reads nothing', async () => {
+    const fake = installChromeFake({ manifest_version: 3, version: '0.2.0' })
+    const { bg, net } = world()
+    bg.start()
+    fake.events.installed.emit({ reason: 'update', previousVersion: '0.1.0' } as chrome.runtime.InstalledDetails)
+    await fake.flush()
+    await fake.flush()
+    expect(net.requests({ path: '/ext/state' })).toHaveLength(0)
+  })
+
+  it('no readable manifest version: the state is read without it, and nothing breaks', async () => {
+    for (const getManifest of [() => ({ manifest_version: 3 }), () => ({ version: 42 }), () => { throw new Error('no context') }, undefined]) {
+      installChromeFake()
+      ;(chrome.runtime as unknown as { getManifest: unknown }).getManifest = getManifest
+      await chrome.storage.local.set({ [STORAGE_KEYS.connection]: CONN })
+      const { bg, net } = world()
+      const res = await bg.refreshState()
+      expect(res.ok).toBe(true)
+      const last = net.requests({ path: '/ext/state' }).at(-1)!
+      expect(last.query).toEqual({})
+    }
   })
 
   it('another module\'s alarm goes only to whoever registered it', async () => {
@@ -165,6 +220,77 @@ describe('common messages', () => {
     expect(net.requests({ path: '/ext/feed' })[0].query).toEqual({ tab: 't-1', limit: '10' })
     expect(net.requests({ path: '/ext/videos/state' })[0].body).toEqual({ video_ids: ['abcdefghijk'], state: 'seen' })
     expect(net.requests({ path: '/ext/read' })[0].body).toEqual({ kind: 'all' })
+  })
+
+  it('read.mark is rebuilt from its known fields: anything else is invalid and never goes out (C-16)', async () => {
+    const { bg, net, server } = world()
+    server.route('POST /ext/read', () => ({ body: { ok: true, data: { changed: 2 } } }))
+    await chrome.storage.local.set({ [STORAGE_KEYS.connection]: CONN })
+    bg.start()
+    const bad: unknown[] = [
+      { kind: 'folder', id: 'f1', extra: 1 },
+      { kind: 'everything' },
+      { kind: 'folder' },
+      { kind: 'folder', id: '' },
+      { kind: 'channel', id: 7 },
+      { kind: 'all', id: 'x' },
+      { kind: 'tab', id: 'x'.repeat(201) },
+      ['all'],
+      null
+    ]
+    for (const p of bad) {
+      const r = await send('read.mark', p as never)
+      expect(r, JSON.stringify(p)).toMatchObject({ ok: false, error: { code: 'invalid' } })
+    }
+    expect(net.requests({ path: '/ext/read' })).toHaveLength(0)
+    expect(await send('read.mark', { kind: 'folder', id: 'f1' })).toEqual({ ok: true, data: { changed: 2 } })
+    expect(await send('read.mark', { kind: 'all', id: null })).toEqual({ ok: true, data: { changed: 2 } })
+    expect(net.requests({ path: '/ext/read' }).map((r) => r.body)).toEqual([{ kind: 'folder', id: 'f1' }, { kind: 'all' }])
+  })
+
+  it('videos.state hands back the change id when Hermes sends one, and the older answer as it is', async () => {
+    const { bg, server } = world()
+    const answers = [{ changed: 1, change_id: 62 }, { changed: 1 }]
+    server.route('POST /ext/videos/state', () => ({ body: { ok: true, data: answers.shift() } }))
+    await chrome.storage.local.set({ [STORAGE_KEYS.connection]: CONN })
+    bg.start()
+    expect(await send('videos.state', { video_ids: ['abcdefghijk'], state: 'later' })).toEqual({ ok: true, data: { changed: 1, change_id: 62 } })
+    expect(await send('videos.state', { video_ids: ['abcdefghijk'], state: 'later' })).toEqual({ ok: true, data: { changed: 1 } })
+  })
+
+  it('videos.state: only the extension\'s own pages or a top-level YouTube page; only the known shape', async () => {
+    const { bg, net, server } = world()
+    server.route('POST /ext/videos/state', () => ({ body: { ok: true, data: { changed: 1 } } }))
+    await chrome.storage.local.set({ [STORAGE_KEYS.connection]: CONN })
+    bg.start()
+    const raw = (payload: unknown, sender?: object) =>
+      (chromeFake().chrome.runtime.sendMessage as unknown as (m: unknown, s?: object) => Promise<{ ok: boolean; error?: { code: string } }>)({ type: 'videos.state', payload }, sender)
+    const yt = { id: chrome.runtime.id, tab: { id: 3, url: 'https://www.youtube.com/watch?v=abcdefghijk' }, frameId: 0, url: 'https://www.youtube.com/watch?v=abcdefghijk' }
+    expect((await raw({ video_ids: ['abcdefghijk'], state: 'later' }, yt)).ok).toBe(true)
+    expect((await raw({ video_ids: ['abcdefghijk'], reaction: null }, yt)).ok).toBe(true)
+    for (const sender of [
+      { id: chrome.runtime.id, tab: { id: 3, url: 'https://evil.example/' }, frameId: 0, url: 'https://evil.example/' },
+      { ...yt, frameId: 2 },
+      { id: chrome.runtime.id }
+    ]) {
+      expect((await raw({ video_ids: ['abcdefghijk'], state: 'later' }, sender)).error?.code).toBe('origin_forbidden')
+    }
+    for (const payload of [
+      { video_ids: ['abcdefghijk'], state: 'archived', extra: { a: 1 } },
+      { video_ids: [], state: 'later' },
+      { video_ids: ['bad id'], state: 'later' },
+      { video_ids: Array.from({ length: 201 }, () => 'abcdefghijk'), state: 'later' },
+      { video_ids: ['abcdefghijk'], state: 'gone' },
+      { video_ids: ['abcdefghijk'], reaction: 'meh' },
+      { video_ids: ['abcdefghijk'] },
+      null
+    ]) {
+      expect((await raw(payload, yt)).error?.code, JSON.stringify(payload)).toBe('invalid')
+    }
+    expect(net.requests({ path: '/ext/videos/state' }).map((r) => r.body)).toEqual([
+      { video_ids: ['abcdefghijk'], state: 'later' },
+      { video_ids: ['abcdefghijk'], reaction: null }
+    ])
   })
 
   it('feed.get requires exactly one of tab/folder/channel', async () => {

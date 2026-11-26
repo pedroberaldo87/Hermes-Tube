@@ -16,11 +16,12 @@ Standard library only.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import ipaddress
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 SKIP_DIRS = {".git", "node_modules"}
@@ -62,7 +63,7 @@ _GH = _USER + "87"  # the author's public GitHub account
 # Allowed contexts for the user: the public repository, the old app's, the GitHub profile and the
 # X profile (the two public contacts of the credits).
 ALLOWED_USER_CONTEXTS = (
-    _GH + "/" + "hermes" + "-tube",
+    _GH + "/" + "Hermes" + "-Tube",  # renamed from the lowercase name; matched in any case
     _GH + "/" + "MyTube",
     "github.com/" + _GH,
     "x.com/" + _USER,
@@ -82,12 +83,9 @@ ALLOWED_EMAILS: tuple[tuple[str, str, str], ...] = (
     ("*@example.net", "*", "example domain (RFC 2606)"),
     # public third-party pages saved as fixtures (only there): the site's own public contact
     ("hn" + "@ycombinator.com", "tests/fixtures/lists/*", "Hacker News public footer"),
-    (
-        "receitadaminhafamilia" + "@gmail.com",
-        "tests/fixtures/youtube/search/*",
-        "business contact in the public description of a video (saved YouTube search)",
-    ),
 )
+"""Third parties' own addresses in saved pages of the working repository go in the untracked list
+instead (``allow-email <address> <file pattern>``): the public cut does not carry those pages."""
 
 
 @dataclass(frozen=True)
@@ -118,6 +116,49 @@ RULES: tuple[Rule, ...] = (
     Rule("home-path", re.compile(r"(?<![\w.-])/home/[a-z_][a-z0-9_.-]*")),
     Rule("machine-user", re.compile(re.escape(_USER), re.IGNORECASE)),
     Rule("machine-name", re.compile("mac" + "book", re.IGNORECASE)),
+    # the product never names a network program or the feature that used one (project rule R1;
+    # the same words as tests/test_guard_no_network_tools.py, built from pieces like there)
+    Rule(
+        "network-tool",
+        re.compile(
+            "|".join(
+                re.escape(w)
+                for w in (
+                    "tail" + "scale",
+                    "tail" + "net",
+                    "ts" + ".net",
+                    "wire" + "guard",
+                    "ng" + "rok",
+                    "cloud" + "flared",
+                    "zero" + "tier",
+                    "remote" + " access",
+                    "remote" + " mode",
+                    "acesso" + " remoto",
+                    "modo" + " remoto",
+                )
+            ),
+            re.IGNORECASE,
+        ),
+    ),
+    # the product never touches Hermes's sign-in gate (project rule R4; the same names as
+    # tests/test_guard_hermes_gate.py, built from pieces like there)
+    Rule(
+        "hermes-gate",
+        re.compile(
+            "|".join(
+                re.escape(w)
+                for w in (
+                    "register_dashboard" + "_auth_provider",
+                    "register_token" + "_route",
+                    "dashboard" + "_auth",
+                    "dashboard" + "authprovider",
+                    "hermes_dashboard" + "_session_token",
+                    "auth/" + "native",
+                )
+            ),
+            re.IGNORECASE,
+        ),
+    ),
     Rule("internal-profile", re.compile(r"(?<![\w-])tube-(?:dev|s[1-5])(?![\w])")),
     Rule("profile-folder", re.compile(re.escape(".her" + "mes/prof" + "iles/"))),
     Rule("email", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")),
@@ -149,27 +190,47 @@ class Hit:
     line: int
     rule: str
     snippet: str
+    value: str = field(default="", repr=False, compare=False)
+    """The matched text itself: never printed (the hygiene gate hashes it for its receipts)."""
+    source: str = field(default="", repr=False, compare=False)
+    """The whole line the value was found on, unmasked (same use)."""
 
     def render(self) -> str:
-        return f"{self.path}:{self.line}: {self.rule}: {self.snippet}"
+        return f"id={safe_location(self.path)}:{self.line}: {self.rule}"
 
 
 # Private terms (account ids, machine names, anything specific to whoever publishes) are NOT in this
 # file: they live in an untracked list, one literal per line (`#` starts a comment), read from
-# PUBLIC_SCAN_PRIVATE or from `public_scan.private` next to this script. Without the list the
-# generic rules still run.
+# PUBLIC_SCAN_PRIVATE or from `public_scan.private` next to this script. A line
+# `allow-email <address> <file pattern>` allows that address in those files instead (a third
+# party's contact inside a saved page). Without the list the generic rules still run.
 PRIVATE_ENV = "PUBLIC_SCAN_PRIVATE"
 PRIVATE_FILE = Path(__file__).resolve().with_name("public_scan.private")
+ALLOW_EMAIL_PREFIX = "allow-email"
 
 
-def private_terms(path: Path | None = None) -> tuple[str, ...]:
-    """Literals from the untracked list (empty when there is none)."""
+def _private_lines(path: Path | None = None) -> list[str]:
     src = path or Path(os.environ.get(PRIVATE_ENV) or PRIVATE_FILE)
     try:
         lines = src.read_text(encoding="utf-8").splitlines()
     except OSError:
-        return ()
-    return tuple(t for t in (ln.strip() for ln in lines) if t and not t.startswith("#"))
+        return []
+    return [t for t in (ln.strip() for ln in lines) if t and not t.startswith("#")]
+
+
+def private_terms(path: Path | None = None) -> tuple[str, ...]:
+    """Literals from the untracked list (empty when there is none)."""
+    return tuple(t for t in _private_lines(path) if t.split()[0] != ALLOW_EMAIL_PREFIX)
+
+
+def private_allowed_emails(path: Path | None = None) -> tuple[tuple[str, str, str], ...]:
+    """``(address pattern, file pattern, why)`` from the ``allow-email`` lines of the list."""
+    out = []
+    for line in _private_lines(path):
+        parts = line.split()
+        if parts[0] == ALLOW_EMAIL_PREFIX and len(parts) == 3:
+            out.append((parts[1].lower(), parts[2], "untracked list"))
+    return tuple(out)
 
 
 def _private_rules(terms: tuple[str, ...]) -> tuple[Rule, ...]:
@@ -184,6 +245,33 @@ def _private_rules(terms: tuple[str, ...]) -> tuple[Rule, ...]:
     )
 
 
+PROSE_NETWORK_RX = re.compile(
+    "|".join(
+        (
+            r"\bpro" + r"x(?:y|ies)\b",
+            r"\btun" + r"nels?\b",
+            r"port.for" + r"ward",
+            "tú" + "nel",
+            "encaminhamento" + " de porta",
+        )
+    ),
+    re.IGNORECASE,
+)
+"""Words of the network-tool rule that count only in prose (rule R1; the same words as
+``PROSE_FORBIDDEN`` in tests/test_guard_no_network_tools.py): code reads the system's own settings
+under these names, so they are searched only in ``is_prose`` files, with word boundaries."""
+_PROSE_RULE = Rule("network-tool", PROSE_NETWORK_RX)
+
+
+def is_prose(path: str) -> bool:
+    """Text written for people: Markdown and the locale files."""
+    return path.endswith(".md") or ("locales/" in path and path.endswith(".json"))
+
+
+NETWORK_TOOL_EXCLUDED = ("desktop-src/types/hermes-plugin-sdk.d.ts",)
+"""Exact paths the network-tool and hermes-gate rules leave out: the host's own SDK typing, not
+written here (the same single exclusion as tests/test_guard_no_network_tools.py)."""
+
 # Public addresses that are fine to publish: (address, file pattern, why).
 ALLOWED_IPS: tuple[tuple[str, str, str], ...] = (
     ("8.8." + "8.8", "tests/*", "well-known public DNS resolver, used as a test vector"),
@@ -192,6 +280,12 @@ ALLOWED_IPS: tuple[tuple[str, str, str], ...] = (
         "tests/test_security_http.py",
         "a public web address, used as a test vector",
     ),
+    # the first public addresses just outside the private ranges 172.16.0.0/12 and 192.168.0.0/16:
+    # the boundary vectors of the private-address checks (plugin and extension)
+    ("172.15." + "0.1", "extension/test/client-lan.test.ts", "private-range boundary test vector"),
+    ("172.32." + "0.1", "extension/test/client-lan.test.ts", "private-range boundary test vector"),
+    ("192.169." + "0.1", "extension/test/client-lan.test.ts", "private-range boundary test vector"),
+    ("172.32." + "0.1", "tests/test_netaddresses.py", "private-range boundary test vector"),
 )
 
 
@@ -203,8 +297,12 @@ def _email_allowed(addr: str, path: str) -> bool:
     a = addr.lower()
     return any(
         fnmatch.fnmatchcase(a, pat) and fnmatch.fnmatchcase(path, where)
-        for pat, where, _why in ALLOWED_EMAILS
+        for pat, where, _why in ALLOWED_EMAILS + private_allowed_emails()
     )
+
+
+def safe_location(path: str) -> str:
+    return hashlib.sha256(os.fsencode(path)).hexdigest()[:16]
 
 
 def _mask(text: str, reveal: int) -> str:
@@ -234,10 +332,17 @@ def scan_text(text: str, path: str) -> list[Hit]:
                     continue
                 if rule.name == "public-ip" and _ip_allowed(m.group(0), path):
                     continue
+                if rule.name in ("network-tool", "hermes-gate") and path in NETWORK_TOOL_EXCLUDED:
+                    continue
                 check = CHECKS.get(rule.name)
                 if check and not check(m.group(0)):
                     continue
-                hits.append(Hit(path, n, rule.name, _snippet(line, m.start(), m.end(), rule)))
+                snippet = _snippet(line, m.start(), m.end(), rule)
+                hits.append(Hit(path, n, rule.name, snippet, m.group(0), line))
+        if is_prose(path) and path not in NETWORK_TOOL_EXCLUDED:
+            for m in PROSE_NETWORK_RX.finditer(line):
+                snippet = _snippet(line, m.start(), m.end(), _PROSE_RULE)
+                hits.append(Hit(path, n, _PROSE_RULE.name, snippet, m.group(0), line))
     return hits
 
 
@@ -292,7 +397,7 @@ def main(argv: list[str]) -> int:
     if binaries:
         print(f"binary files ({len(binaries)}, not read):")
         for rel, size in binaries:
-            print(f"  {rel} {size} bytes")
+            print(f"  id={safe_location(rel)} {size} bytes")
     print(
         f"public_scan: {len(hits)} finding(s); {texts} text file(s); {len(binaries)} binary file(s)"
     )

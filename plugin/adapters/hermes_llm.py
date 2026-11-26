@@ -6,16 +6,25 @@ validation (that belongs to ``core/ai.py``). What it takes care of:
 
 - route: ``ctx.llm.complete_structured(task=CURATOR_TASK, ...)`` — the auxiliary task that
   ``register(ctx)`` registers; it shows up in Settings → Models;
-- "no model" without network: ``available()`` reads the profile configuration
-  (``auxiliary.<task>`` and ``model``); without ``ctx`` (plugin host, scripts) it is always
-  ``False``;
-- "configured but unreachable": an auth refusal or a "no provider" from the host while a route is
-  configured becomes ``LLMUnavailable`` with ``details = {reason: provider_unavailable, provider,
-  model}`` and is remembered for ``UNAVAILABLE_TTL_S`` (``unreachable()``, read by
-  ``GET /ai/status``). It does **not** block the next call: "Try again" after signing in works at
-  once. The provider's own text (paths, account hints) only goes to the log, redacted;
+- availability comes from the public route only, never from core's config (plan A10): Hermes
+  publishes no route-introspection seam at v0.23.1 (``agent/plugin_llm.py`` has only
+  ``complete``/``complete_structured``), so the adapter learns from its own calls.
+  ``available()`` is ``True`` while there is a ``ctx.llm`` (without ``ctx``: plugin host,
+  scripts → ``False``), except for ``NO_MODEL_TTL_S`` after the host said "no provider
+  configured" with nothing named and no route seen; that error is ``LLMUnavailable(reason=
+  no_model)``. The provider and model shown are the ones of the last answer
+  (``result.provider``/``result.model``); before the first answer they are unknown;
+- "configured but unreachable": an auth refusal, or a "no provider" once a route has answered
+  (or naming a provider), becomes ``LLMUnavailable`` with ``details = {reason:
+  provider_unavailable, provider, model}`` and is remembered for ``UNAVAILABLE_TTL_S``
+  (``unreachable()``, read by ``GET /ai/status``). It does **not** block the next call: "Try
+  again" after signing in works at once. The provider's own text (paths, account hints) only
+  goes to the log, redacted;
+- channels (plan B10): the task text goes as ``system_prompt=`` (Hermes's system message), the
+  ``instructions`` are the fixed ``prompts.CALL_INSTRUCTIONS``, and the input is one text block
+  wrapped by ``prompts.fence_untrusted`` (labelled untrusted YouTube data, markers unforgeable);
 - the input goes through ``agent.redact.redact_sensitive_text(force=True)`` before leaving the
-  machine;
+  machine (then the fence);
 - answer: ``result.parsed``; if the host did not parse it, the text is parsed here (fenced block
   or whole JSON); prose → ``LLMInvalidResponse``;
 - host errors become the contract ones: unreachable (above) / denied / provider failure →
@@ -39,10 +48,11 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 from tube_pkg._id import PLUGIN_ID
+from tube_pkg.core import prompts as P
 from tube_pkg.core import types as T
 from tube_pkg.core.ai import (
     NO_MODEL,
@@ -57,15 +67,30 @@ logger = logging.getLogger(__name__)
 UNAVAILABLE_TTL_S = 60.0
 """After the provider refused the sign-in (or the host said "no provider"), ``unreachable()``
 reports it for this long."""
+NO_MODEL_TTL_S = 15.0
+"""After the host said "no provider configured" (nothing named, no route seen),
+``available()`` is ``False`` for this long: the status screen says "no model", and picking a
+model in Hermes then "Try again" is not blocked for longer than this."""
 ERROR_CHARS = 300
 
-_FENCE = re.compile(r"```(?:json)?\s*(.+?)```", re.DOTALL | re.IGNORECASE)
+_FENCE = re.compile(r"```(?:json)?(.+?)```", re.DOTALL | re.IGNORECASE)
 _NO_PROVIDER = ("no llm provider", "hermes setup", "no provider")
+_NO_PROVIDER_CLASSES = frozenset(
+    {
+        "AuxiliaryClientUnavailable",  # agent.auxiliary_unavailable: no client for the task
+        "ProviderNotConfiguredError",  # agent.auxiliary_unavailable: nothing usable configured
+    }
+)
+"""The host's "not configured" errors (matched by name: the plugin does not import them)."""
+_NAMED_PROVIDER = (
+    re.compile(r"\bprovider=([\w.:-]{1,64})"),
+    re.compile(r"\bProvider '([\w.:-]{1,64})'"),
+)
+"""The provider a "not configured" text names (``provider=nous``, ``Provider 'nous' is set``)."""
 _AUTH_CLASSES = frozenset(
     {
         "AuthError",  # hermes_cli.auth_constants (and its subclasses)
         "AuthenticationError",  # OpenAI / Anthropic SDKs (401)
-        "ProviderNotConfiguredError",  # agent.auxiliary_unavailable
         "ClaudeCodeLoggedOut",  # Claude subscription provider: no usable login
         "ClaudeCodeMissing",  # Claude subscription provider: CLI not installed
     }
@@ -82,22 +107,6 @@ _AUTH_TEXT = (
     "authentication failed",
 )
 """The same, recognised by text when the host wraps the error in a plain exception."""
-
-ConfigReader = Callable[[], Mapping[str, Any] | None]
-
-
-def _read_config() -> Mapping[str, Any] | None:
-    """``config.yaml`` of the active profile (Hermes contextvar), read-only; ``None`` = unknown."""
-    try:
-        from hermes_cli.config import load_config_readonly
-    except ImportError:
-        return None
-    try:
-        cfg = load_config_readonly()
-    except Exception:  # noqa: BLE001
-        logger.debug("load_config_readonly failed", exc_info=True)
-        return None
-    return cfg if isinstance(cfg, Mapping) else None
 
 
 def _redact(text: str) -> str:
@@ -148,6 +157,19 @@ def _is_auth_error(exc: BaseException, names: list[str]) -> bool:
     return any(s in lowered for s in _AUTH_TEXT)
 
 
+def _named_provider(exc: BaseException) -> str | None:
+    """The provider the host's error names (attribute, then text); ``auto``/none → ``None``."""
+    named = _clean_text(getattr(exc, "provider", None))
+    if not named:
+        text = str(exc)[: ERROR_CHARS * 4]
+        for pattern in _NAMED_PROVIDER:
+            match = pattern.search(text)
+            if match:
+                named = match.group(1).rstrip(".:-")  # "provider=auto." ends a sentence
+                break
+    return named if named and named.lower() not in ("auto", "none") else None
+
+
 def _short_error(exc: BaseException) -> str:
     text = _redact(f"{type(exc).__name__}: {exc}".strip())
     return text if len(text) <= ERROR_CHARS else text[: ERROR_CHARS - 1] + "…"
@@ -156,25 +178,19 @@ def _short_error(exc: BaseException) -> str:
 class HermesLLMBackend:
     """``T.LLMBackend`` over ``ctx.llm`` (see the module docstring).
 
-    *task* = auxiliary task (``None`` = main model, used only in the ``live`` test);
-    ``config_reader`` can be swapped in tests.
+    *task* = auxiliary task (``None`` = main model, used only in the ``live`` test).
     """
 
-    def __init__(
-        self,
-        ctx: Any,
-        *,
-        task: str | None = CURATOR_TASK,
-        config_reader: ConfigReader | None = None,
-    ) -> None:
+    def __init__(self, ctx: Any, *, task: str | None = CURATOR_TASK) -> None:
         self.ctx = ctx
         self.task = task
-        self.config_reader: ConfigReader = config_reader or _read_config
         self._lock = threading.Lock()
         self._unreachable: tuple[float, str | None, str | None] | None = None
         """(until, provider, model) of the last refusal (see ``unreachable``)."""
-        self._answered: tuple[str | None, str] | None = None
-        """(model configured at the time, model that answered) of the last good call."""
+        self._no_model_until: float | None = None
+        """Until when the host's last word was "no provider configured" (see ``available``)."""
+        self._seen: tuple[str | None, str | None] | None = None
+        """(provider, model) that answered the last good call."""
 
     # ------------------------------------------------------------------ state
 
@@ -188,47 +204,34 @@ class HermesLLMBackend:
             return None
 
     def _route(self) -> tuple[bool | None, str | None]:
-        """(is a route configured?, configured model). ``None`` = cannot tell."""
+        """(is a route configured?, its model). ``None`` = cannot tell yet."""
         configured, _provider, model = self._route_details()
         return configured, model
 
     def provider_name(self) -> str | None:
-        """Provider of the configured route (the task's pinned one, else the main one; ``auto``
-        = ``None``). Configuration only, no network."""
+        """Provider of the last answer (``None`` = not known yet). No network."""
         return self._route_details()[1]
 
     def _route_details(self) -> tuple[bool | None, str | None, str | None]:
-        """(is a route configured?, provider, model). ``None`` = cannot tell / unknown."""
-        cfg = self.config_reader()
-        if cfg is None:
-            return None, None, None
-        aux_cfg: Any = {}
-        aux = cfg.get("auxiliary")
-        if self.task and isinstance(aux, Mapping):
-            aux_cfg = aux.get(self.task) or {}
-        aux_provider = _clean_text(aux_cfg.get("provider")) if isinstance(aux_cfg, Mapping) else ""
-        aux_model = _clean_text(aux_cfg.get("model")) if isinstance(aux_cfg, Mapping) else ""
-        if aux_model.lower() == "auto":
-            aux_model = ""
-        main = cfg.get("model")
-        main_model = main_provider = ""
-        if isinstance(main, str):
-            main_model = main.strip()
-        elif isinstance(main, Mapping):
-            main_model = _clean_text(main.get("default")) or _clean_text(main.get("model"))
-            main_provider = _clean_text(main.get("provider"))
-        pinned = bool(aux_provider and aux_provider.lower() != "auto")
-        configured = pinned or bool(aux_model or main_model or main_provider)
-        provider = aux_provider if pinned else main_provider
-        if provider.lower() == "auto":
-            provider = ""
-        return configured, (provider or None), (aux_model or main_model or None)
+        """(is a route configured?, provider, model), from the outcome of this adapter's own
+        calls only: ``False`` while the "no model" mark lasts, ``True`` once a call answered,
+        ``None`` = cannot tell yet. Never reads core's configuration."""
+        with self._lock:
+            until = self._no_model_until
+            if until is not None and time.monotonic() >= until:
+                self._no_model_until = until = None
+            seen = self._seen
+        if until is not None:
+            return False, None, None
+        if seen is not None:
+            return True, seen[0], seen[1]
+        return None, None, None
 
     def available(self) -> bool:
         if self._llm() is None:
             return False
         configured, _model = self._route()
-        return True if configured is None else configured
+        return configured is not False
 
     def unreachable(self) -> tuple[str | None, str | None] | None:
         """``(provider, model)`` if the configured provider refused the sign-in (or the host said
@@ -245,20 +248,27 @@ class HermesLLMBackend:
     def model_name(self) -> str | None:
         if not self.available():
             return None
-        _configured, model = self._route()
-        with self._lock:
-            answered = self._answered
-        if answered is not None and answered[0] == model:
-            return answered[1]
-        return model
+        return self._route()[1]
 
     def _mark_unavailable(self, provider: str | None, model: str | None) -> None:
         with self._lock:
             self._unreachable = (time.monotonic() + UNAVAILABLE_TTL_S, provider, model)
 
-    def _clear_unavailable(self) -> None:
+    def _mark_no_model(self) -> None:
+        with self._lock:
+            self._no_model_until = time.monotonic() + NO_MODEL_TTL_S
+
+    def _answered_by(self, result: Any) -> None:
+        """A good answer: no longer unreachable or "no model"; remember who answered."""
+        provider = _clean_text(getattr(result, "provider", None)) or None
+        model = _clean_text(getattr(result, "model", None)) or None
+        if provider and provider.lower() == "auto":
+            provider = None
         with self._lock:
             self._unreachable = None
+            self._no_model_until = None
+            if provider or model:
+                self._seen = (provider, model)
 
     # ------------------------------------------------------------------ call
 
@@ -279,8 +289,9 @@ class HermesLLMBackend:
             )
         try:
             result = llm.complete_structured(
-                instructions=instructions,
-                input=[{"type": "text", "text": _redact(input_text)}],
+                instructions=P.CALL_INSTRUCTIONS,
+                system_prompt=instructions,
+                input=[{"type": "text", "text": P.fence_untrusted(_redact(input_text))}],
                 json_schema=dict(json_schema),
                 schema_name=schema_name,
                 task=self.task,
@@ -291,33 +302,30 @@ class HermesLLMBackend:
             raise
         except Exception as exc:  # noqa: BLE001 — translated into the contract errors
             raise self._translate(exc) from exc
-        self._clear_unavailable()  # the provider answered: no longer unreachable
+        self._answered_by(result)  # the provider answered: no longer unreachable
         parsed = getattr(result, "parsed", None)
         if parsed is None:
             text = getattr(result, "text", None)
             if not isinstance(text, str) or not text.strip():
                 raise T.LLMInvalidResponse("The AI returned an empty answer.")
             parsed = _parse_json_text(text)
-        model = getattr(result, "model", None)
-        if isinstance(model, str) and model:
-            _configured, route_model = self._route()
-            with self._lock:
-                self._answered = (route_model, model)
         return parsed
 
     def _translate(self, exc: Exception) -> T.TubeError:
         names = _class_names(exc)
         detail = _short_error(exc)
         lowered = str(exc).lower()
-        no_provider = "AuxiliaryClientUnavailable" in names or (
+        no_provider = any(name in _NO_PROVIDER_CLASSES for name in names) or (
             isinstance(exc, RuntimeError) and any(s in lowered for s in _NO_PROVIDER)
         )
         if no_provider or _is_auth_error(exc, names):
             configured, provider, model = self._route_details()
-            if no_provider and not configured:
-                # nothing (readable) configured: the host's "no provider" is the plain "no model"
+            named = _named_provider(exc)
+            if no_provider and not named and configured is not True:
+                # nothing named and no route seen: the host's "no provider" is the plain "no model"
+                self._mark_no_model()
                 return T.LLMUnavailable(NO_MODEL_MESSAGE, reason=NO_MODEL)
-            provider = provider or _clean_text(getattr(exc, "provider", None)) or None
+            provider = provider or named
             self._mark_unavailable(provider, model)
             # the provider's text (CLI paths, account hints, stderr) stays in the log, redacted
             logger.warning(
@@ -405,6 +413,7 @@ def build_events(*, ctx: Any) -> T.EventSink:
 
 
 __all__ = [
+    "NO_MODEL_TTL_S",
     "UNAVAILABLE_TTL_S",
     "HermesEventSink",
     "HermesLLMBackend",

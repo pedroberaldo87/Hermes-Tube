@@ -39,6 +39,7 @@ import {
   REJECT_GRACE_MS,
   folderKey,
   folderPaths,
+  foldersToCreate,
   groupItems,
   mergeSuggestions,
   missingChannels,
@@ -483,6 +484,8 @@ export function OrganizeDialog({ channelIds, jobId, onClose, initial }: Organize
     const suggested = groups.map((g) => g.folder)
     return [...new Set([...own, ...suggested])]
   }, [foldersQ.data, groups])
+  // what accepting really creates: "Tech/AI" with no "Tech" yet is two folders
+  const created = useMemo(() => foldersToCreate(groups, foldersQ.data ? folderPaths(foldersQ.data.items) : null), [foldersQ.data, groups])
 
   // the model that will answer (`GET /ai/status`) outweighs the history; without it, the earlier one
   const modelText =
@@ -530,6 +533,7 @@ export function OrganizeDialog({ channelIds, jobId, onClose, initial }: Organize
         folderOptions={folderOptions}
         showModelPerGroup={models.length > 1}
         arriving={arriving}
+        created={created.byGroup}
         onAccept={actOn(accept)}
         onReject={actOn(reject)}
         onEdit={edit}
@@ -746,7 +750,7 @@ export function OrganizeDialog({ channelIds, jobId, onClose, initial }: Organize
     )
   } else {
     // review
-    const newFolders = groups.filter((g) => g.isNew).length
+    const newFolders = created.all.length
     // the same rows that are on screen (suggestions that change nothing never get here); the tag-only group is not a folder
     const folderGroups = groups.filter((g) => g.kind === 'folder').length
     body = items.length ? (

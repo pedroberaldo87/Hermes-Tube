@@ -39,14 +39,20 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from tube_pkg.core import dedup
+from tube_pkg.core import background, dedup
+from tube_pkg.core import demo as demo_catalog
+from tube_pkg.core import resolve_queue as rq
 from tube_pkg.core import types as T
 
 log = logging.getLogger(__name__)
 
+MAX_INLINE_RESOLVES = rq.MAX_INLINE_RESOLVES
+"""Most channel lookups one ``upsert_many`` call makes on the caller's thread (plan B8)."""
+RESOLVE_ATTEMPTS = rq.ATTEMPTS
+
 PATCH_FIELDS = ("title", "handle", "thumb", "url", "folder_id", "favorite", "muted", "ai_note")
 """``ChannelPatch`` fields (columns the user can edit)."""
-RESTORABLE = frozenset({*PATCH_FIELDS, "relation", "unsubscribed_at", "tag_ids"})
+RESTORABLE = frozenset({*PATCH_FIELDS, "relation", "unsubscribed_at", "tag_ids", "title_custom"})
 """Keys accepted in undo ``before`` snapshots (the rest is ignored: never becomes a column name)."""
 PATCH_RELATIONS = frozenset({T.Relation.followed, T.Relation.ignored})
 """Relations the Manage screen may request directly (``PATCH /channels/{id}``)."""
@@ -356,6 +362,11 @@ class ChannelService:
             (*params, self._now(), channel_id),
         )
 
+    def _title_custom(self, channel_id: str) -> int:
+        """1 when the user edited the channel's title (``channels.title_custom``)."""
+        row = self.db.query_one("SELECT title_custom FROM channels WHERE id = ?", (channel_id,))
+        return 1 if row and row["title_custom"] else 0
+
     def _take_handle(self, handle: str | None, channel_id: str) -> None:
         """The handle now belongs to *channel_id*: whoever had it before loses it (unique index)."""
         if not handle:
@@ -453,10 +464,13 @@ class ChannelService:
 
         info: T.ChannelInfo | None = None
         if existing is None:
-            info = self._resolve(text)  # network: outside the transaction
+            # network: outside the transaction; inside a background task (the browser's follow,
+            # the Desktop's add) a code reload does not wait for YouTube's answer
+            info = background.interruptible(self._resolve, text)
             existing = self.find_duplicate(channel_id=info.id, handle=info.handle, url=info.url)
         target_id = existing.id if existing is not None else info.id  # type: ignore[union-attr]
 
+        background.check()  # stopped by a code reload meanwhile: nothing is written
         with self.db.transaction():
             current = self.get(target_id)  # re-read inside the transaction
             if current is not None:
@@ -534,8 +548,12 @@ class ChannelService:
 
         # phase 1 — resolve over the network what has no id and no local duplicate (outside a
         # transaction)
+        # at most MAX_INLINE_RESOLVES lookups on this (request) thread; the rest goes to the
+        # background queue that the RSS cycle drains (plan B8)
         resolved: dict[int, str] = {}
+        deferred: list[T.ChannelIn] = []
         idx = _Index.load(self.db)
+        lookups = 0
         for i, item in enumerate(items):
             if _clean_id(item.channel_id):
                 continue
@@ -545,12 +563,12 @@ class ChannelService:
             ref_text = item.handle or item.url
             if not ref_text:
                 continue
-            try:
-                info = self.youtube.resolve_channel(ref_text)
-            except Exception as exc:  # one bad item never breaks the batch
-                log.info("could not resolve %r: %s", ref_text, exc)
+            if lookups >= MAX_INLINE_RESOLVES:
+                deferred.append(item)
                 continue
-            if info is not None and dedup.is_channel_id(getattr(info, "id", "")):
+            lookups += 1
+            info = self._lookup(ref_text)
+            if info is not None:
                 resolved[i] = info.id
 
         # phase 2 — write everything in one transaction
@@ -575,7 +593,9 @@ class ChannelService:
                 if existing_id is not None:
                     if item.channel_id != existing_id:
                         duplicates[(keys or (existing_id,))[0]] = existing_id
-                    if self._merge_existing(existing_id, item, relation, actor, folders, tags):
+                    if self._merge_existing(
+                        existing_id, item, relation, actor, folders, tags, source=source
+                    ):
                         if existing_id not in updated and existing_id not in inserted:
                             updated.append(existing_id)
                     ch = self.get(existing_id)
@@ -609,12 +629,76 @@ class ChannelService:
                         {"label": item.title, "channel_id": target},
                         T.UndoChannelAdd(channel_id=target, before=None),
                     )
+        if deferred:
+            rq.add(
+                self.db,
+                (rq.entry_for(d, source=source, relation=relation, actor=actor) for d in deferred),
+            )
         return T.UpsertReport(
             inserted=tuple(inserted),
             updated=tuple(updated),
             duplicates=duplicates,
             unresolved=tuple(unresolved),
         )
+
+    def _lookup(self, ref_text: str) -> T.ChannelInfo | None:
+        """One channel lookup for a batch item (interruptible by a code swap); ``None`` when it
+        fails (one bad item never breaks the batch)."""
+        try:
+            return background.interruptible(self._resolve, ref_text)
+        except background.Stopped:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.info("could not resolve %r: %s", ref_text, exc)
+            return None
+
+    def resolve_queue_size(self) -> int:
+        """Batch items still waiting for a lookup (``core/resolve_queue``)."""
+        return rq.size(self.db)
+
+    def resolve_pending(self, limit: int = MAX_INLINE_RESOLVES) -> int:
+        """Look up to *limit* queued batch items and write the found ones with the
+        ``source``/``relation``/``actor`` of their batch. Network outside any transaction; meant
+        for a background thread (the RSS cycle). Returns how many channels were written."""
+        if self.youtube is None:
+            return 0
+        entries = rq.take(self.db, limit)
+        if not entries:
+            return 0
+        try:
+            idx = _Index.load(self.db)
+            found: dict[tuple[str, str | None, str], list[T.ChannelIn]] = {}
+            failed: list[dict[str, Any]] = []
+            for entry in entries:
+                keys = dedup.channel_match_keys(
+                    handle=entry.get("handle"), url=entry.get("url"), title=entry.get("title")
+                )
+                known = idx.find(keys)
+                info = None if known else self._lookup(rq.ref_of(entry))
+                channel_id = known or (info.id if info is not None else None)
+                if channel_id is None:
+                    failed.append(entry)
+                    continue
+                found.setdefault(rq.batch_key(entry), []).append(rq.item_of(entry, channel_id))
+            written = 0
+            for (source, relation, actor), items in found.items():
+                report = self.upsert_many(
+                    items,
+                    source=T.ChannelSource(source),
+                    relation=T.Relation(relation) if relation else None,
+                    actor=T.Actor(actor),
+                )
+                written += len(report.inserted) + len(report.updated)
+        except BaseException:
+            # a code swap (``background.Stopped``) or a bug: give the entries back at once
+            # rather than after the lease
+            with contextlib.suppress(Exception):
+                rq.release(self.db, entries)
+            raise
+        # the taken entries leave the queue only now, after the writes (V01-F8: a drain that
+        # dies before this point leaves them leased, and the next drain takes them again)
+        rq.finish(self.db, entries, failed)
+        return written
 
     def _merge_existing(
         self,
@@ -624,18 +708,24 @@ class ChannelService:
         actor: T.Actor,
         folders: set[str],
         tags: set[str],
+        *,
+        source: T.ChannelSource | None = None,
     ) -> bool:
         """Updates an existing channel from *item*; returns whether anything changed.
 
         Title/thumb/handle/url: whatever is filled in and different. Folder and tags: only filled
         in when the channel has none yet (never replaces the user's choice). ⭐: never. Relation:
-        only when requested and the transition is valid."""
+        only when requested and the transition is valid.
+
+        Demo channel reported as a real subscription (``relation=subscribed`` from a source other
+        than the demo): it becomes real data — origin *source*, and the ⭐ and folder the demo
+        gave it are dropped (``_demo_leftovers``; what the person changed stays)."""
         ch = self.get(channel_id)
         if ch is None:  # pragma: no cover - it just came out of the index
             return False
         values: dict[str, Any] = {}
         title = (item.title or "").strip()
-        if title and title != ch.title:
+        if title and title != ch.title and not self._title_custom(ch.id):
             values["title"] = title
         if item.thumb and item.thumb != ch.thumb:
             values["thumb"] = item.thumb
@@ -653,13 +743,29 @@ class ChannelService:
         ):
             values["relation"] = relation.value
             values["unsubscribed_at"] = _unsub_for(relation, ch.unsubscribed_at, self._now())
+        new_source: T.ChannelSource | None = None
+        if (
+            ch.source is T.ChannelSource.demo
+            and source is not None
+            and source is not T.ChannelSource.demo
+            and relation is T.Relation.subscribed
+            and values.get("relation", ch.relation.value) == T.Relation.subscribed.value
+        ):
+            # a demo channel the person really subscribed to is real data from now on
+            new_source = source
+            leftovers = self._demo_leftovers(ch)
+            if "folder_id" in leftovers and item.folder_id and item.folder_id in folders:
+                leftovers["folder_id"] = item.folder_id  # the sync's own folder replaces the demo's
+            values.update(leftovers)
         new_tags = [t for t in dict.fromkeys(item.tag_ids) if t in tags] if not ch.tag_ids else []
-        if not values and not new_tags:
+        if not values and not new_tags and new_source is None:
             return False
         before = {k: _plain(getattr(ch, k)) for k in values}
         if "handle" in values:
             self._take_handle(values["handle"], ch.id)
         self._set_fields(ch.id, values)
+        if new_source is not None:
+            self._set_source(ch.id, new_source)
         if new_tags:
             before["tag_ids"] = list(ch.tag_ids)
             self._write_tags(ch.id, new_tags)
@@ -721,12 +827,17 @@ class ChannelService:
         if not values:
             return current
         before = {k: _plain(getattr(current, k)) for k in values}
+        if "title" in values:
+            # the person named it: the RSS and the sync stop renaming it (plan C3); undo puts the
+            # old flag back with the old title
+            before["title_custom"] = self._title_custom(channel_id)
+            values["title_custom"] = 1
         with self.db.transaction():
             self._set_fields(channel_id, values)
             self.changelog.record(
                 actor,
                 T.ChangeAction.channel_update,
-                {"label": current.title, "fields": sorted(values)},
+                {"label": current.title, "fields": sorted(set(values) - {"title_custom"})},
                 T.UndoChannelUpdate(channel_id=channel_id, before=before),
             )
         return self._require(channel_id)
@@ -929,12 +1040,13 @@ class ChannelService:
                     values = _stats_values(s)
                     if not values:
                         continue
+                    # a title the user edited stays (plan C3): the feed's one is ignored
+                    sets = [_STATS_SET.get(k, f"{k} = ?") for k in values]
                     with (
                         self.db.transaction()
                     ):  # SAVEPOINT: one bad item does not take the others down
                         res = self.db.execute(
-                            f"UPDATE channels SET {', '.join(f'{k} = ?' for k in values)},"
-                            " updated_at = ? WHERE id = ?",
+                            f"UPDATE channels SET {', '.join(sets)}, updated_at = ? WHERE id = ?",
                             (*values.values(), self._now(), s.channel_id),
                         )
                     if res.rowcount:
@@ -942,6 +1054,44 @@ class ChannelService:
                 except Exception:  # noqa: BLE001 - contract: never raise because of one item
                     log.warning("update_stats skipped %r", s, exc_info=True)
         return count
+
+    def _demo_leftovers(self, ch: T.Channel) -> dict[str, Any]:
+        """What the demo itself put on *ch* and the person did not change: ``favorite → False``
+        when the catalog gives it a ⭐, ``folder_id → None`` when it still sits in its catalog
+        folder (created by the demo or reused, by name in any language). A ⭐ the catalog does
+        not give, or a folder the person moved it to, stays."""
+        spec = demo_catalog.catalog_channel(ch.id)
+        if spec is None:
+            return {}
+        out: dict[str, Any] = {}
+        if ch.favorite and spec.favorite:
+            out["favorite"] = False
+        if ch.folder_id is not None:
+            row = self.db.query_one("SELECT name FROM folders WHERE id = ?", (ch.folder_id,))
+            if row is not None and demo_catalog.is_demo_placement(spec, row["name"]):
+                out["folder_id"] = None
+        return out
+
+    def _set_source(self, channel_id: str, source: T.ChannelSource) -> None:
+        self.db.execute(
+            "UPDATE channels SET source = ?, updated_at = ? WHERE id = ?",
+            (T.ChannelSource(source).value, self._now(), channel_id),
+        )
+
+    def release_demo(self, channel_id: str, *, source: T.ChannelSource) -> T.Channel | None:
+        """A ``source=demo`` channel becomes the person's own (no history, like
+        ``remove_by_source``): origin *source* and without the leftovers of the demo
+        (``_demo_leftovers``). Not a demo channel → nothing changes. Returns the channel."""
+        source = T.ChannelSource(source)
+        if source is T.ChannelSource.demo:
+            raise T.ValidationError("a demo channel cannot be released to the demo", field="source")
+        with self.db.transaction():
+            ch = self.get(channel_id)
+            if ch is None or ch.source is not T.ChannelSource.demo:
+                return ch
+            self._set_fields(ch.id, self._demo_leftovers(ch))
+            self._set_source(ch.id, source)
+        return self.get(channel_id)
 
     def remove_by_source(self, source: T.ChannelSource) -> int:
         """Only ``followed``/``ignored``: anything that went through a subscription
@@ -1070,6 +1220,10 @@ def _clean_id(value: Any) -> str | None:
     if isinstance(value, str) and dedup.is_channel_id(value.strip()):
         return value.strip()
     return None
+
+
+_STATS_SET = {"title": "title = CASE WHEN title_custom = 1 THEN title ELSE ? END"}
+"""``update_stats`` assignments that are not a plain ``column = ?``."""
 
 
 def _stats_values(s: Any) -> dict[str, Any]:

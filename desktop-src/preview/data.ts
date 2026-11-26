@@ -19,11 +19,11 @@ const day = 86400
 const at = (iso: string) => Math.floor(Date.parse(iso) / 1000)
 
 export const FOLDERS: Folder[] = [
-  { id: 'tech', name: 'Tecnologia', parent_id: null, color: null, sort: 0 },
-  { id: 'science', name: 'Ciência', parent_id: null, color: null, sort: 1 },
-  { id: 'cooking', name: 'Culinária', parent_id: null, color: null, sort: 2 },
-  { id: 'music', name: 'Música', parent_id: null, color: null, sort: 3 },
-  { id: 'news', name: 'Notícias', parent_id: null, color: null, sort: 4 },
+  { id: 'tech', name: 'Technology', parent_id: null, color: null, sort: 0 },
+  { id: 'science', name: 'Science', parent_id: null, color: null, sort: 1 },
+  { id: 'cooking', name: 'Cooking', parent_id: null, color: null, sort: 2 },
+  { id: 'music', name: 'Music', parent_id: null, color: null, sort: 3 },
+  { id: 'news', name: 'News', parent_id: null, color: null, sort: 4 },
   { id: 'games', name: 'Games', parent_id: null, color: null, sort: 5 }
 ]
 
@@ -156,7 +156,7 @@ export const FEED: FeedItem[] = VIDEOS.map((v, i) => {
       i % 5 === 3
         ? { via: 'tag', label: 'ia', detail: null }
         : channel.favorite && i % 3 === 0
-          ? { via: 'channel', label: channel.title, detail: 'favorito' }
+          ? { via: 'channel', label: channel.title, detail: 'favorite' }
           : { via: 'folder', label: WHY_FOLDER[channel.folder_id ?? ''] ?? '', detail: null },
     badges: []
   }
@@ -172,19 +172,19 @@ export const FEATURED: FeedItem = {
     description:
       'Veritasium sets up a real double-slit experiment with single photons and watches the interference pattern build up, one click at a time.'
   },
-  why: { via: 'channel', label: 'Veritasium', detail: 'canal favorito' }
+  why: { via: 'channel', label: 'Veritasium', detail: 'favorite channel' }
 }
 
 type HN = [id: string, channel: string, title: string, why: string]
 
 /** HN classics (hackertube fixture) for the theme tab "Inteligência artificial". */
 const HN_CLASSICS: HN[] = [
-  ['VMj-3S1tku0', 'Andrej Karpathy', 'The spelled-out intro to neural networks and backpropagation: building micrograd', 'HN: melhor ponto de partida para backprop'],
-  ['aircAruvnKk', '3Blue1Brown', 'But what is a neural network? | Deep learning chapter 1', 'HN: primeira parada para redes neurais'],
-  ['wjZofJX0v4M', '3Blue1Brown', 'Transformers, the tech behind LLMs | Deep Learning Chapter 5', 'HN: introdução visual a transformers'],
-  ['7xTGNNLPyMI', 'Andrej Karpathy', 'Deep Dive into LLMs like ChatGPT', 'HN: base clara de como LLMs funcionam'],
-  ['7Pq-S557XQU', 'CGP Grey', 'What Happened to Horses Is Happening to Us', 'HN: o explicador clássico de automação'],
-  ['spUNpyF58BY', '3Blue1Brown', 'But what is the Fourier Transform?  A visual introduction.', 'HN: recomendação padrão para Fourier']
+  ['VMj-3S1tku0', 'Andrej Karpathy', 'The spelled-out intro to neural networks and backpropagation: building micrograd', 'HN: best starting point for backprop'],
+  ['aircAruvnKk', '3Blue1Brown', 'But what is a neural network? | Deep learning chapter 1', 'HN: first stop for neural networks'],
+  ['wjZofJX0v4M', '3Blue1Brown', 'Transformers, the tech behind LLMs | Deep Learning Chapter 5', 'HN: a visual introduction to transformers'],
+  ['7xTGNNLPyMI', 'Andrej Karpathy', 'Deep Dive into LLMs like ChatGPT', 'HN: a clear grounding in how LLMs work'],
+  ['7Pq-S557XQU', 'CGP Grey', 'What Happened to Horses Is Happening to Us', 'HN: the classic automation explainer'],
+  ['spUNpyF58BY', '3Blue1Brown', 'But what is the Fourier Transform?  A visual introduction.', 'HN: the default recommendation for Fourier']
 ]
 
 export const THEME_FEED: FeedItem[] = HN_CLASSICS.map(([id, channelTitle, title, why], i) => ({
@@ -205,20 +205,20 @@ export const THEME_FEED: FeedItem[] = HN_CLASSICS.map(([id, channelTitle, title,
   state: 'new',
   reaction: null,
   is_new: false,
-  why: { via: i % 2 ? 'hn' : 'theme', label: i % 2 ? why : 'Agentes de IA', detail: i % 2 ? null : 'citado 3× nas buscas' },
+  why: { via: i % 2 ? 'hn' : 'theme', label: i % 2 ? why : 'AI agents', detail: i % 2 ? null : 'cited 3× in searches' },
   badges: i % 2 ? ['hn'] : []
 }))
 
 export const TABS = [
-  { id: 'all', label: 'Tudo', count: 38 },
-  { id: 'tech', label: 'Tecnologia', count: 12, icon: 'folder' },
-  { id: 'science', label: 'Ciência', count: 9, icon: 'folder' },
-  { id: 'cooking', label: 'Culinária', count: 4, icon: 'folder' },
-  { id: 'music', label: 'Música', count: 6, icon: 'folder' },
-  { id: 'news', label: 'Notícias', count: 5, icon: 'folder' },
+  { id: 'all', label: 'All', count: 38 },
+  { id: 'tech', label: 'Technology', count: 12, icon: 'folder' },
+  { id: 'science', label: 'Science', count: 9, icon: 'folder' },
+  { id: 'cooking', label: 'Cooking', count: 4, icon: 'folder' },
+  { id: 'music', label: 'Music', count: 6, icon: 'folder' },
+  { id: 'news', label: 'News', count: 5, icon: 'folder' },
   { id: 'games', label: 'Games', count: 2, icon: 'folder' },
-  { id: 'ai', label: 'Inteligência artificial', count: 7, icon: 'sparkle' },
-  { id: 'later', label: 'Ver depois', count: 0, icon: 'clock' }
+  { id: 'ai', label: 'Artificial intelligence', count: 7, icon: 'sparkle' },
+  { id: 'later', label: 'Watch later', count: 0, icon: 'clock' }
 ]
 
 /** New per channel (illustrative). */
@@ -243,30 +243,30 @@ export const LAST_VIDEO: Record<string, { title: string; at: number }> = Object.
 /** Cleanup: candidates per group (illustrative reasons, in the tone of the cleanup_reasons prompt). */
 export const CLEANUP = {
   stale: [
-    { channel: 'UCddiUEpeqJcYeBxX1IVBKvQ', reason: 'Sem vídeo novo assistido há 7 meses' },
-    { channel: 'UCtUbO6rBht0daVIOGML3c8w', reason: 'Publica raramente e você não abriu os últimos 4' }
+    { channel: 'UCddiUEpeqJcYeBxX1IVBKvQ', reason: 'No new video watched in 7 months' },
+    { channel: 'UCtUbO6rBht0daVIOGML3c8w', reason: 'Posts rarely, and you did not open the last 4' }
   ],
   ignored: [
-    { channel: 'UCXuqSBlHAE6Xw-yeJA0Tunw', reason: 'Você arquivou 23 vídeos seguidos sem assistir' },
-    { channel: 'UCknLrEdhRCp1aegoMqRaCZg', reason: 'Nenhum vídeo assistido em 90 dias (52 publicados)' },
-    { channel: 'UCLXo7UDZvByw2ixzpQCufnA', reason: 'Só Shorts nos últimos 2 meses; você não assiste Shorts' }
+    { channel: 'UCXuqSBlHAE6Xw-yeJA0Tunw', reason: 'You archived 23 videos in a row without watching' },
+    { channel: 'UCknLrEdhRCp1aegoMqRaCZg', reason: 'No video watched in 90 days (52 published)' },
+    { channel: 'UCLXo7UDZvByw2ixzpQCufnA', reason: 'Only Shorts in the last 2 months; you don\'t watch Shorts' }
   ],
-  off_profile: [{ channel: 'UC9PBzalIcEQCsiIkq36PyUA', reason: 'Fora dos temas que você mais assiste (Ciência, IA)' }]
+  off_profile: [{ channel: 'UC9PBzalIcEQCsiIkq36PyUA', reason: 'Outside the topics you watch most (Science, AI)' }]
 }
 
 /** Organize with Hermes: suggestions per folder (illustrative). */
 export const ORGANIZE = [
   {
-    folder: 'Inteligência artificial',
+    folder: 'Artificial intelligence',
     newFolder: true,
     rows: [
-      { channel: 'UCbfYPyITQ-7l4upoX8nvctg', reason: 'Resumos semanais de artigos de IA', confidence: 0.94 },
-      { channel: 'UCXUPKJO5MZQN11PqgIvyuvQ', reason: 'Aulas longas sobre redes neurais e LLMs', confidence: 0.97 }
+      { channel: 'UCbfYPyITQ-7l4upoX8nvctg', reason: 'Weekly summaries of AI papers', confidence: 0.94 },
+      { channel: 'UCXUPKJO5MZQN11PqgIvyuvQ', reason: 'Long lectures on neural networks and LLMs', confidence: 0.97 }
     ]
   },
   {
-    folder: 'Ciência',
+    folder: 'Science',
     newFolder: false,
-    rows: [{ channel: 'UCEIwxahdLz7bap-VDs9h35A', reason: 'Experimentos de física explicados', confidence: 0.88 }]
+    rows: [{ channel: 'UCEIwxahdLz7bap-VDs9h35A', reason: 'Physics experiments, explained', confidence: 0.88 }]
   }
 ]

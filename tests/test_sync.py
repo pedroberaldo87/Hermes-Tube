@@ -23,6 +23,7 @@ from typing import Any
 import fakes.world as fake_world_module
 import pytest
 import test_fakes
+from _timing import assert_fast, timed
 from fakes import FakeClock, FakeSettings, FakeYouTube, build_fake_world
 
 from tube_pkg.core import changes as CG
@@ -627,23 +628,33 @@ def test_ext_state_degrades_when_a_service_fails(rw: Any, monkeypatch: pytest.Mo
     assert st.device_id == "dev_1"
 
 
+GATE_HOLD_S = 15.0
+"""How long a held RSS fetch waits for the test to open the gate."""
+
+
 class SlowYouTube(FakeYouTube):
-    """Slow ``fetch_channel_rss`` (simulates real YouTube)."""
+    """Slow ``fetch_channel_rss`` (simulates real YouTube) that first waits on ``gate``."""
 
     def __init__(self, delay: float) -> None:
         super().__init__()
         self.delay = delay
+        self.gate = threading.Event()
+        self.entered = threading.Event()
         self.fetched: list[str] = []
 
     def fetch_channel_rss(self, channel_id: str) -> T.RssFeed:
+        self.entered.set()
+        if not self.gate.wait(GATE_HOLD_S):
+            self.gate.set()  # nobody opened it (a test failing): let every held fetch go at once
         time.sleep(self.delay)
         self.fetched.append(channel_id)
         return super().fetch_channel_rss(channel_id)
 
 
 def test_ext_state_does_not_block_on_real_refresher(rw: Any) -> None:
-    """Real Refresher with slow YouTube: the cycle goes to a thread and ``ext_state``
-    answers right away (< 50 ms)."""
+    """Real Refresher with slow YouTube: the cycle goes to a thread and ``ext_state`` answers
+    while the cycle is still parked on the gate (structure: running, nothing fetched), and fast
+    (performance budget)."""
     yt = SlowYouTube(delay=0.4)
     rw.sync.ingest_subscriptions("dev_1", batch([chin(1), chin(2)]))
     for n in (1, 2):
@@ -666,15 +677,22 @@ def test_ext_state_does_not_block_on_real_refresher(rw: Any) -> None:
         clock=T.SystemClock(),
     )
     rw.sync.refresher = real_refresher
-    t0 = time.perf_counter()
-    st = rw.sync.ext_state("dev_1")
-    elapsed = time.perf_counter() - t0
-    assert elapsed < 0.05, f"ext_state took {elapsed * 1000:.1f} ms"
-    assert st.refresh_running is True
-    t1 = time.perf_counter()
-    st2 = rw.sync.ext_state("dev_1")  # cycle running: "running", also right away
-    assert time.perf_counter() - t1 < 0.05
-    assert st2.refresh_running is True
+
+    def parked() -> bool:
+        """The cycle holds the lock and has fetched nothing: it is waiting on the gate."""
+        return real_refresher.is_running() and yt.fetched == []
+
+    try:
+        st, seconds, budget = timed(rw.sync.ext_state, "dev_1")  # kicks the cycle
+        assert parked(), "ext_state came back only after the cycle moved: it waited"
+        assert st.refresh_running is True
+        assert yt.entered.wait(5), "the cycle never reached YouTube"
+        st2, seconds2, budget2 = timed(rw.sync.ext_state, "dev_1")  # cycle running: "running"
+        assert parked() and st2.refresh_running is True
+        assert_fast(rw.sync.ext_state, "dev_1", first=(seconds, budget), what="ext_state (kick)")
+        assert_fast(rw.sync.ext_state, "dev_1", first=(seconds2, budget2), what="ext_state")
+    finally:
+        yt.gate.set()
     deadline = time.time() + 10
     while real_refresher.is_running() and time.time() < deadline:
         time.sleep(0.05)

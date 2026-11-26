@@ -12,7 +12,9 @@ import { maybePluginContext } from '../lib/ctx'
 export const PANE_KEYS = {
   expanded: 'pane.expanded',
   selected: 'pane.selected',
-  target: 'pane.target'
+  target: 'pane.target',
+  /** "Only favorites" button (local to this Desktop, like the other panel preferences). */
+  onlyFavorites: 'pane.only_favorites'
 } as const
 
 /** Key of Home's active tab (mirror of `STORAGE_KEYS.tab` in pages/home/prefs.ts). */
@@ -44,4 +46,5 @@ export function writePref(key: string, value: unknown): void {
 }
 
 export const isStringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string')
+export const isBool = (v: unknown): v is boolean => typeof v === 'boolean'
 export const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0

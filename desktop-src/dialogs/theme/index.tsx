@@ -41,7 +41,10 @@ import {
   defaultChoices,
   isThemePreview,
   nameProblem,
+  pickRecoverable,
+  readDismissed,
   readPending,
+  rememberDismissed,
   rememberHomeTab,
   sameCounts,
   stageOf,
@@ -128,8 +131,11 @@ export function ThemeDialog({ query, jobId, themeId, onClose, initial }: ThemeDi
   const ai = useAiStatus(mode === 'form')
   const liveCounts = useMemo(() => (tracking ? absorbProgress(counts, job.progress) : counts), [tracking, counts, job.progress])
 
-  // ---------------------------------------------------------------- saved preview (themeId)
-  const themeQ = useRest('GET /themes/{id}', { path: { id: themeId ?? '' } }, { enabled: mode === 'theme' && !!themeId })
+  // ---------------------------------------------------------------- saved preview (themeId, or one recovered below)
+  const [shownId, setShownId] = useState<string | null>(themeId ?? null)
+  /** The preview on screen was found on opening (ready, never saved), not asked for. */
+  const [recovered, setRecovered] = useState(false)
+  const themeQ = useRest('GET /themes/{id}', { path: { id: shownId ?? '' } }, { enabled: mode === 'theme' && !!shownId })
 
   // ---------------------------------------------------------------- current preview
   const jobResult = tracking && job.phase === 'done' ? job.result : null
@@ -199,6 +205,40 @@ export function ThemeDialog({ query, jobId, themeId, onClose, initial }: ThemeDi
     if (preview) return saving ? 'saving' : 'preview'
     return 'progress'
   })()
+
+  // ---------------------------------------------------------------- ready preview never saved
+  // The page reloaded (or the dialog closed) with a preview ready: the stored job may be gone, and the topic stays in
+  // the database as `preview`. Opening the dialog plainly offers it again (save or discard) instead of the empty field;
+  // also when the stored job expired. Once per opening, and never over a text the person passed or typed.
+  const [recoveryDone, setRecoveryDone] = useState(() => !!initial || !!themeId || !!query)
+  const lookForPreview = !recoveryDone && ((mode === 'form' && !cleanText(draft)) || phase === 'expired')
+  // always a fresh read (`staleTime: 0` over the host's cache window), and the decision waits for a list read after
+  // the dialog opened: the cached one, handed over at once, can still hold a preview saved meanwhile (here or elsewhere)
+  const [openedAt] = useState(() => Date.now())
+  const themesQ = useRest('GET /themes', {}, { enabled: lookForPreview, staleTime: 0 })
+  const themesFresh = !!themesQ.data && !themesQ.isFetching && themesQ.dataUpdatedAt >= openedAt
+  useEffect(() => {
+    if (!lookForPreview) return
+    if (themesQ.error) {
+      setRecoveryDone(true) // older backend, failure: the dialog works as before
+      return
+    }
+    if (!themesQ.data || !themesFresh) return
+    setRecoveryDone(true)
+    const found = pickRecoverable(themesQ.data.items, readDismissed())
+    if (!found) return
+    if (mode === 'job') {
+      clearPending()
+      job.reset()
+    }
+    setShownId(found.id)
+    setRecovered(true)
+    setMode('theme')
+  }, [lookForPreview, themesQ.data, themesFresh, themesQ.error, mode, job])
+  // the person starts typing: the field is theirs
+  useEffect(() => {
+    if (!recoveryDone && mode === 'form' && cleanText(draft)) setRecoveryDone(true)
+  }, [recoveryDone, mode, draft])
 
   // stored job: follows the numbers; leaves when the job fails or disappears
   useEffect(() => {
@@ -336,9 +376,9 @@ export function ThemeDialog({ query, jobId, themeId, onClose, initial }: ThemeDi
   // ---------------------------------------------------------------- preview: 👎, seeds, save
   const setEdit = (patch: Partial<Edits>) => setEdits((e) => (e ? { ...e, ...patch } : e))
 
+  // 👎 stays local until Save (plan B17): "Nothing is saved until you say so", and Discard writes nothing
   const restore = useCallback((videoId: string) => {
     setEdits((e) => (e ? { ...e, removed: e.removed.filter((id) => id !== videoId) } : e))
-    restCall('POST /videos/state', { body: { video_ids: [videoId], reaction: null } }).catch(() => undefined)
   }, [])
 
   const drop = useCallback(
@@ -346,15 +386,9 @@ export function ThemeDialog({ query, jobId, themeId, onClose, initial }: ThemeDi
       if (!preview || edits?.removed.includes(videoId)) return
       const title = preview.videos[videoId]?.title ?? videoId
       setEdits((e) => (e ? { ...e, removed: [...e.removed, videoId] } : e))
-      restCall('POST /videos/state', { body: { video_ids: [videoId], reaction: 'down' } }).then(
-        () => host.notify({ kind: 'info', message: t('toast.removed', { title }), action: { label: t('toast.undo'), onClick: () => restore(videoId) } }),
-        (error: unknown) => {
-          setEdits((e) => (e ? { ...e, removed: e.removed.filter((id) => id !== videoId) } : e))
-          host.notify({ kind: 'error', message: t('toast.down_failed', { error: errorText(tc, toApiError(error)) }) })
-        }
-      )
+      host.notify({ kind: 'info', message: t('toast.removed', { title }), action: { label: t('toast.undo'), onClick: () => restore(videoId) } })
     },
-    [preview, edits, t, tc, restore]
+    [preview, edits, t, restore]
   )
 
   const openInHome = useCallback(
@@ -376,15 +410,19 @@ export function ThemeDialog({ query, jobId, themeId, onClose, initial }: ThemeDi
     if (!preview || !edits || !canSave) return
     setSaving(true)
     setSaveError(null)
-    const out = await callRpc('theme.save', {
-      theme_id: preview.theme.id,
-      edits: buildEdits({ preview, name: edits.name, createFolder: edits.createFolder, choices: edits.choices, inList, removed: edits.removed })
-    })
+    const built = buildEdits({ preview, name: edits.name, createFolder: edits.createFolder, choices: edits.choices, inList, removed: edits.removed })
+    const out = await callRpc('theme.save', { theme_id: preview.theme.id, edits: built })
     if (out.kind !== 'ok') {
       setSaving(false)
       setSaveError(out.kind === 'unavailable' ? { kind: 'unavailable' } : { kind: 'error', error: out.error })
       return
     }
+    // the 👎 of the preview become reactions now, on Save (Hermes learns from them)
+    const down = built.removed_video_ids
+    if (down?.length)
+      restCall('POST /videos/state', { body: { video_ids: down, reaction: 'down' } }).catch((error: unknown) =>
+        host.notify({ kind: 'error', message: t('toast.down_failed', { error: errorText(tc, toApiError(error)) }) })
+      )
     const saved = out.data
     const name = saved.tab?.name ?? cleanText(edits.name)
     clearPending()
@@ -417,6 +455,8 @@ export function ThemeDialog({ query, jobId, themeId, onClose, initial }: ThemeDi
   }, [preview, edits, canSave, inList, openInHome, t, tc])
 
   const discard = () => {
+    // a ready preview the person threw away is not offered again (the core deletes it after its time limit)
+    if (preview && preview.theme.status === 'preview') rememberDismissed(preview.theme.id)
     clearPending()
     onClose()
   }
@@ -691,6 +731,14 @@ export function ThemeDialog({ query, jobId, themeId, onClose, initial }: ThemeDi
         <Banner tone="warning" title={t('preview.partial_title')}>
           {t('preview.partial')} <span className={cx('t-label')}>{preview.theme.error}</span>
         </Banner>
+      )
+    } else if (recovered) {
+      banner = (
+        <div data-part="theme-recovered">
+          <Banner tone="info" title={t('preview.recovered_title')}>
+            {t('preview.recovered')}
+          </Banner>
+        </div>
       )
     }
     const allRemoved = preview.items.length > 0 && visibleCount === 0

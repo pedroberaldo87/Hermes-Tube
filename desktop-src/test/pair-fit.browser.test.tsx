@@ -1,13 +1,29 @@
 // @vitest-environment node
 // (Chromium) The "Connect the browser extension" step fits a 1280×720 window (and so a 1440×900 one) without
-// scrolling, in every state of the setup part: offered, folder ready, after the button, no bundled extension,
-// and a failed folder check. Real layout: the preview scenarios with the plugin CSS over the app CSS, the dialog box
-// held to the app's own limits. Skips without Playwright's Chromium. No network (file:// only).
+// scrolling, in every state of the setup part: offered, the steps shown before the browser opens (first time and
+// update), folder ready, after the button (with the drawing of where to click, Developer mode or the folder to drag;
+// Opera's longer names), no bundled extension, and a failed folder check.
+// Real layout: the preview scenarios with the plugin CSS over the app CSS, the dialog box held to the app's own limits.
+// Skips without Playwright's Chromium. No network (file:// only).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildPreview, chromiumAvailable, removeTree, tempTree } from '../preview/node.mjs'
 import { type DialogFit, measureDialogs } from './dialog-fit.mjs'
 
-const SCENARIOS = ['onboarding-setup-offer', 'onboarding-setup-ready', 'onboarding-setup-done', 'onboarding-setup-manual', 'onboarding-setup-read-failed', 'onboarding-pair-code']
+const SCENARIOS = [
+  'onboarding-setup-offer',
+  'onboarding-setup-guide',
+  'onboarding-setup-guide-drag',
+  'onboarding-setup-update-guide',
+  'onboarding-setup-ready',
+  'onboarding-setup-done',
+  'onboarding-setup-done-drag',
+  'onboarding-setup-done-opera',
+  'onboarding-setup-done-code',
+  'onboarding-setup-updated-waiting',
+  'onboarding-setup-manual',
+  'onboarding-setup-read-failed',
+  'onboarding-pair-code'
+]
 const VIEWPORTS = [
   { width: 1280, height: 720 },
   { width: 1440, height: 900 }

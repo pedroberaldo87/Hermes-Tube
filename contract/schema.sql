@@ -15,9 +15,10 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+-- base version 1: core/db.py runs migrate_2.. on top, up to SCHEMA_VERSION
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1');
 
--- folders · TaxonomyService · nested folders
+-- folders · TaxonomyService · nested folders; `favorite` since schema 3 (migrate_3 adds it last)
 CREATE TABLE IF NOT EXISTS folders (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL CHECK (length(trim(name)) > 0),
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS folders (
     color      TEXT,
     sort       INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
+    favorite   INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
     CHECK (parent_id IS NULL OR parent_id <> id)
 );
 CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders (parent_id, sort);
@@ -50,7 +52,9 @@ CREATE TABLE IF NOT EXISTS channels (
     videos_per_week REAL,
     shorts_ratio    REAL CHECK (shorts_ratio IS NULL OR (shorts_ratio >= 0 AND shorts_ratio <= 1)),
     ai_note         TEXT,
-    updated_at      INTEGER
+    updated_at      INTEGER,
+    title_custom    INTEGER NOT NULL DEFAULT 0 CHECK (title_custom IN (0, 1))
+                    -- 1 = the user edited the title: RSS and sync leave it alone (schema 4)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_channels_handle ON channels (handle) WHERE handle IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_channels_folder ON channels (folder_id);

@@ -119,18 +119,6 @@ components:
       required: [theme_id]
       properties:
         theme_id: {type: string}
-    ListImportParams:
-      type: object
-      required: [url]
-      properties:
-        url: {type: string, pattern: '^https?://', description: 'Page with the list (post, article); downloaded through `core/http.py`.'}
-    ListToTabParams:
-      type: object
-      required: [list_id]
-      properties:
-        list_id: {type: string}
-        name: {type: [string, 'null']}
-        follow: {type: boolean, default: true, description: 'Follows the resolved channels (`source=list`).'}
     # ---------------------------------------------------------------- event payloads
     JobEventPayload:
       description: 'End of a job (`JobRunner`): read `GET /jobs/{id}` for the result.'
@@ -381,60 +369,6 @@ methods:
         seeds: []
         channel_count: 0
 
-  # ==================================================================== import a list (Extra)
-  lists.import:
-    summary: Downloads the page, extracts channels with AI, resolves them and stores the preview
-    x-module: plugin/rpc/lists.py
-    x-unit: area-lists
-    kind: job
-    job_kind: list_import
-    events: [lists.ready]
-    params: {$ref: '#/components/schemas/ListImportParams'}
-    result: {$ref: '#/components/schemas/JobAccepted'}
-    job_result: {$ref: '../shared/domain.schema.json#/$defs/ListPreview'}
-    errors: [conflict, invalid, llm_unavailable, busy]
-    fallback: {message: open_desktop_backend}
-    example:
-      params: {url: 'https://example.com/melhores-canais-de-ciencia'}
-      result: {ok: true, data: {job: {id: job_5, kind: list_import, status: queued, created_at: 1762700000, updated_at: 1762700000, progress: null, result: null, error: null}}}
-      job_result:
-        id: li_1
-        url: 'https://example.com/melhores-canais-de-ciencia'
-        title: Melhores canais de ciência
-        created_at: 1762700030
-        entries:
-          - {name: Marques Brownlee, handle_or_url: '@mkbhd', note: Reviews, channel_id: UCBJycsmduvYEL83R_U4JriQ, title: Marques Brownlee}
-          - {name: Canal sem link, handle_or_url: null, note: null, channel_id: null, title: null}
-        video_ids: []
-        tab_id: null
-
-  lists.to_tab:
-    summary: Turns the preview into a tab (and follows the resolved channels)
-    x-module: plugin/rpc/lists.py
-    x-unit: area-lists
-    kind: direct
-    params: {$ref: '#/components/schemas/ListToTabParams'}
-    result: {$ref: '../shared/domain.schema.json#/$defs/Tab'}
-    errors: [not_found, conflict, invalid]
-    fallback: {message: open_desktop_backend}
-    example:
-      params: {list_id: li_1, name: Ciência}
-      result:
-        ok: true
-        data:
-          id: tab_li1
-          name: Ciência
-          kind: channels
-          rules:
-            include: {folders: [], tags: [], channels: [UCBJycsmduvYEL83R_U4JriQ], themes: [], lenses: [], all: false, favorites: false}
-            exclude: {folders: [], tags: [], channels: [], shorts: false}
-            filters: {only_new: false, per_channel: null, min_s: null, max_s: null}
-            mode: fresh
-          icon: null
-          filters: {}
-          sort: 6
-          builtin: false
-
   # ==================================================================== pairing
   pair.start:
     summary: Pairing code; turns on the extension server in the gateway if nobody did
@@ -493,5 +427,5 @@ events:
     summary: Imported list preview ready (or error)
     payload: {$ref: '#/components/schemas/JobEventPayload'}
     emitters:
-      - 'lists.import (JobRunner, RPC thread in the gateway): arrives'
+      - 'none in this version: reserved for the list import Extra (its RPC methods were removed, V02-F7)'
     example: {job: job_5, status: error}

@@ -7,8 +7,8 @@ import { EXT_PORTS } from '../../shared/ids'
 import { WATCH_BATCH_MAX, WATCH_REJECTED_KEY, createOutbox, history, probeWatchOwner } from '../src/background/history'
 import { createBackground } from '../src/lib/background'
 import { ExtClient, chromeConnectionStore } from '../src/lib/client'
-import { EXT_STATE_EXAMPLE } from '../src/lib/stubs'
-import { chromeFake } from './setup-chrome'
+import { EXT_STATE_EXAMPLE } from './contract-examples'
+import { FAKE_EXTENSION_ID, chromeFake } from './setup-chrome'
 import { FakeNet, errorBody, type FakeResponse } from './setup-net'
 
 const PORT = EXT_PORTS[0]
@@ -101,7 +101,7 @@ describe('outbox (watchOutbox)', () => {
     await expect.poll(outboxNow).toEqual([])
     expect(w.batches).toEqual([[ev(0), ev(1), ev(2)]])
     const [req] = w.net.requests({ path: '/ext/sync/watch' })
-    expect(req.headers.authorization).toBe('Bearer tok-A')
+    expect(req.via).toMatchObject({ kind: 'channel', token: 'tok-A' })
   })
 
   it('on reaching 50 it sends right away', async () => {
@@ -249,7 +249,8 @@ describe('outbox (watchOutbox)', () => {
 // The background asks the tab's own player (MAIN world, read-only) for the owner of **that** video.
 describe('owner of the watched video (MAIN world of the sender tab)', () => {
   const OWNER = 'UC4QobU6STFB0P71PMvOGN5A'
-  const sender = { tab: { id: 7 } } as chrome.runtime.MessageSender
+  // the tracker's content script in the top frame of the YouTube tab (the only place sync.watch is accepted from, B24)
+  const sender = { id: FAKE_EXTENSION_ID, url: 'https://www.youtube.com/watch?v=v0000000001', frameId: 0, tab: { id: 7 } } as chrome.runtime.MessageSender
 
   function withProbe(answer: (inj: { func?: { name?: string }; args?: unknown[]; world?: string; target?: { tabId?: number } }) => unknown) {
     const calls: Array<{ func?: { name?: string }; args?: unknown[]; world?: string; target?: { tabId?: number } }> = []
@@ -298,6 +299,21 @@ describe('owner of the watched video (MAIN world of the sender tab)', () => {
     await bg.router.dispatch({ type: 'sync.watch', payload: ev(2) })
     expect(calls).toHaveLength(0)
     expect((await outboxNow()).map((e) => e.channel_id)).toEqual(['UCsBjURrPoezykLs9EqgamOA', null])
+  })
+
+  it('no_main_world_probe_when_unpaired (V03-F6, D1): an unpaired browser injects no page script at all', async () => {
+    await chrome.storage.local.remove(STORAGE_KEYS.connection)
+    const w = world()
+    const calls = withProbe(() => OWNER)
+    const bg = createBackground({ client: w.client(), modules: [history] })
+    const r = await bg.router.dispatch({ type: 'sync.watch', payload: ev(1) }, sender)
+    expect(r).toMatchObject({ ok: false, error: { code: 'unauthorized', reason: 'unpaired' } })
+    expect(calls).toHaveLength(0)
+    expect(await outboxNow()).toEqual([])
+    // once paired, the probe runs as before
+    await paired()
+    await bg.router.dispatch({ type: 'sync.watch', payload: ev(2) }, sender)
+    expect(calls).toHaveLength(1)
   })
 
   it('probeWatchOwner reads only a player response that describes the asked video', () => {

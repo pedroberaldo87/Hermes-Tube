@@ -4,8 +4,11 @@
 // comes from the page (`lang=en`). The Watch screen is staged here; its player stand-in shows the video's poster instead
 // of the labeled frame (`__previewPlayerPoster`, preview/sdk.tsx). The topic dialog reuses its screen's render (same
 // field frame); its preview comes from the routes below. Preview only (outside plugin.js).
+import { host } from '@hermes/plugin-sdk'
 import { useState } from 'react'
+import type { ExtensionBrowser, ExtensionSetupStatus } from '../../../shared/api-types'
 import { type Scenario, type ScenarioRequest, ShellPage } from '../../components'
+import { OnboardingDialog, type OnboardingSeed } from '../../dialogs/onboarding'
 import { scenarios as themeScenarios } from '../../dialogs/theme/preview.scenarios'
 import { showSection } from '../../lib/nav'
 import { $watch, LARGE_PLAYER_KEY, TIP_DISMISSED_KEY, type WatchState, setPlayerFlag, setWatchRenderer } from '../../lib/player'
@@ -52,7 +55,10 @@ const HOME_REST: Rest = {
   'GET /changes': { items: [] },
   'GET /ai/status': { available: true, model: 'claude-haiku-5-5', reason: null },
   'GET /jobs': { items: [] },
-  'GET /extras': { honest_thumbnails: false, hn_lens: false, hn_channels: false, import_lists: false, hn_dataset_ready: false, hn_video_count: 0, hn_credit: '' }
+  'GET /extras': { honest_thumbnails: false, hn_lens: false, hn_channels: false, import_lists: false, hn_dataset_ready: false, hn_video_count: 0, hn_credit: '' },
+  // the extension update notice (no browser listed: no notice) and the demo notice (not loaded)
+  'GET /devices': { items: [] },
+  'GET /demo': { loaded: false }
 }
 
 /** Folder pane: the catalog folders with their channels and new counts. */
@@ -61,14 +67,23 @@ const PANE_REST: Rest = {
   'GET /channels': { items: ROWS, total: ROWS.length },
   'GET /state': { counts: { total: Object.values(NEW_BY_CHANNEL).reduce((a, b) => a + b, 0), by_tab: {}, by_folder: {}, by_channel: NEW_BY_CHANNEL }, videos: {} },
   'GET /status': status(),
-  'GET /tabs': { items: TABS.filter((t) => t.builtin) }
+  'GET /tabs': { items: TABS.filter((t) => t.builtin) },
+  // the live pulse (lib/live)
+  'GET /changes': { items: [] }
 }
+
+/** One paired browser, so the Manage header reads "Browser connected". */
+const PAIRED_BROWSER = { id: 'dev_1', name: 'Chrome — Mac', created_at: Math.floor(Date.now() / 1000) - 40 * 86400, last_seen: Math.floor(Date.now() / 1000) - 60, revoked_at: null, origin: null }
 
 const MANAGE_REST: Rest = {
   'GET /channels': { items: ROWS, total: ROWS.length },
   'GET /folders': { items: FOLDERS },
   'GET /tags': { items: [] },
-  'GET /status': status()
+  'GET /status': status(),
+  // the header's browser button, the demo notice and the live pulse (lib/live)
+  'GET /devices': { items: [PAIRED_BROWSER] },
+  'GET /demo': { loaded: false },
+  'GET /changes': { items: [] }
 }
 
 const CLEANUP_REST: Rest = {
@@ -83,7 +98,9 @@ const CLEANUP_REST: Rest = {
     return { items, total: items.length }
   },
   'POST /cleanup/dismiss': (req) => ({ count: bodyIds(req, 'ids').length }),
-  'POST /queue/undo': { items: [] }
+  'POST /queue/undo': { items: [] },
+  // the extension update notice: no browser listed, no notice
+  'GET /devices': { items: [] }
 }
 
 /** The topic dialog: the preview of the catalog topic (its channels are not in the list). */
@@ -103,7 +120,9 @@ const WATCH_REST: Rest = {
   'GET /videos': (req) => ({ items: String(req.query.ids ?? '').split(',').map((id) => BY_ID.get(id)).filter(Boolean) }),
   'GET /folders': { items: FOLDERS },
   'POST /videos/state': (req) => ({ changed: bodyIds(req, 'video_ids').length }),
-  'GET /status': status()
+  'GET /status': status(),
+  // the extension update notice: no browser listed, no notice
+  'GET /devices': { items: [] }
 }
 
 const SECTIONS = { home: () => <div />, watch: WatchPage }
@@ -126,6 +145,35 @@ function WatchStage({ state }: { state: Omit<WatchState, 'seq'> }) {
       <ShellPage sections={SECTIONS} />
     </div>
   )
+}
+
+// ------------------------------------------------------------------ Connect the browser extension (0.2.0)
+
+const NOW = Math.floor(Date.now() / 1000)
+const CHROME_FOUND: ExtensionBrowser = { key: 'chrome', name: 'Chrome', extensions_url: 'chrome://extensions/', sandbox: null, app_id: null, folder_visible: true }
+const SETUP_STATUS: ExtensionSetupStatus = {
+  state: 'not_installed',
+  path: '~/HermesTube Extension',
+  bundled_version: '0.2.1',
+  installed_version: null,
+  platform: 'linux',
+  browsers: [CHROME_FOUND]
+}
+function connectRest(): Rest {
+  return {
+    'GET /demo': { loaded: false },
+    'GET /devices': { items: [] },
+    'GET /channels': { items: [], total: 0 },
+    'GET /status': status({ devices_online: 0 }),
+    'GET /extension/setup': SETUP_STATUS,
+    'POST /pair/start': () => ({ code: '482913', expires_at: NOW + 300, port: 47615 })
+  }
+}
+
+/** The connect screen while it waits for the extension: the code is folded behind "Connect another way". */
+const CONNECT_SEED: OnboardingSeed = {
+  view: 'pair',
+  pair: { phase: 'waiting', code: '482913', expiresAt: Date.now() + 287_000, issuedAt: Date.now() - 13_000, baseline: [], channelsBefore: 0, setupShown: true }
 }
 
 // ------------------------------------------------------------------ scenarios
@@ -195,5 +243,12 @@ export const scenarios: Scenario[] = [
     widths: PAGE,
     rest: HOME_REST,
     render: () => <HomeView initialTab={TOPIC_TAB} initialDensity="comfortable" />
+  },
+  {
+    id: 'docs-connect',
+    title: 'Screenshot · Connect the browser extension, browser on this computer: Set up the extension and the wait (no code to type)',
+    widths: PAGE,
+    rest: connectRest(),
+    render: () => <OnboardingDialog onClose={() => undefined} initial={CONNECT_SEED} />
   }
 ]

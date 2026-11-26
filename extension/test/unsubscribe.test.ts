@@ -19,6 +19,7 @@ import {
 } from '../src/content/unsubscribe'
 import { createRouter } from '../src/lib/router'
 import { chromeFake } from './setup-chrome'
+import { closedRootOf } from '../src/lib/closed-shadow'
 
 type Fs = { readFileSync(p: string, enc: 'utf8'): string }
 const fs = (): Promise<Fs> => import('node:fs' as string) as Promise<Fs>
@@ -53,6 +54,16 @@ const cleanups: Array<() => void> = []
 function on(type: string, fn: (e: Event) => void, capture = false): void {
   document.addEventListener(type, fn, capture)
   cleanups.push(() => document.removeEventListener(type, fn, capture))
+}
+
+/**
+ * A page change the test schedules for later. Cancelled at teardown: a bare `setTimeout` that outlived its test
+ * (the run had already ended) used to land on the next test's page, or, when the loop was slow between one test's
+ * teardown and the next one's `page()`, on no page at all: an unhandled TypeError under the full `scripts/check` load.
+ */
+function later(ms: number, fn: () => void): void {
+  const id = setTimeout(fn, ms)
+  cleanups.push(() => clearTimeout(id))
 }
 
 afterEach(() => {
@@ -96,8 +107,9 @@ const req = (over: Partial<QueueExecuteRequest> = {}): QueueExecuteRequest => ({
   ...over
 })
 
+// the notice's Stop and Esc count only for the person's own click or key; jsdom's are synthetic (C18)
 const run = (r: QueueExecuteRequest, extra: Parameters<typeof executeQueueItem>[1] = {}) =>
-  executeQueueItem(r, { doc: document, url: r.channel_url, timeouts: FAST, ...extra })
+  executeQueueItem(r, { doc: document, url: r.channel_url, timeouts: FAST, trusted: () => true, ...extra })
 
 function setHeader(state: string): void {
   const box = document.getElementById('content')!
@@ -352,7 +364,7 @@ describe('queue.execute — unsubscribe', () => {
   it('a button that appears later (page still mounting) is waited for until the deadline', async () => {
     load(identityHead(ITEM_ID), '')
     youtube()
-    setTimeout(() => setHeader('subscribed-classic'), 80)
+    later(80, () => setHeader('subscribed-classic'))
     expect(await run(req())).toEqual({ status: 'done', error: null })
   })
 })
@@ -496,7 +508,7 @@ describe('notice and Stop', () => {
     await run(req({ channel_title: '<img src=x onerror=alert(1)>Fireship' }))
     const host = document.querySelector(QUEUE_OVERLAY_TAG)
     expect(host).not.toBeNull()
-    const root = host!.shadowRoot!
+    const root = closedRootOf(host)!
     const text = root.textContent ?? ''
     expect(text).toMatch(/2/)
     expect(text).toMatch(/5/)
@@ -514,13 +526,34 @@ describe('notice and Stop', () => {
     const clicks = clickLog()
     const p = run(req(), { timeouts: { ready: 2000, dialog: 300, verify: 300 } })
     await new Promise((r) => setTimeout(r, 30))
-    const stop = document.querySelector(QUEUE_OVERLAY_TAG)!.shadowRoot!.querySelector('button')!
+    const stop = closedRootOf(document.querySelector(QUEUE_OVERLAY_TAG))!.querySelector('button')!
     stop.click()
-    setTimeout(() => setHeader('subscribed-classic'), 50)
+    // the button shows up only after Stop (now, not on a timer that would outlive this test: the run ends at Stop)
+    setHeader('subscribed-classic')
     expect(await p).toEqual({ status: 'failed', error: 'stopped' })
     expect(clicks.filter((c) => c.closest('#hdr, #popup'))).toHaveLength(0)
     await chromeFake().flush()
     expect(chromeFake().storage.get(QUEUE_CTL_KEY)).toMatchObject({ stopped: true, by: 'overlay' })
+  })
+
+  it('an untrusted click on Stop does not stop the round (C18)', async () => {
+    await chromeFake().flush()
+    await chrome.storage.local.remove(QUEUE_CTL_KEY) // (left by the test before)
+    page('subscribed-classic', ITEM_ID)
+    document.getElementById('hdr')!.remove()
+    youtube()
+    const p = run(req(), { timeouts: { ready: 400, dialog: 300, verify: 300 }, trusted: undefined })
+    await new Promise((r) => setTimeout(r, 30))
+    const host = document.querySelector(QUEUE_OVERLAY_TAG)!
+    expect(host.shadowRoot).toBeNull()
+    closedRootOf(host)?.querySelector('button')?.click()
+    // (an untrusted Esc is covered on the sync notice, content-trust.test: a window-wide Esc here would also reach
+    // notices earlier tests in this file leave open)
+    // the page gets ready right after the ignored click (no timer racing the 400 ms ready deadline under load)
+    setHeader('subscribed-classic')
+    expect(await p).not.toEqual({ status: 'failed', error: 'stopped' })
+    await chromeFake().flush()
+    expect(chromeFake().storage.get(QUEUE_CTL_KEY)).toBeUndefined()
   })
 
   it('Esc on the notice also stops', async () => {

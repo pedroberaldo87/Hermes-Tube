@@ -5,7 +5,7 @@ import type { ComponentChildren } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { ApiError } from '../../../shared/api-types'
 import type { ConnectionState, SyncStatus } from '../../../shared/ext-messages'
-import { CODE_LENGTH, normalizeCode, parseAddress } from '../background/pairing'
+import { CODE_LENGTH, normalizeCode, parseAddress, type ParsedAddress } from '../background/pairing'
 import type { QueueView } from './queue-view'
 import { p, pairErrorText, relTime, shortDate, syncLines } from './text'
 
@@ -88,7 +88,9 @@ export function Header({ pill }: { pill: PillState }) {
 
 export interface UnpairedProps {
   initialAddress: string
-  onSubmit(code: string, port: number | null): Promise<ApiError | null>
+  /** `target`: the address typed in "Connect another way" as parsed (automatic, a port on this computer, or the
+   * `host` and port of Hermes on another computer of the local network) */
+  onSubmit(code: string, target: Extract<ParsedAddress, { ok: true }>): Promise<ApiError | null>
 }
 
 export function Unpaired({ initialAddress, onSubmit }: UnpairedProps) {
@@ -100,6 +102,9 @@ export function Unpaired({ initialAddress, onSubmit }: UnpairedProps) {
   const [advancedOpen, setAdvancedOpen] = useState(Boolean(initialAddress))
   const input = useRef<HTMLInputElement>(null)
   const busyRef = useRef(false)
+  // the address as typed right now
+  const addressRef = useRef(initialAddress)
+  addressRef.current = address
 
   useEffect(() => {
     input.current?.focus()
@@ -107,7 +112,7 @@ export function Unpaired({ initialAddress, onSubmit }: UnpairedProps) {
 
   async function submit(value: string): Promise<void> {
     if (busyRef.current || value.length !== CODE_LENGTH) return
-    const parsed = parseAddress(address)
+    const parsed = parseAddress(addressRef.current)
     if (!parsed.ok) {
       setAddressError(true)
       setAdvancedOpen(true)
@@ -116,7 +121,7 @@ export function Unpaired({ initialAddress, onSubmit }: UnpairedProps) {
     busyRef.current = true
     setBusy(true)
     setError(null)
-    const err = await onSubmit(value, parsed.port)
+    const err = await onSubmit(value, parsed)
     busyRef.current = false
     setBusy(false)
     if (!err) return // the parent swaps the view
@@ -133,6 +138,7 @@ export function Unpaired({ initialAddress, onSubmit }: UnpairedProps) {
     if (input.current && input.current.value !== value) input.current.value = value
     setCode(value)
     if (error) setError(null)
+    // the 6th digit submits; a bad address still goes through submit, which shows its error and sends nothing
     if (value.length === CODE_LENGTH) void submit(value)
   }
 
@@ -211,6 +217,9 @@ export function Unpaired({ initialAddress, onSubmit }: UnpairedProps) {
         onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}
       >
         <summary>{p('advanced')}</summary>
+        <p class="hint" data-testid="another-computer">
+          {p('another_computer')}
+        </p>
         <div class="field">
           <label class="label" for="address-input">
             {p('address_label')}
@@ -227,7 +236,9 @@ export function Unpaired({ initialAddress, onSubmit }: UnpairedProps) {
             aria-invalid={addressError ? 'true' : undefined}
             aria-describedby="address-hint address-error"
             onInput={(e) => {
-              setAddress((e.currentTarget as HTMLInputElement).value)
+              const next = (e.currentTarget as HTMLInputElement).value
+              addressRef.current = next
+              setAddress(next)
               setAddressError(false)
             }}
           />
@@ -252,6 +263,8 @@ export interface DeviceProps {
   /** connection is good now; otherwise the line becomes "last response X ago" (or disappears, if it was moments ago) */
   connected: boolean
   port: number | null
+  /** Hermes on another computer of the local network; absent = this computer */
+  host?: string | null
   deviceId: string | null
   now: number
 }
@@ -265,7 +278,7 @@ function seenLine(connected: boolean, lastOkAt: number | null, now: number): str
   return now - lastOkAt >= LAST_SEEN_MIN_MS ? p('seen_last', { when: relTime(lastOkAt, now) }) : null
 }
 
-export function Device({ name, pairedAt, lastOkAt, connected, port, deviceId, now }: DeviceProps) {
+export function Device({ name, pairedAt, lastOkAt, connected, port, host, deviceId, now }: DeviceProps) {
   const meta = [pairedAt ? p('paired_on', { date: shortDate(pairedAt) }) : null, seenLine(connected, lastOkAt, now)].filter(Boolean)
   return (
     <section class="card device" aria-labelledby="device-label">
@@ -279,7 +292,7 @@ export function Device({ name, pairedAt, lastOkAt, connected, port, deviceId, no
       <details class="disclosure disclosure-quiet">
         <summary>{p('details')}</summary>
         <p class="meta mono">
-          {port ? p('details_address', { address: `127.0.0.1:${port}` }) : null}
+          {port ? p('details_address', { address: `${host || '127.0.0.1'}:${port}` }) : null}
           {port && deviceId ? <br /> : null}
           {deviceId ? p('details_device', { id: deviceId }) : null}
         </p>
@@ -446,18 +459,20 @@ export function QueueCard({ view, busy, error, onStop, onResume, onOpenYouTube, 
 
 export interface ProblemProps {
   kind: 'closed' | 'unauthorized' | 'logged_out' | 'error'
+  /** a title other than the kind's own (a reason with its own text) */
+  title?: string
   body?: string
   children?: ComponentChildren
 }
 
-export function Problem({ kind, body, children }: ProblemProps) {
+export function Problem({ kind, title, body, children }: ProblemProps) {
   const icon = kind === 'closed' ? Icons.plug() : kind === 'unauthorized' ? Icons.key() : kind === 'logged_out' ? Icons.user() : Icons.alert()
   return (
     <section class="card problem" data-testid="problem" role="alert" aria-labelledby="problem-title">
       <div class="problem-head">
         <span class={`problem-icon problem-${kind}`}>{icon}</span>
         <h2 id="problem-title" class="head">
-          {p(`problem_${kind}_title`)}
+          {title ?? p(`problem_${kind}_title`)}
         </h2>
       </div>
       <p class="body">{body ?? p(`problem_${kind}_body`)}</p>
@@ -468,23 +483,105 @@ export function Problem({ kind, body, children }: ProblemProps) {
 
 // ------------------------------------------------------------------ footer + disconnect
 
+interface ConfirmDisconnectProps {
+  /** `disconnect` (footer) or `pair-again` (problem card): the test ids and the element ids derive from it */
+  testid: string
+  labelId: string
+  onCancel(): void
+  onConfirm(): Promise<void>
+}
+
+/** The one confirmation before the pairing is erased: Disconnect and Pair again ask the same, focus on Cancel. */
+function ConfirmDisconnect({ testid, labelId, onCancel, onConfirm }: ConfirmDisconnectProps) {
+  const [busy, setBusy] = useState(false)
+  const safe = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    safe.current?.focus()
+  }, [])
+
+  return (
+    <div
+      id={`${testid}-confirm`}
+      class="card confirm"
+      data-testid={`${testid}-confirm`}
+      role="alertdialog"
+      aria-labelledby={`${labelId}-title`}
+      aria-describedby={`${labelId}-body`}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !busy) {
+          e.preventDefault()
+          onCancel()
+        }
+      }}
+    >
+      <p id={`${labelId}-title`} class="head">
+        {p('disconnect_title')}
+      </p>
+      <p id={`${labelId}-body`} class="body">
+        {p('disconnect_body')}
+      </p>
+      <div class="actions">
+        <button ref={safe} type="button" class="btn btn-secondary" data-testid={`${testid}-cancel`} disabled={busy} onClick={onCancel}>
+          {p('cancel')}
+        </button>
+        <button
+          type="button"
+          class="btn btn-danger"
+          data-testid={`${testid}-yes`}
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true)
+            await onConfirm()
+          }}
+        >
+          {busy ? p('disconnecting') : p('disconnect_yes')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Opens a confirmation and gives the focus back to its opener when it closes. */
+function useConfirm(): [boolean, (v: boolean) => void, { current: HTMLButtonElement | null }] {
+  const [confirming, setConfirming] = useState(false)
+  const opener = useRef<HTMLButtonElement>(null)
+  const wasConfirming = useRef(false)
+  useEffect(() => {
+    if (!confirming && wasConfirming.current) opener.current?.focus()
+    wasConfirming.current = confirming
+  }, [confirming])
+  return [confirming, setConfirming, opener]
+}
+
+/** "Pair again" erases the pairing: it asks first, like Disconnect (review-022 C-13). */
+export function PairAgain({ onConfirm }: { onConfirm(): Promise<void> }) {
+  const [confirming, setConfirming, opener] = useConfirm()
+  return (
+    <>
+      <button
+        ref={opener}
+        type="button"
+        class="btn btn-secondary"
+        data-testid="pair-again"
+        aria-expanded={confirming ? 'true' : 'false'}
+        aria-controls="pair-again-confirm"
+        onClick={() => setConfirming(true)}
+      >
+        {p('pair_again')}
+      </button>
+      {confirming && <ConfirmDisconnect testid="pair-again" labelId="pa" onCancel={() => setConfirming(false)} onConfirm={onConfirm} />}
+    </>
+  )
+}
+
 export interface FooterProps {
   onOpenHermes(): void
   onDisconnect(): Promise<void>
 }
 
 export function Footer({ onOpenHermes, onDisconnect }: FooterProps) {
-  const [confirming, setConfirming] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const opener = useRef<HTMLButtonElement>(null)
-  const safe = useRef<HTMLButtonElement>(null)
-  const wasConfirming = useRef(false)
-
-  useEffect(() => {
-    if (confirming) safe.current?.focus()
-    else if (wasConfirming.current) opener.current?.focus()
-    wasConfirming.current = confirming
-  }, [confirming])
+  const [confirming, setConfirming, opener] = useConfirm()
 
   return (
     <>
@@ -505,46 +602,7 @@ export function Footer({ onOpenHermes, onDisconnect }: FooterProps) {
           {p('disconnect')}
         </button>
       </footer>
-      {confirming && (
-        <div
-          id="disconnect-confirm"
-          class="card confirm"
-          data-testid="disconnect-confirm"
-          role="alertdialog"
-          aria-labelledby="dc-title"
-          aria-describedby="dc-body"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' && !busy) {
-              e.preventDefault()
-              setConfirming(false)
-            }
-          }}
-        >
-          <p id="dc-title" class="head">
-            {p('disconnect_title')}
-          </p>
-          <p id="dc-body" class="body">
-            {p('disconnect_body')}
-          </p>
-          <div class="actions">
-            <button ref={safe} type="button" class="btn btn-secondary" data-testid="disconnect-cancel" disabled={busy} onClick={() => setConfirming(false)}>
-              {p('cancel')}
-            </button>
-            <button
-              type="button"
-              class="btn btn-danger"
-              data-testid="disconnect-yes"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true)
-                await onDisconnect()
-              }}
-            >
-              {busy ? p('disconnecting') : p('disconnect_yes')}
-            </button>
-          </div>
-        </div>
-      )}
+      {confirming && <ConfirmDisconnect testid="disconnect" labelId="dc" onCancel={() => setConfirming(false)} onConfirm={onDisconnect} />}
     </>
   )
 }

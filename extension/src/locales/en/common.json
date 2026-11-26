@@ -9,5 +9,6 @@
   "invalid_response": "Unexpected answer from Hermes",
   "server_unverified": "The program answering on this port could not prove it is your Hermes, so the extension did not send anything. Open Hermes, or pair again.",
   "server_outdated": "Hermes needs a newer version of the HermesTube plugin to pair with this extension.",
-  "code_mismatch": "The code did not match the one Hermes is showing."
+  "code_mismatch": "The code did not match the one Hermes is showing.",
+  "plugin_absent": "HermesTube is not installed or is turned off in the Hermes this browser connects to."
 }

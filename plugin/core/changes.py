@@ -4,8 +4,8 @@ Rules (``types.ChangeLog``):
 
 - **Record** — ``record`` requires ``undo`` of class ``UNDO_TYPES[action]``; ``ts`` comes from the
   injected clock; ``group_id`` comes from the ``group()`` active in the context (``contextvars``: a
-  new thread does not inherit it). The caller is usually already inside its own transaction: the
-  ``record`` joins it.
+  bare new thread does not inherit it; one started with ``contextvars.copy_context()`` does).
+  The caller is usually already inside its own transaction: the ``record`` joins it.
 - **Undo** — ``undo`` receives the services (``UndoTargets``) on the call and dispatches each entry
   to ``getattr(targets, CHANGE_ACTION_OWNER[action]).apply_undo``; it never writes SQL into another
   owner's table. The whole group, newest to oldest, in a single transaction: any error
@@ -15,6 +15,12 @@ Rules (``types.ChangeLog``):
 - **Tolerant reading** — a row with an unreadable ``undo`` becomes ``UndoNotSupported`` (the list
   keeps working, undo refuses with ``not_undoable``); an unknown action (from a future version) is
   left out of the list.
+- **Attribution** — inside ``attributed(device_id=...)`` every ``record`` also stores those keys
+  in its ``payload`` (``contextvars``, like ``group()``): the extension routes use it to keep the
+  id of the device that made the change. A key already in the payload is never overwritten.
+- **Guarded undo** — ``undo(..., guard=fn)`` calls ``fn(entries)`` inside the undo transaction,
+  with every entry about to be undone, before anything changes; an exception from it refuses the
+  whole undo (the extension's undo only accepts its own changes).
 """
 
 from __future__ import annotations
@@ -23,7 +29,7 @@ import contextvars
 import json
 import logging
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -42,6 +48,27 @@ _GROUP: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
 _UNDOING: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tube_change_undoing", default=False
 )
+
+_EXTRA: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.ContextVar(
+    "tube_change_extra", default=None
+)
+"""Payload keys added to every ``record`` of the current context (``attributed``)."""
+
+UndoGuard = Callable[[Sequence[T.ChangeRecord]], None]
+
+
+@contextmanager
+def attributed(**fields: Any) -> Iterator[None]:
+    """Every ``record`` made inside the block also stores *fields* in its payload (a key the
+    caller already set wins). Nested blocks add up; a bare new thread does not inherit it (one
+    started with ``contextvars.copy_context()`` does)."""
+    current = dict(_EXTRA.get() or {})
+    current.update({k: v for k, v in fields.items() if v is not None})
+    token = _EXTRA.set(current)
+    try:
+        yield
+    finally:
+        _EXTRA.reset(token)
 
 
 def _json(value: Any) -> str:
@@ -128,6 +155,8 @@ class ChangeLog:
         if not isinstance(payload, Mapping):
             raise T.ValidationError("history payload must be an object")
         body = dict(payload)
+        for key, value in (_EXTRA.get() or {}).items():
+            body.setdefault(key, value)
         group = _GROUP.get()
         if group is not None and group[1]:
             body.setdefault("group_label", group[1])
@@ -183,10 +212,16 @@ class ChangeLog:
     # ------------------------------------------------------------------ undo
 
     def undo(
-        self, change_id: int, *, targets: T.UndoTargets, actor: T.Actor = T.Actor.user
+        self,
+        change_id: int,
+        *,
+        targets: T.UndoTargets,
+        actor: T.Actor = T.Actor.user,
+        guard: UndoGuard | None = None,
     ) -> list[T.ChangeRecord]:
         """See ``types.ChangeLog.undo``. *actor* goes to the log (the table has no column for
-        it)."""
+        it). *guard* sees every entry about to be undone, in the same transaction, and may
+        refuse by raising (nothing changes)."""
         token = _UNDOING.set(True)
         try:
             with self.db.transaction():
@@ -209,6 +244,10 @@ class ChangeLog:
                     entries = [_record_from_row(r) for r in rows]
                 else:
                     entries = [rec]
+                if any(e is None for e in entries):
+                    raise T.UndoRefused("not_undoable", "group contains an unknown action")
+                if guard is not None:
+                    guard([e for e in entries if e is not None])
                 now = self._now()
                 for entry in entries:
                     if entry is None:
@@ -234,9 +273,44 @@ class ChangeLog:
         owner.apply_undo(entry)
 
 
+KEEP_DAYS = 90
+"""History older than this goes in the daily maintenance (``prune``)."""
+KEEP_ROWS = 10_000
+"""Most history rows kept (the newest ones), whatever their age."""
+
+
+def prune(db: T.Db, *, now: T.Timestamp) -> int:
+    """Delete history older than ``KEEP_DAYS`` and beyond the newest ``KEEP_ROWS`` rows, in one
+    transaction (daily maintenance, plan B5). A group is kept or deleted whole: a group with a
+    row inside the bound stays, so an undo never finds half a group. Idempotent; returns how many
+    rows went."""
+    cutoff = int(now) - KEEP_DAYS * 86_400
+    with db.transaction():
+        row = db.query_one(
+            "SELECT id FROM changes ORDER BY id DESC LIMIT 1 OFFSET ?", (KEEP_ROWS - 1,)
+        )
+        floor = int(row["id"]) if row else 0  # rows below this id are beyond KEEP_ROWS
+        old = "(ts < ? OR id < ?)"
+        res = db.execute(
+            f"DELETE FROM changes WHERE {old} AND (group_id IS NULL OR group_id NOT IN ("
+            f"SELECT group_id FROM changes WHERE group_id IS NOT NULL AND NOT {old}))",
+            (cutoff, floor, cutoff, floor),
+        )
+    return int(res.rowcount or 0)
+
+
 def build(*, db: T.Db, settings: T.Settings, clock: T.Clock | None = None) -> T.ChangeLog:
     """``ChangeLog`` over *db*. No network, no thread."""
     return ChangeLog(db=db, settings=settings, clock=clock)
 
 
-__all__ = ["MAX_LIST", "ChangeLog", "build"]
+__all__ = [
+    "KEEP_DAYS",
+    "KEEP_ROWS",
+    "MAX_LIST",
+    "ChangeLog",
+    "UndoGuard",
+    "attributed",
+    "build",
+    "prune",
+]

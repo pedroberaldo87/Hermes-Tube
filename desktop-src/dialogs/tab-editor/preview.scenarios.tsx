@@ -40,16 +40,16 @@ const withChrome = (node: ReactNode) => (
 // ------------------------------------------------------------------ taxonomy
 
 const FOLDERS: Folder[] = [
-  { id: 'f_tech', name: 'Tecnologia', parent_id: null, color: null, sort: 0 },
-  { id: 'f_ai', name: 'IA', parent_id: 'f_tech', color: null, sort: 0 },
-  { id: 'f_science', name: 'Ciência', parent_id: null, color: null, sort: 1 },
-  { id: 'f_music', name: 'Música', parent_id: null, color: null, sort: 2 }
+  { id: 'f_tech', name: 'Technology', parent_id: null, color: null, sort: 0 },
+  { id: 'f_ai', name: 'AI', parent_id: 'f_tech', color: null, sort: 0 },
+  { id: 'f_science', name: 'Science', parent_id: null, color: null, sort: 1 },
+  { id: 'f_music', name: 'Music', parent_id: null, color: null, sort: 2 }
 ]
 
 const TAGS: Tag[] = [
   { id: 't_ia', name: 'ia', color: null },
   { id: 't_deep', name: 'aprofundado', color: null },
-  { id: 't_weekend', name: 'fim de semana', color: null }
+  { id: 't_weekend', name: 'weekend', color: null }
 ]
 
 // ------------------------------------------------------------------ channels (demo)
@@ -200,9 +200,9 @@ const EMPTY_RULES: TabRules = {
 }
 
 const TABS: Tab[] = [
-  { id: 'all-new', name: 'Tudo novo', kind: 'category', icon: '▶', rules: { ...EMPTY_RULES, include: { ...EMPTY_RULES.include, all: true }, filters: { ...EMPTY_RULES.filters, only_new: true } }, filters: {}, sort: 0, builtin: true },
-  { id: 'favorites', name: 'Favoritos', kind: 'category', icon: '⭐', rules: { ...EMPTY_RULES, include: { ...EMPTY_RULES.include, favorites: true } }, filters: {}, sort: 1, builtin: true },
-  { id: 'tab_science', name: 'Ciência', kind: 'category', icon: '🔭', rules: { ...EMPTY_RULES, include: { ...EMPTY_RULES.include, folders: ['f_science'] }, exclude: { ...EMPTY_RULES.exclude, shorts: true } }, filters: {}, sort: 2, builtin: false }
+  { id: 'all-new', name: 'All new', kind: 'category', icon: '▶', rules: { ...EMPTY_RULES, include: { ...EMPTY_RULES.include, all: true }, filters: { ...EMPTY_RULES.filters, only_new: true } }, filters: {}, sort: 0, builtin: true },
+  { id: 'favorites', name: 'Favorites', kind: 'category', icon: '⭐', rules: { ...EMPTY_RULES, include: { ...EMPTY_RULES.include, favorites: true } }, filters: {}, sort: 1, builtin: true },
+  { id: 'tab_science', name: 'Science', kind: 'category', icon: '🔭', rules: { ...EMPTY_RULES, include: { ...EMPTY_RULES.include, folders: ['f_science'] }, exclude: { ...EMPTY_RULES.exclude, shorts: true } }, filters: {}, sort: 2, builtin: false }
 ]
 
 const REST: Scenario['rest'] = {
@@ -235,7 +235,7 @@ export const scenarios: Scenario[] = [
     title: 'Tab editor · new by folder (full preview)',
     widths: WIDTHS,
     rest: REST,
-    render: dialog({ preset: { kind: 'category', name: 'Ciência', rules: { include: { folders: ['f_science'] } } } })
+    render: dialog({ preset: { kind: 'category', name: 'Science', rules: { include: { folders: ['f_science'] } } } })
   },
   {
     id: 'tab-editor-new-channels',
@@ -259,7 +259,7 @@ export const scenarios: Scenario[] = [
     title: 'Tab editor · editing with an unsaved change',
     widths: WIDTHS,
     rest: REST,
-    render: dialog({ tabId: 'tab_science', initial: { draft: { name: 'Ciência e IA', nameTouched: true, folders: ['f_science', 'f_ai'], onlyNew: true } } })
+    render: dialog({ tabId: 'tab_science', initial: { draft: { name: 'Science and AI', nameTouched: true, folders: ['f_science', 'f_ai'], onlyNew: true } } })
   },
   {
     id: 'tab-editor-preview-empty',

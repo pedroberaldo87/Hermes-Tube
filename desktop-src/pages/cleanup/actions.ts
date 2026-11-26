@@ -12,7 +12,8 @@ import { MESSAGE_KEYS } from '../../../shared/ids'
 import { type Translate, errorText } from '../../lib/i18n'
 import { invalidateRest, restCall, toApiError } from '../../lib/rest'
 import { callRpc } from '../../lib/rpc'
-import { UNDO_MS, localItem } from './model'
+import { later } from './live'
+import { TIMEOUT_REREAD_MS, UNDO_MS, localItem } from './model'
 
 /** Undo error text: already executed has its own message (with the way out: Resubscribe). */
 export function undoErrorText(tc: Translate, error: ApiError): string {
@@ -34,7 +35,8 @@ const withAll = (set: ReadonlySet<string>, ids: readonly string[]) => {
 
 // ------------------------------------------------------------------ queue: approve, resubscribe, undo
 
-export type RequestOutcome = { kind: 'ok'; items: QueueItem[] } | { kind: 'error'; error: ApiError } | { kind: 'unavailable' }
+/** `timeout`: the Desktop gave up waiting; the server may still have queued it (the queue is read again at once). */
+export type RequestOutcome = { kind: 'ok'; items: QueueItem[] } | { kind: 'timeout' } | { kind: 'error'; error: ApiError } | { kind: 'unavailable' }
 
 export function useQueueActions(t: Translate, tc: Translate, fmt: (n: number) => string) {
   /** Items the screen knows about before the server (optimistic ones and the RPC response). */
@@ -43,6 +45,22 @@ export function useQueueActions(t: Translate, tc: Translate, fmt: (n: number) =>
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
 
   const refresh = () => void invalidateRest('GET /queue', 'GET /cleanup', 'GET /status', 'GET /channels')
+
+  // after a timeout the server may still be writing when the first re-read lands: one more read a moment later
+  const lateRead = useRef<(() => void) | undefined>(undefined)
+  const cancelLateRead = () => {
+    lateRead.current?.()
+    lateRead.current = undefined
+  }
+  useEffect(() => cancelLateRead, [])
+  const refreshAfterTimeout = () => {
+    refresh()
+    cancelLateRead()
+    lateRead.current = later(() => {
+      lateRead.current = undefined
+      refresh()
+    }, TIMEOUT_REREAD_MS)
+  }
 
   const undo = useCallback(
     (ids: readonly string[]) => {
@@ -77,6 +95,12 @@ export function useQueueActions(t: Translate, tc: Translate, fmt: (n: number) =>
       const out = action === 'unsubscribe' ? await callRpc('cleanup.approve', params) : await callRpc('cleanup.resubscribe', params)
       if (out.kind !== 'ok') {
         setLocal((l) => l.filter((it) => !ids.has(it.id)))
+        if (out.kind === 'error' && out.error.code === 'timeout') {
+          // the request may have reached the server: show what the queue holds now and a moment later
+          // (approving again is idempotent)
+          refreshAfterTimeout()
+          return { kind: 'timeout' }
+        }
         return out.kind === 'error' ? { kind: 'error', error: out.error } : { kind: 'unavailable' }
       }
       const items = Array.isArray(out.data?.items) ? out.data.items : []
@@ -100,7 +124,8 @@ export function useQueueActions(t: Translate, tc: Translate, fmt: (n: number) =>
 // ------------------------------------------------------------------ "Keep" (dismiss) with undo
 
 interface PendingKeep {
-  timer: ReturnType<typeof setTimeout>
+  /** cancels the scoped timer */
+  stop?: () => void
   candidateIds: string[]
 }
 
@@ -119,7 +144,7 @@ export function useKeep(t: Translate, tc: Translate) {
       const entry = pending.current.get(channelId)
       if (!entry) return
       pending.current.delete(channelId)
-      clearTimeout(entry.timer)
+      entry.stop?.()
       restCall('POST /cleanup/dismiss', { body: { ids: entry.candidateIds } }).then(
         // stays hidden until the new list arrives (no flicker back)
         () => invalidateRest('GET /cleanup').finally(() => release(channelId)),
@@ -137,8 +162,7 @@ export function useKeep(t: Translate, tc: Translate) {
     (channelId: string, candidateIds: string[], name: string) => {
       if (pending.current.has(channelId) || !candidateIds.length) return
       setKept((k) => withAll(k, [channelId]))
-      const timer = setTimeout(() => commit(channelId), UNDO_MS)
-      pending.current.set(channelId, { timer, candidateIds })
+      pending.current.set(channelId, { stop: later(() => commit(channelId), UNDO_MS), candidateIds })
       host.notify({
         kind: 'success',
         message: t('toast.kept', { name }),
@@ -148,7 +172,7 @@ export function useKeep(t: Translate, tc: Translate) {
           onClick: () => {
             const entry = pending.current.get(channelId)
             if (!entry) return
-            clearTimeout(entry.timer)
+            entry.stop?.()
             pending.current.delete(channelId)
             release(channelId)
           }

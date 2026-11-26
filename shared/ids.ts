@@ -121,6 +121,27 @@ export const EXT_PORT_SPAN = 10;
 /** The 10 ports the extension scans with `GET /health` (keeps `service === PLUGIN_ID`). */
 export const EXT_PORTS: readonly number[] = Array.from({ length: EXT_PORT_SPAN }, (_, i) => EXT_PORT_BASE + i);
 
-export function extBaseUrl(port: number): string {
-  return `http://${EXT_HOST}:${port}`;
+/**
+ * The address of the extension server: this computer by default, or `host` (a private IPv4 address of another
+ * computer on the local network, already checked by `isPrivateIPv4`).
+ */
+export function extBaseUrl(port: number, host: string = EXT_HOST): string {
+  return `http://${host}:${port}`;
+}
+
+/** This computer, as the extension names it (`127.0.0.1`, or `localhost` typed by the person). */
+export function isLoopback(host: string): boolean {
+  return host === EXT_HOST || host === 'localhost';
+}
+
+/**
+ * A literal private IPv4 address (10/8, 172.16/12, 192.168/16) in plain dotted decimal: four parts of 0–255, no
+ * leading zero, nothing around it. Never a name, never a shortened or hex form (the browser would read those as
+ * another address).
+ */
+export function isPrivateIPv4(host: string): boolean {
+  if (typeof host !== 'string' || !/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host)) return false;
+  const [a, b, c, d] = host.split('.').map(Number);
+  if ([a, b, c, d].some((n) => n > 255)) return false;
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }

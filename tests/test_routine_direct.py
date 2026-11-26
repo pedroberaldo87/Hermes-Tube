@@ -22,6 +22,7 @@ from test_routines import _seed, _sql
 from tube_pkg._id import PLUGIN_ID
 
 deliver = importlib.import_module("tube_pkg.routines.deliver")
+catalog = importlib.import_module("tube_pkg.routines.catalog")
 runner = importlib.import_module("tube_pkg.routines.runner")
 compose = importlib.import_module("tube_pkg.routines.compose")
 cover = importlib.import_module("tube_pkg.routines.cover")
@@ -80,7 +81,7 @@ def _job(
     name: str | None = None,
 ) -> dict[str, Any]:
     return {
-        "name": name or deliver.job_name("favoritos"),
+        "name": name or catalog.job_name("favorites-alert"),
         "deliver": deliver_,
         "origin": {"platform": platform, "chat_id": chat, "thread_id": thread},
     }
@@ -94,7 +95,7 @@ def _go(
     *,
     exe: str | None = EXE,
     http: Any = None,
-    key: str = "favoritos",
+    key: str = "favorites-alert",
 ) -> tuple[str, str]:
     original = runner._open_env
     fake_http = FakeHttp() if http is None else http
@@ -114,7 +115,7 @@ def _go(
 
 
 def _mark(home: Path) -> int | None:
-    rows = _sql(home, "SELECT value FROM meta WHERE key = ?", ("routine.favoritos.mark",))
+    rows = _sql(home, "SELECT value FROM meta WHERE key = ?", ("routine.favorites-alert.mark",))
     return int(rows[0][0]) if rows else None
 
 
@@ -266,7 +267,7 @@ def test_target_negative_chat_and_thread(tmp_path: Path) -> None:
 
 
 def test_target_picks_the_job_by_name(tmp_path: Path) -> None:
-    other = _job("111", name=deliver.job_name("bom-dia"))
+    other = _job("111", name=catalog.job_name("morning-digest"))
     assert _target(tmp_path, other, _job("222")) == "telegram:222"
     assert _target(tmp_path, other) is None
 
@@ -296,8 +297,8 @@ def test_target_picks_the_job_by_name(tmp_path: Path) -> None:
         _job(CHAT, thread=True),
         _job(CHAT, thread=-3),
         _job(CHAT, thread=[1]),
-        {"name": deliver.job_name("favoritos"), "deliver": "origin"},
-        {"name": deliver.job_name("favoritos"), "deliver": "origin", "origin": "x"},
+        {"name": catalog.job_name("favorites-alert"), "deliver": "origin"},
+        {"name": catalog.job_name("favorites-alert"), "deliver": "origin", "origin": "x"},
     ],
     ids=lambda j: json.dumps(j)[:60],
 )
@@ -598,7 +599,7 @@ def test_notes_never_carry_the_message_or_the_chat(tmp_path: Path) -> None:
 
 
 def _fake_composer(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> None:
-    monkeypatch.setitem(compose.COMPOSERS, "favoritos", lambda env: outcome)
+    monkeypatch.setitem(compose.COMPOSERS, "favorites-alert", lambda env: outcome)
 
 
 def test_runner_prints_remaining_cards_then_their_media_lines(
@@ -661,7 +662,7 @@ def test_silence_sends_nothing(
     assert out == "" and send.calls == []
 
 
-# =========================================================================== bom-dia and the others
+# ================================================================ morning-digest and the others
 
 
 def test_bom_dia_is_text_only_and_never_uses_cards(
@@ -670,12 +671,18 @@ def test_bom_dia_is_text_only_and_never_uses_cards(
     home = _fresh_world(tmp_path)
     send = FakeSend()
     http = FakeHttp()
-    out, _ = _go(monkeypatch, capsys, home, send, key="bom-dia", http=http)
+    out, _ = _go(monkeypatch, capsys, home, send, key="morning-digest", http=http)
     assert send.calls == [] and http.urls == [] and out.strip() and "MEDIA:" not in out
     assert not (home / "plugin-data" / PLUGIN_ID / "covers").exists()
-    for key in ("bom-dia", "resumo-pasta", "faxina-mensal", "pasta-novos"):
+    for key in ("morning-digest", "folder-digest", "cleanup-monthly", "new-without-folder"):
         assert not hasattr(compose.COMPOSERS[key], "cards")
-    assert set(runner.Outcome.__dataclass_fields__) == {"text", "marks", "media", "cards"}
+    assert set(runner.Outcome.__dataclass_fields__) == {
+        "text",
+        "marks",
+        "media",
+        "cards",
+        "pending",
+    }
 
 
 def test_real_subprocess_with_a_fake_hermes_script(tmp_path: Path) -> None:

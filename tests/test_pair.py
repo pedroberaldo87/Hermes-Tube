@@ -39,6 +39,7 @@ from tube_pkg.rpc import pair as rpc_pair
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+LOOPBACK = "127.0.0.1"
 OTHER_ORIGIN = "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba"
 
 
@@ -180,19 +181,37 @@ def test_reused_code(auth: Any) -> None:
     assert len(auth.list()) == 1
 
 
-def test_wrong_code_counts_and_locks_after_five(auth: Any) -> None:
+def test_wrong_code_locks_one_address_after_five(auth: Any) -> None:
+    """PR-14: five wrong attempts from one address close the code for that address only."""
     code = auth.start_pairing()
     wrong = _wrong(code.code)
     remaining = []
     for _ in range(4):
         with pytest.raises(T.PairingFailed) as info:
-            auth.complete_pairing(wrong, "x")
+            auth.complete_pairing(wrong, "x", peer="192.168.1.20")
         assert info.value.reason == "invalid_code"
         remaining.append(info.value.details.get("remaining"))
     assert remaining == [4, 3, 2, 1]
-    assert auth.pairing_open() is True
-    assert _reason(auth.complete_pairing, wrong, "x") == "locked"
+    assert _reason(auth.complete_pairing, wrong, "x", peer="192.168.1.20") == "locked"
+    assert _reason(auth.complete_pairing, code.code, "x", peer="192.168.1.20") == "locked"
+    assert auth.pairing_open() is True, "another address can still try"
+    with pytest.raises(T.PairingFailed) as info:
+        auth.complete_pairing(wrong, "x", peer="192.168.1.21")
+    assert info.value.reason == "invalid_code"
+    assert auth.complete_pairing(code.code, "ok", peer="192.168.1.21").device.name == "ok"
+
+
+def test_ten_wrong_attempts_in_total_close_the_code(auth: Any) -> None:
+    """PR-14 acceptance: five addresses with two attempts each close the code for everyone."""
+    code = auth.start_pairing()
+    wrong = _wrong(code.code)
+    reasons = []
+    for n in range(5):
+        for _ in range(2):
+            reasons.append(_reason(auth.complete_pairing, wrong, "x", peer=f"10.0.0.{n + 1}"))
+    assert reasons == ["invalid_code"] * 9 + ["locked"]
     assert auth.pairing_open() is False, "locked is not open"
+    assert _reason(auth.complete_pairing, code.code, "x", peer="10.0.0.9") == "locked"
     assert _reason(auth.complete_pairing, code.code, "x") == "locked", "not even the right code"
     assert auth.list() == []
     # a new code unlocks
@@ -329,9 +348,9 @@ def test_pairing_open_matches_server_default_reader(auth: Any, rdb: Any, clock: 
     sql = "SELECT 1 FROM pair_codes WHERE used_at IS NULL AND expires_at > ?"  # = _server
     code = auth.start_pairing()
     assert rdb.query(sql, (clock.now(),)) != []
-    for _ in range(5):
+    for n in range(10):  # two from each of five addresses: the total closes the code
         with pytest.raises(T.PairingFailed):
-            auth.complete_pairing(_wrong(code.code), "x")
+            auth.complete_pairing(_wrong(code.code), "x", peer=f"10.0.0.{n % 5}")
     assert auth.pairing_open() is False
     assert rdb.query(sql, (clock.now(),)) == []
     auth.start_pairing()
@@ -427,7 +446,7 @@ def test_ext_pair_complete_ok_pins_origin(auth: Any) -> None:
     env = ext_pair.pair_complete(
         None,
         {"code": code.code, "name": "Chrome — Mac"},
-        {_mount.ORIGIN_QUERY_KEY: ORIGIN},
+        {_mount.ORIGIN_QUERY_KEY: ORIGIN, _mount.PEER_QUERY_KEY: LOOPBACK},
         devices=auth,
     )
     _validate_ok("extPairComplete", env)
@@ -437,10 +456,13 @@ def test_ext_pair_complete_ok_pins_origin(auth: Any) -> None:
 
 
 def test_ext_pair_complete_errors_are_envelopes(auth: Any) -> None:
-    env = ext_pair.pair_complete(None, {"code": "123456", "name": "x"}, {}, devices=auth)
+    LOCAL = {_mount.PEER_QUERY_KEY: LOOPBACK}
+    env = ext_pair.pair_complete(None, {"code": "123456", "name": "x"}, LOCAL, devices=auth)
     _validate_error("extPairComplete", env, "no_active_code")
     code = auth.start_pairing()
-    env = ext_pair.pair_complete(None, {"code": _wrong(code.code), "name": "x"}, {}, devices=auth)
+    env = ext_pair.pair_complete(
+        None, {"code": _wrong(code.code), "name": "x"}, LOCAL, devices=auth
+    )
     _validate_error("extPairComplete", env, "invalid_code")
     assert env["error"]["details"] == {"remaining": 4}
     for body in (
@@ -453,13 +475,15 @@ def test_ext_pair_complete_errors_are_envelopes(auth: Any) -> None:
         {"code": code.code, "name": "   "},
         {"code": code.code, "name": 5},
     ):
-        env = ext_pair.pair_complete(None, body, {}, devices=auth)
+        env = ext_pair.pair_complete(None, body, LOCAL, devices=auth)
         _validate_error("extPairComplete", env, "invalid")
     # invalid format does not use up an attempt
-    env = ext_pair.pair_complete(None, {"code": _wrong(code.code), "name": "x"}, {}, devices=auth)
+    env = ext_pair.pair_complete(
+        None, {"code": _wrong(code.code), "name": "x"}, LOCAL, devices=auth
+    )
     assert env["error"]["details"] == {"remaining": 3}
     env = ext_pair.pair_complete(
-        None, {"code": f" {code.code} ", "name": "n" * 200}, {}, devices=auth
+        None, {"code": f" {code.code} ", "name": "n" * 200}, LOCAL, devices=auth
     )
     assert env["ok"] is True and len(env["data"]["device"]["name"]) == 80
 
@@ -539,6 +563,44 @@ def test_rest_devices_and_revoke(wired: list, auth: Any) -> None:
     assert api_pair.get_devices(None, {})["data"] == {"items": []}
     with pytest.raises(T.Unauthorized):
         auth.verify(paired.token)
+
+
+def test_rest_ext_network_choice(wired: list, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert common.is_real(api_pair.get_ext_network) and common.is_real(api_pair.post_ext_network)
+    env = api_pair.get_ext_network(None, {})
+    _validate_ok("getExtNetwork", env)
+    assert env["data"]["bind"] in {"loopback", "local_network"}
+    assert isinstance(env["data"]["addresses"], list)
+    api_pair.post_ext_network({"bind": "loopback"}, {})
+    assert api_pair.get_ext_network(None, {})["data"]["bind"] == "loopback"
+    env = api_pair.post_ext_network({"bind": "local_network"}, {})
+    _validate_ok("postExtNetwork", env)
+    assert env["data"]["bind"] == "local_network"
+    assert wiring.ext_network()["bind"] == "local_network"
+    assert wired[-1] == "host", "the server restarts on the new bind"
+    env = api_pair.post_ext_network({"bind": "loopback"}, {})
+    assert env["data"]["bind"] == "loopback"
+    bad = api_pair.post_ext_network({"bind": "everywhere"}, {})
+    assert bad["ok"] is False and bad["error"]["code"] == "invalid"
+
+
+def test_ext_network_lists_private_addresses_without_words(
+    wired: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tube_pkg.core import netaddresses
+
+    found = [
+        netaddresses.Interface("en0", "192.168.0.24", 24, netaddresses.IFF_UP),
+        netaddresses.Interface("en1", "203.0.113.4", 24, netaddresses.IFF_UP),
+    ]
+    monkeypatch.setattr(netaddresses, "in_wsl", lambda: False)
+    monkeypatch.setattr(netaddresses, "_interfaces", lambda: found)
+    monkeypatch.setattr(netaddresses, "route_source", lambda: "192.168.0.24")
+    env = api_pair.get_ext_network(None, {})
+    _validate_ok("getExtNetwork", env)
+    assert env["data"]["addresses"] == [{"address": "192.168.0.24"}]
+    assert env["data"]["suggested"] == "192.168.0.24"
+    assert "rede" not in json.dumps(env) and "label" not in json.dumps(env)
 
 
 # =========================================================================== end to end

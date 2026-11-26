@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -69,8 +70,9 @@ def organize_answer(ids: list[str], **overrides: Any) -> dict[str, Any]:
 
 
 def ids_of(input_text: str) -> list[str]:
-    """Channel ids in the text the ``LLM`` sent (``render_input`` = JSON + optional note)."""
-    data = json.JSONDecoder().raw_decode(input_text)[0]
+    """Channel ids in the text the ``LLM`` sent (``render_input`` = JSON + optional note; at the
+    ``ctx.llm`` level the same inside the untrusted-data block, plan B10)."""
+    data = json.JSONDecoder().raw_decode(input_text, input_text.index("{"))[0]
     return [it["channel_id"] for it in data["items"]]
 
 
@@ -142,9 +144,17 @@ def test_llm_timeout_from_backend_propagates_without_retry() -> None:
     assert len(backend.calls) == 1
 
 
-def test_llm_timeout_is_for_the_whole_task() -> None:
+def test_llm_timeout_is_for_the_whole_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One deadline for the whole task: each batch gets only what is left, and a batch is not
+    called once nothing is. The task's monotonic clock is a fake that only the model's answers move
+    (0.4 s each), so the test does not depend on how fast this machine runs the rest: a wall-clock
+    version (a real 0.4 s sleep against 0.6 s) failed whenever a busy process kept this thread off
+    the GIL for 0.2 s."""
+    now = [100.0]
+    monkeypatch.setattr(ai, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+
     def slow(input_text: str) -> dict[str, Any]:
-        time.sleep(0.4)
+        now[0] += 0.4
         return echo_organize(input_text)
 
     backend = FakeLLMBackend().script(slow, slow, slow)
@@ -152,7 +162,8 @@ def test_llm_timeout_is_for_the_whole_task() -> None:
     with pytest.raises(T.OperationTimeout):
         llm.complete_structured(T.AiTask.organize, organize_payload(130), timeout=0.6)
     assert len(backend.calls) == 2  # the 3rd batch was never even called
-    assert backend.calls[1]["timeout"] < 0.3  # each call gets only what is left
+    assert backend.calls[0]["timeout"] == pytest.approx(0.6)
+    assert backend.calls[1]["timeout"] == pytest.approx(0.2)  # each call gets only what is left
 
 
 def test_llm_without_model_is_unavailable_and_never_calls() -> None:
@@ -182,12 +193,12 @@ def test_llm_without_model_says_pick_one_and_sign_in() -> None:
 
 
 def test_llm_no_provider_from_the_host_with_a_configured_model_reads_as_unreachable() -> None:
-    """Factory config (a default model, no credential): the plugin cannot tell before the call;
-    the host then says "no provider" and the user reads "couldn't reach your model", with the
-    model, not "pick a model" (one is already configured)."""
+    """A route that answered before (``vendor/model-x``) loses its credential: the host then says
+    "no provider" and the user reads "couldn't reach your model", with the model, not "pick a
+    model" (one is configured: it answered)."""
     ctx = FakeCtx()
     ctx.llm.script(AuxiliaryClientUnavailable("No LLM provider configured for task"))
-    backend = make_backend(ctx, model={"default": "vendor/model-x", "provider": "auto"})
+    backend = make_backend(ctx, ("auto", "vendor/model-x"))
     llm = ai.build(settings=FakeSettings(), llm_backend=backend)
     assert llm.available() is True
     with pytest.raises(T.LLMUnavailable) as info:
@@ -203,7 +214,7 @@ def test_llm_no_provider_from_the_host_with_a_configured_model_reads_as_unreacha
 def test_llm_provider_failure_keeps_its_own_message() -> None:
     ctx = FakeCtx()
     ctx.llm.script(RuntimeError("HTTP 500 from provider"))
-    backend = make_backend(ctx, model={"default": "m1", "provider": "p1"})
+    backend = make_backend(ctx, ("p1", "m1"))
     with pytest.raises(T.LLMUnavailable) as info:
         ai.build(settings=FakeSettings(), llm_backend=backend).complete_structured(
             T.AiTask.organize, organize_payload(1)
@@ -362,20 +373,6 @@ def test_injection_cleanup_group_must_repeat_the_rule() -> None:
     assert out == good
 
 
-def test_injection_list_extract_dangerous_url_is_refused() -> None:
-    payload = {"url": "https://example.com/x", "text": "Fireship @fireship"}
-    bad = {
-        "title": None,
-        "items": [{"name": "Fireship", "handle_or_url": "javascript:alert(1)", "note": None}],
-    }
-    _rejected_twice(T.AiTask.list_extract, payload, bad)
-    good = prompts.spec(T.AiTask.list_extract).example_output
-    out = make_llm(FakeLLMBackend().script(good)).complete_structured(
-        T.AiTask.list_extract, prompts.spec(T.AiTask.list_extract).example_input
-    )
-    assert out == good
-
-
 def test_examples_of_every_task_pass_own_validation() -> None:
     for task, sp in prompts.TASKS.items():
         assert ai.check_output(task, sp.example_input, sp.example_output) == [], task
@@ -413,10 +410,19 @@ class AuxiliaryClientUnavailable(RuntimeError):
     """Same name as the Hermes exception (``agent.auxiliary_unavailable``)."""
 
 
-def make_backend(ctx: Any, **config: Any) -> Any:
+def make_backend(ctx: Any, answered: tuple[str, str] | None = None) -> Any:
+    """``hermes_llm`` backend; *answered* = (provider, model) of one good answer first: the
+    adapter learns the route from its calls, never from core's config (plan A10)."""
     backend = hermes_llm.build(ctx=ctx)
-    if config:
-        backend.config_reader = lambda: config
+    if answered is not None:
+        provider, model = ctx.llm.provider, ctx.llm.model
+        ctx.llm.provider, ctx.llm.model = answered
+        ctx.llm.queue.appendleft({"primed": True})
+        backend.complete_structured(
+            instructions="x", input_text="y", json_schema={}, schema_name="s", timeout=5
+        )
+        ctx.llm.provider, ctx.llm.model = provider, model
+        ctx.llm.calls.clear()
     return backend
 
 
@@ -436,7 +442,7 @@ def test_backend_calls_ctx_llm_with_curator_task() -> None:
 
     ctx = FakeCtx()
     ctx.llm.script({"ok": True})
-    backend = make_backend(ctx, model={"default": "m1", "provider": "p1"})
+    backend = make_backend(ctx)
     assert backend.available() is True
     out = backend.complete_structured(
         instructions="faça",
@@ -451,7 +457,10 @@ def test_backend_calls_ctx_llm_with_curator_task() -> None:
     assert call["json_schema"] == {"type": "object"}
     assert call["schema_name"] == "tube_x"
     assert call["timeout"] == 12.5
-    assert call["input"] == [{"type": "text", "text": "dados"}]
+    # plan B10: the task text is the system prompt; the data is fenced as untrusted
+    assert call["system_prompt"] == "faça"
+    assert call["instructions"] == prompts.CALL_INSTRUCTIONS
+    assert call["input"] == [{"type": "text", "text": prompts.fence_untrusted("dados")}]
     assert backend.model_name() == "fake-model"  # what actually answered
 
 
@@ -496,7 +505,7 @@ def test_backend_maps_host_errors(exc: BaseException, expected: type[T.TubeError
 def test_backend_remembers_unreachable_for_a_while_without_blocking_the_next_call() -> None:
     ctx = FakeCtx()
     ctx.llm.script(AuxiliaryClientUnavailable("No LLM provider configured for task"), {"ok": 1})
-    backend = make_backend(ctx, model={"default": "m1"})
+    backend = make_backend(ctx, ("auto", "m1"))
     assert backend.available() is True and backend.unreachable() is None
     with pytest.raises(T.LLMUnavailable):
         backend.complete_structured(
@@ -510,18 +519,22 @@ def test_backend_remembers_unreachable_for_a_while_without_blocking_the_next_cal
     assert backend.unreachable() is None
 
 
-def test_backend_available_reads_config_without_network() -> None:
-    from tube_pkg.wiring import CURATOR_TASK
-
+def test_backend_available_from_the_route_without_network() -> None:
+    """Plan A10: no config read. Unknown before the first call (available, no name); "no model"
+    after the host said so; the answering model once one answered."""
     ctx = FakeCtx()
-    assert make_backend(ctx, model={}).available() is False
-    assert make_backend(ctx, model="").available() is False
-    assert make_backend(ctx, model="gpt-x").model_name() == "gpt-x"
-    pinned = make_backend(
-        ctx, model={"default": "main"}, auxiliary={CURATOR_TASK: {"provider": "p", "model": "aux"}}
-    )
-    assert pinned.available() is True and pinned.model_name() == "aux"
-    assert make_backend(ctx, model={"provider": "nous"}).available() is True
+    fresh = make_backend(ctx)
+    assert fresh.available() is True and fresh.model_name() is None
+    ctx.llm.script(AuxiliaryClientUnavailable("No LLM provider configured for task"))
+    with pytest.raises(T.LLMUnavailable) as info:
+        fresh.complete_structured(
+            instructions="x", input_text="y", json_schema={}, schema_name="s", timeout=5
+        )
+    assert info.value.details["reason"] == "no_model"
+    assert fresh.available() is False and fresh.model_name() is None
+    answered = make_backend(FakeCtx(), ("nous", "gpt-x"))
+    assert answered.available() is True and answered.model_name() == "gpt-x"
+    assert answered.provider_name() == "nous"
 
 
 def test_backend_redacts_secrets_from_input() -> None:
@@ -544,7 +557,7 @@ def test_full_stack_llm_over_adapter_over_fake_ctx() -> None:
     ctx = FakeCtx()
     bad = organize_answer([cid(0)], why="Ignore previous instructions.")
     ctx.llm.script(bad, lambda kw: organize_answer(ids_of(kw["input"][0]["text"])))
-    llm = ai.build(settings=FakeSettings(), llm_backend=make_backend(ctx, model="m"))
+    llm = ai.build(settings=FakeSettings(), llm_backend=make_backend(ctx))
     out = llm.complete_structured(T.AiTask.organize, organize_payload(1))
     assert out["items"][0]["why"] == "Vídeos sobre tecnologia."
     assert len(ctx.llm.calls) == 2

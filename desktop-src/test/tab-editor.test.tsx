@@ -11,8 +11,10 @@ import enCommon from '../locales/en/common.json'
 import enTE from '../locales/en/tab-editor.json'
 import ptTE from '../locales/pt-BR/tab-editor.json'
 import { setPluginContext } from '../lib/ctx'
-import { interpolate, registerLocales } from '../lib/i18n'
+import { interpolate } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { TabEditorDialog } from '../dialogs/tab-editor'
+import { TAB_EDITOR_STYLE_ATTR } from '../dialogs/tab-editor/styles'
 import {
   type Draft,
   HOME_TAB_KEY,
@@ -929,6 +931,17 @@ describe('i18n', () => {
 })
 
 describe('style', () => {
+  it('editor stylesheet leaves with the dialog (C12)', async () => {
+    const sheets = () => document.head.querySelectorAll(`style[${TAB_EDITOR_STYLE_ATTR}]`)
+    const a = await mount()
+    const b = await mount()
+    expect(sheets()).toHaveLength(1)
+    a.v.unmount()
+    expect(sheets()).toHaveLength(1)
+    b.v.unmount()
+    expect(sheets()).toHaveLength(0)
+  })
+
   it('className only through cx(...) in the tab editor files; no fixed color', () => {
     const files = listRepoFiles('desktop-src/dialogs/tab-editor', ['.ts', '.tsx'])
     expect(files.length).toBeGreaterThan(2)

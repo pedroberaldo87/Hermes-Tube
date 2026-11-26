@@ -25,6 +25,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import _isolation
 import pytest
 from fakes import FakeClock, FakeSettings, FakeYouTube
 
@@ -158,7 +159,7 @@ def plugin_on(monkeypatch: pytest.MonkeyPatch, wire: Any) -> Iterator[Any]:
     pointed: list[Path] = []
 
     def on(path: Path) -> SampleYouTube:
-        monkeypatch.setenv("TUBE_DB_PATH", str(path))
+        _isolation.detach_for_test(monkeypatch, str(path))
         wiring.reset()
         api_status.reset()
         wire.set("youtube", yt)

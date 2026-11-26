@@ -91,7 +91,9 @@
     "saved_title": "This topic is already a tab",
     "saved": "Open it in Subscriptions, or start a new topic.",
     "all_removed_title": "You dropped every video",
-    "all_removed": "Bring them back, or rephrase the topic."
+    "all_removed": "Bring them back, or rephrase the topic.",
+    "recovered_title": "Preview ready, not saved yet",
+    "recovered": "This preview was built earlier and never saved. Save it as a tab or discard it."
   },
   "footer": {
     "not_now": "Not now",

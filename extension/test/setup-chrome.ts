@@ -2,9 +2,10 @@
 // test by extension/test/setup.ts; any extension test can get the current fake with `chromeFake()`.
 //
 // Covers: storage.local (get/set/remove/clear + onChanged), runtime (id, onMessage, sendMessage, getManifest,
-// getURL, onInstalled/onStartup), alarms (create/get/getAll/clear/clearAll + onAlarm, `fire(name)`),
+// getURL, onInstalled/onStartup, setUninstallURL), alarms (create/get/getAll/clear/clearAll + onAlarm, `fire(name)`),
 // tabs (sendMessage with a configurable responder, create/remove/query/get/update + onUpdated/onRemoved),
-// scripting.executeScript (records calls). No network.
+// scripting.executeScript (records calls), commands (onCommand, getAll with `commandShortcuts`), tabs.onActivated and
+// windows.onFocusChanged. No network.
 
 type Listener<A extends unknown[]> = (...args: A) => unknown
 
@@ -55,6 +56,16 @@ export interface ChromeFake {
   /** answers `chrome.tabs.sendMessage` (default: rejects like "Receiving end does not exist") */
   tabResponder: TabResponder | null
   scriptingCalls: unknown[]
+  /** keyboard shortcut of each manifest command, as `chrome.commands.getAll` reports it ('' = none set) */
+  commandShortcuts: Record<string, string>
+  /** every `chrome.runtime.setUninstallURL` call, in order (the last one is what the browser would open) */
+  uninstallUrls: string[]
+  /** origins granted through `chrome.permissions` (optional host permissions) */
+  grantedOrigins: Set<string>
+  /** every `chrome.permissions.request` call (its `origins`), in order */
+  permissionRequests: string[][]
+  /** what the person answers to the next permission prompts (default: allow) */
+  permissionAnswer: boolean
   /** fires the `name` alarm (as Chrome would) and waits for the async listeners */
   fire(name: string): Promise<void>
   /** waits for pending promises of the microtask/macrotask queue */
@@ -67,6 +78,11 @@ export interface ChromeFake {
     startup: FakeEvent<[]>
     tabUpdated: FakeEvent<[number, chrome.tabs.OnUpdatedInfo, chrome.tabs.Tab]>
     tabRemoved: FakeEvent<[number, chrome.tabs.OnRemovedInfo]>
+    command: FakeEvent<[string, chrome.tabs.Tab | undefined]>
+    tabActivated: FakeEvent<[chrome.tabs.OnActivatedInfo]>
+    windowFocus: FakeEvent<[number]>
+    permissionsAdded: FakeEvent<[chrome.permissions.Permissions]>
+    permissionsRemoved: FakeEvent<[chrome.permissions.Permissions]>
   }
 }
 
@@ -83,6 +99,7 @@ export function createChromeFake(manifest: Record<string, unknown> = { manifest_
   const tabs = new Map<number, FakeTab>()
   const tabMessages: Array<[number, unknown]> = []
   const scriptingCalls: unknown[] = []
+  const uninstallUrls: string[] = []
   let nextTabId = 100
 
   const events: ChromeFake['events'] = {
@@ -92,8 +109,16 @@ export function createChromeFake(manifest: Record<string, unknown> = { manifest_
     installed: new FakeEvent(),
     startup: new FakeEvent(),
     tabUpdated: new FakeEvent(),
-    tabRemoved: new FakeEvent()
+    tabRemoved: new FakeEvent(),
+    command: new FakeEvent(),
+    tabActivated: new FakeEvent(),
+    windowFocus: new FakeEvent(),
+    permissionsAdded: new FakeEvent(),
+    permissionsRemoved: new FakeEvent()
   }
+  const grantedOrigins = new Set<string>()
+  const permissionRequests: string[][] = []
+  const commandShortcuts: Record<string, string> = {}
 
   const pending = new Set<Promise<unknown>>()
   const track = <T>(p: Promise<T>): Promise<T> => {
@@ -155,8 +180,14 @@ export function createChromeFake(manifest: Record<string, unknown> = { manifest_
     onMessage: events.message,
     onInstalled: events.installed,
     onStartup: events.startup,
-    /** delivers the message to the onMessage listeners (as popup/content → background) */
-    sendMessage: (message: unknown, sender: Partial<chrome.runtime.MessageSender> = {}) =>
+    setUninstallURL: async (url: string) => {
+      uninstallUrls.push(url)
+    },
+    /**
+     * delivers the message to the onMessage listeners (as popup/content → background). Without a `sender`, the message
+     * comes from the extension's own popup page, as `chrome.runtime.sendMessage` from the popup does in Chrome.
+     */
+    sendMessage: (message: unknown, sender?: Partial<chrome.runtime.MessageSender>) =>
       track(
         new Promise<unknown>((resolve) => {
           let answered = false
@@ -165,7 +196,8 @@ export function createChromeFake(manifest: Record<string, unknown> = { manifest_
             answered = true
             resolve(r)
           }
-          const fullSender = { id: FAKE_EXTENSION_ID, ...sender } as chrome.runtime.MessageSender
+          const from = sender ?? { url: `chrome-extension://${FAKE_EXTENSION_ID}/popup/index.html`, origin: `chrome-extension://${FAKE_EXTENSION_ID}` }
+          const fullSender = { id: FAKE_EXTENSION_ID, ...from } as chrome.runtime.MessageSender
           const results = events.message.emit(clone(message), fullSender, sendResponse)
           // no listener that returns `true` (async response) and no sync response → undefined
           if (!answered && !results.some((r) => r === true)) resolve(undefined)
@@ -216,7 +248,8 @@ export function createChromeFake(manifest: Record<string, unknown> = { manifest_
       return clone(t) as unknown as chrome.tabs.Tab
     },
     onUpdated: events.tabUpdated,
-    onRemoved: events.tabRemoved
+    onRemoved: events.tabRemoved,
+    onActivated: events.tabActivated
   }
 
   const scripting = {
@@ -269,10 +302,49 @@ export function createChromeFake(manifest: Record<string, unknown> = { manifest_
     }
   }
 
+  const commands = {
+    onCommand: events.command,
+    getAll: async () => {
+      const declared = Object.keys(((manifest.commands as Record<string, unknown> | undefined) ?? {}) as Record<string, unknown>)
+      const names = [...new Set([...declared, ...Object.keys(commandShortcuts)])]
+      return names.map((name) => ({ name, shortcut: commandShortcuts[name] ?? '' })) as chrome.commands.Command[]
+    }
+  }
+
+  const permissions = {
+    request: async (p: chrome.permissions.Permissions) => {
+      const origins = [...(p.origins ?? [])]
+      permissionRequests.push(origins)
+      if (!fake.permissionAnswer) return false
+      const added = origins.filter((o) => !grantedOrigins.has(o))
+      for (const o of added) grantedOrigins.add(o)
+      if (added.length) events.permissionsAdded.emit({ origins: added })
+      return true
+    },
+    // the manifest's own host_permissions are granted when the extension loads, as Chrome does; a pattern with no
+    // port (`https://host/*`) covers every port of that host (`https://host:8443/*`)
+    contains: async (p: chrome.permissions.Permissions) => {
+      const declared = Array.isArray(manifest.host_permissions) ? (manifest.host_permissions as string[]) : []
+      const held = [...grantedOrigins, ...declared]
+      const covers = (have: string, want: string) => have === want || have === want.replace(/^(https?:\/\/[^/:]+):\d+\//, '$1/')
+      return (p.origins ?? []).every((o) => held.some((h) => covers(h, o)))
+    },
+    remove: async (p: chrome.permissions.Permissions) => {
+      const gone = (p.origins ?? []).filter((o) => grantedOrigins.delete(o))
+      if (gone.length) events.permissionsRemoved.emit({ origins: gone })
+      return gone.length > 0
+    },
+    onAdded: events.permissionsAdded,
+    onRemoved: events.permissionsRemoved
+  }
+
   const fake: ChromeFake = {
     chrome: {
       storage: { local, session, onChanged: events.storageChanged },
+      permissions,
       action,
+      commands,
+      windows: { WINDOW_ID_NONE: -1, onFocusChanged: events.windowFocus },
       runtime,
       alarms: alarmsApi,
       tabs: tabsApi,
@@ -287,6 +359,11 @@ export function createChromeFake(manifest: Record<string, unknown> = { manifest_
     tabMessages,
     tabResponder: null,
     scriptingCalls,
+    commandShortcuts,
+    uninstallUrls,
+    grantedOrigins,
+    permissionRequests,
+    permissionAnswer: true,
     events,
     async fire(name: string) {
       const a = alarms.get(name)

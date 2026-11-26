@@ -3,6 +3,9 @@
 // `createRouter<ExtTabCommands>()` in the content script (background → tab). Always answers `Envelope<res>`:
 // a handler that returns `res` becomes `{ok: true, data}`; `onEnvelope` lets the handler return a ready envelope
 // (e.g. a server error passes through); an exception becomes `internal`; an unknown type becomes `not_found`.
+// Senders (plan B24): `listen()` drops other extensions; `senderPolicy` (the background passes `messageSenderAllowed`)
+// runs for every message that comes with a sender, before its handler, and a refusal answers `origin_forbidden`
+// (`reason: 'sender'`). A dispatch without a sender is the service worker calling itself.
 import type { Envelope } from '../../../shared/api-types'
 import { errorMessage, fail, isEnvelope, ok } from './envelope'
 
@@ -32,7 +35,12 @@ export interface Router<M extends MessageMap<M>> {
 
 type Entry = { wrap: boolean; fn: (payload: unknown, sender: chrome.runtime.MessageSender | null) => unknown }
 
-export function createRouter<M extends MessageMap<M>>(): Router<M> {
+export interface RouterOptions {
+  /** may `sender` send `type`? (checked before the handler; absent = every sender of this extension) */
+  senderPolicy?: (type: string, sender: chrome.runtime.MessageSender) => boolean
+}
+
+export function createRouter<M extends MessageMap<M>>(opts: RouterOptions = {}): Router<M> {
   const handlers = new Map<string, Entry>()
 
   function add(type: string, entry: Entry): void {
@@ -47,6 +55,9 @@ export function createRouter<M extends MessageMap<M>>(): Router<M> {
     const { type, payload } = message as { type: string; payload?: unknown }
     const entry = handlers.get(type)
     if (!entry) return fail('not_found', `unknown message type: ${type}`)
+    if (sender && opts.senderPolicy && !opts.senderPolicy(type, sender)) {
+      return fail('origin_forbidden', `${type}: not allowed from this sender`, { reason: 'sender' })
+    }
     try {
       const out = await entry.fn(payload ?? {}, sender)
       if (!entry.wrap) return isEnvelope(out) ? out : fail('internal', `handler for ${type} returned no envelope`)

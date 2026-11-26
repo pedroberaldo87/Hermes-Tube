@@ -5,24 +5,29 @@
 //              relation, ⭐, muted, "no video for N months"; removable chips; "N of M channels"; remembered in
 //              `ctx.storage` (they survive leaving and coming back)
 //   batch      Batch.tsx (POST /channels/batch, POST /read; undo via change_id); "Organize with Hermes"
-//   folders    Rail.tsx (filter, drop target, create/rename in place)
+//   folders    Rail.tsx (filter, drop target, create/rename in place, ⭐ — ⭐ folders first among their siblings)
+//   more       MoreMenu.tsx: one "More" menu in the header — History (dialog `history`), Export / Import backup
+//   live       what the browser changes shows up within 10 s while the window is visible (lib/live)
 // Filtering and sorting happen on the client: the route returns everything at once (up to 2000 per page, 37 ms for 400 channels) and
-// the contract has no sorting. History and "create tab" live in pages/manage/history; unsubscribing belongs to Cleanup (never here).
+// the contract has no sorting. The history is its own dialog (dialogs/history); unsubscribing belongs to Cleanup (never here).
 // Rules: only lib/, components/ and shared/ (no other screen/dialog imported). Text through useT('manage').
 import { Button, Codicon, host, useQuery } from '@hermes/plugin-sdk'
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChannelRow, Folder, Tag } from '../../../shared/api-types'
 import { Banner, EmptyView, ErrorView, FilterBar, PageFrame, SectionFrame, useFormatCount } from '../../components'
+import { useDemoLoaded, withDemoNotice } from '../../components/welcome'
 import { maybePluginContext } from '../../lib/ctx'
 import { openDialog } from '../../lib/dialogs'
 import { pickExtNotice, useNeverPaired } from '../../lib/ext-notice'
 import { useT } from '../../lib/i18n'
+import { useLibraryLive } from '../../lib/live'
 import { showSection } from '../../lib/nav'
 import { TubeApiError, restCall, restQueryKey, useRest } from '../../lib/rest'
 import { useStatus } from '../../lib/status'
 import { CLASS_PREFIX, cx } from '../../lib/style'
 import { BatchBar } from './Batch'
 import { type Plural, useManageActions } from './actions'
+import { ManageMore } from './MoreMenu'
 import {
   ALL_COLUMNS,
   type ChipFilter,
@@ -150,28 +155,32 @@ export function ManageView({ initial }: { initial?: ManageSeed }) {
   // screen break in the real app ("folders.map is not a function") as soon as the pane loaded first.
   const foldersQ = useRest('GET /folders', {})
   const tagsQ = useRest('GET /tags', {})
+  useLibraryLive()
   const status = useStatus().data
   const browserOnline = (status?.devices_online ?? 0) > 0
   const neverPaired = useNeverPaired()
-
-  const folders = useMemo<Folder[]>(() => foldersQ.data?.items ?? [], [foldersQ.data])
-  const tags = useMemo<Tag[]>(() => tagsQ.data?.items ?? [], [tagsQ.data])
-  const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders])
-  const folderNames = useMemo(() => new Map(folders.map((f) => [f.id, f.name])), [folders])
-  const tagMap = useMemo(() => new Map(tags.map((x) => [x.id, x])), [tags])
-  const tagNames = useMemo(() => new Map(tags.map((x) => [x.id, x.name])), [tags])
-  const tree = useMemo(() => folderTree(folders), [folders])
+  const demoLoaded = useDemoLoaded()
 
   // ------------------------------------------------------------ actions (optimistic layer)
   const byIdRef = useRef(new Map<string, ChannelRow>())
+  const namesRef = useRef<{ folders: Map<string, string>; tags: Map<string, string> }>({ folders: new Map(), tags: new Map() })
   const actions = useManageActions({
     t,
     tc,
     plural,
     current: (id) => byIdRef.current.get(id),
-    folderName: (id) => (id ? (folderNames.get(id) ?? '') : t('no_folder')),
-    tagName: (id) => tagNames.get(id) ?? ''
+    folderName: (id) => (id ? (namesRef.current.folders.get(id) ?? '') : t('no_folder')),
+    tagName: (id) => namesRef.current.tags.get(id) ?? ''
   })
+
+  const folders = useMemo<Folder[]>(() => actions.folderView(foldersQ.data?.items ?? []), [foldersQ.data, actions.folderView])
+  const tags = useMemo<Tag[]>(() => tagsQ.data?.items ?? [], [tagsQ.data])
+  const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders])
+  const folderNames = useMemo(() => new Map(folders.map((f) => [f.id, f.name])), [folders])
+  const tagMap = useMemo(() => new Map(tags.map((x) => [x.id, x])), [tags])
+  const tagNames = useMemo(() => new Map(tags.map((x) => [x.id, x.name])), [tags])
+  namesRef.current = { folders: folderNames, tags: tagNames }
+  const tree = useMemo(() => folderTree(folders), [folders])
 
   const allRows = useMemo(() => (channelsQ.data ?? []).map(actions.view), [channelsQ.data, actions.view])
   const byId = useMemo(() => new Map(allRows.map((r) => [r.channel.id, r])), [allRows])
@@ -453,7 +462,9 @@ export function ManageView({ initial }: { initial?: ManageSeed }) {
   const followed = allRows.filter((r) => r.channel.relation === 'followed').length
 
   // the browser-extension notice (same rule as Subscriptions and Cleanup): never paired → Connect; paired but
-  // offline while there are subscribed channels → Reconnect. Both open the Welcome dialog on the pairing step.
+  // offline while there are subscribed channels → Reconnect. Both open the Welcome dialog on the pairing step. (An older
+  // extension in a recent browser: the update strip above every tab, components/ext-update.tsx.)
+  // With the demo loaded, its notice ("Clear the demo", asks first) sits on top of it.
   const extNotice = pickExtNotice({ status, neverPaired, needed: subscribed > 0 })
   const banner =
     extNotice === 'ext_not_paired' ? (
@@ -539,6 +550,7 @@ export function ManageView({ initial }: { initial?: ManageSeed }) {
             onDropTo={onDropTo}
             onCreate={(name) => void actions.createFolder(name, true)}
             onRename={(id, name) => void actions.renameFolder(id, name)}
+            onFavorite={(folder) => void actions.setFolderFavorite(folder, folder.favorite !== true)}
           />
         )}
         <div className={cx('mmain')}>
@@ -605,16 +617,21 @@ export function ManageView({ initial }: { initial?: ManageSeed }) {
               <Codicon name={browserOnline ? 'check' : 'plug'} size={14} />
               <span>{t(browserOnline ? 'actions.connected' : 'actions.connect')}</span>
             </Button>
-            {!data || hasChannels ? (
-              <Button size="sm" onClick={() => openDialog('organize')}>
-                <Codicon name="sparkle" size={14} />
-                <span>{t('actions.organize')}</span>
-              </Button>
-            ) : null}
+            {/* the menu wraps with the button before it: never alone on a second row (360 px) */}
+            <span className={cx('page-actions-tail')}>
+              {!data || hasChannels ? (
+                <Button size="sm" onClick={() => openDialog('organize')}>
+                  <Codicon name="sparkle" size={14} />
+                  <span>{t('actions.organize')}</span>
+                </Button>
+              ) : null}
+              <ManageMore />
+            </span>
           </>
         }
         toolbar={toolbar}
-        banner={banner}
+        banner={withDemoNotice(demoLoaded, banner)}
+        fill={data ? hasChannels : !channelsQ.error}
       >
         {body}
       </PageFrame>

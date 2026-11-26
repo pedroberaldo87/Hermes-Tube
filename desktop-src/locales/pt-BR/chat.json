@@ -25,10 +25,6 @@
   "mascot": {
     "published": "⭐ {channel}: {title}",
     "published_untitled": "⭐ {channel} acabou de postar um vídeo",
-    "more": "⭐ Mais {count} favoritos postaram vídeos novos",
-    "setting": {
-      "title": "Mascote avisa dos favoritos",
-      "description": "Um recado curto do mascote quando um canal ⭐ posta, no máximo uma vez por canal por dia."
-    }
+    "more": "⭐ Mais {count} favoritos postaram vídeos novos"
   }
 }

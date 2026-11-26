@@ -26,12 +26,15 @@ from tube_pkg import wiring
 from tube_pkg.api import pair as api_pair
 from tube_pkg.core import db as core_db
 from tube_pkg.core import devices as DV
+from tube_pkg.core import secure_channel as sc
 from tube_pkg.ext import _mount, _server
 from tube_pkg.ext import pair as ext_pair
 from tube_pkg.ext import proof as PR
 
+ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
 PORT = 47616
+AUTHORITY = f"127.0.0.1:{PORT}"
 
 
 @pytest.fixture(autouse=True)
@@ -53,8 +56,12 @@ def auth(rdb: Any, clock: FakeClock) -> DV.DeviceAuthImpl:
     return DV.build(db=rdb, settings=FakeSettings(), clock=clock)
 
 
-def _q(port: int = PORT) -> dict[str, str]:
-    return {_mount.ORIGIN_QUERY_KEY: ORIGIN, _mount.PORT_QUERY_KEY: str(port)}
+def _q(port: int = PORT, peer: str = "127.0.0.1") -> dict[str, str]:
+    return {
+        _mount.ORIGIN_QUERY_KEY: ORIGIN,
+        _mount.PORT_QUERY_KEY: str(port),
+        _mount.PEER_QUERY_KEY: peer,
+    }
 
 
 def _round1(auth: Any, code: str, port: int = PORT, server_port: int | None = None) -> Any:
@@ -113,19 +120,23 @@ def test_known_answer_vector_matches_the_extension() -> None:
     y = pow(PR.G, b, PR.P) * pow(PR.N, w, PR.P) % PR.P
     k = pow(y * pow(PR.N, PR.Q - w, PR.P) % PR.P, a, PR.P)
     assert k == pow(x * pow(PR.M, PR.Q - w, PR.P) % PR.P, b, PR.P)
-    key = PR.session_key(PORT, x, y, k)
+    key = PR.session_key(AUTHORITY, x, y, k)
     assert hashlib.sha256(PR.to_hex(x).encode()).hexdigest()[:16] == "ecfcb15587aa5d5d"
     assert hashlib.sha256(PR.to_hex(y).encode()).hexdigest()[:16] == "91b5d9eb3a51733c"
     assert PR.confirm(key, "server")[:16] == "1e2ed59761ffcc92"
     assert PR.confirm(key, "client")[:16] == "53ee2422b94d6c44"
-    th = hashlib.sha256(b"tok_test").hexdigest()
-    assert PR.server_proof(th, "ab" * 16, PORT)[:16] == "2cf5ecdbc3f73a6a"
+    vectors = json.loads((ROOT / "contract/vectors/channel-v2.json").read_text("utf-8"))
+    proof = vectors["proof"]
+    th = vectors["ikm"]
+    args = (th, proof["client_nonce"], proof["port"])
+    assert PR.server_proof(*args, proof["channel_nonce"]) == proof["value"]
+    assert PR.server_proof(*args) == proof["value_without_channel"]
 
 
 @pytest.mark.parametrize("bad", ["", "1", "0" * 512, PR.to_hex(1), PR.to_hex(PR.P - 1), "z" * 512])
 def test_elements_outside_the_subgroup_are_refused(bad: str) -> None:
     assert PR.parse_element(bad) is None
-    assert PR.server_round("123456", bad, PORT) is None
+    assert PR.server_round("123456", bad, AUTHORITY) is None
 
 
 def test_non_residue_is_refused() -> None:
@@ -152,7 +163,7 @@ def test_pake_pairing_never_sends_the_code_and_pins_the_origin(auth: Any) -> Non
     pake = env["data"]["pake"]
     assert set(pake) == {"session", "y", "confirm", "remaining"}
     assert pake["remaining"] == 4
-    key = PR.client_finish(code, a, x, pake["y"], PORT)
+    key = PR.client_finish(code, a, x, pake["y"], AUTHORITY)
     assert key is not None and PR.same(pake["confirm"], PR.confirm(key, "server"))
     body = {
         "name": "Chrome",
@@ -161,7 +172,10 @@ def test_pake_pairing_never_sends_the_code_and_pins_the_origin(auth: Any) -> Non
     env = ext_pair.pair_complete(None, body, _q(), devices=auth)
     assert env["ok"] is True, env
     assert env["data"]["device"]["origin"] == ORIGIN
-    assert auth.verify(env["data"]["token"]).id == env["data"]["device"]["id"]
+    assert "token" not in env["data"]
+    device_id = env["data"]["device"]["id"]
+    token = sc.open_token(key, env["data"]["sealed_token"], device_id)
+    assert auth.verify(token).id == device_id
     assert auth.pairing_open() is False
     # the session is single use
     env = ext_pair.pair_complete(None, body, _q(), devices=auth)
@@ -173,7 +187,7 @@ def test_an_impostor_without_the_code_cannot_confirm(auth: Any) -> None:
     code = auth.start_pairing().code
     wrong = f"{(int(code) + 7) % 1_000_000:06d}"
     a, x, env = _round1(auth, wrong)
-    key = PR.client_finish(wrong, a, x, env["data"]["pake"]["y"], PORT)
+    key = PR.client_finish(wrong, a, x, env["data"]["pake"]["y"], AUTHORITY)
     assert key is not None
     assert not PR.same(env["data"]["pake"]["confirm"], PR.confirm(key, "server"))
 
@@ -181,7 +195,7 @@ def test_an_impostor_without_the_code_cannot_confirm(auth: Any) -> None:
 def test_relay_to_the_real_server_on_another_port_does_not_confirm(auth: Any) -> None:
     code = auth.start_pairing().code
     a, x, env = _round1(auth, code, port=PORT, server_port=PORT + 3)
-    key = PR.client_finish(code, a, x, env["data"]["pake"]["y"], PORT)
+    key = PR.client_finish(code, a, x, env["data"]["pake"]["y"], AUTHORITY)
     assert key is not None
     assert not PR.same(env["data"]["pake"]["confirm"], PR.confirm(key, "server"))
 
@@ -214,7 +228,7 @@ def test_a_wrong_client_confirmation_spends_an_attempt(auth: Any) -> None:
 def test_success_resets_the_attempts(auth: Any) -> None:
     code = auth.start_pairing().code
     a, x, env = _round1(auth, code)
-    key = PR.client_finish(code, a, x, env["data"]["pake"]["y"], PORT)
+    key = PR.client_finish(code, a, x, env["data"]["pake"]["y"], AUTHORITY)
     assert key is not None
     body = {
         "name": "C",
@@ -228,7 +242,7 @@ def test_success_resets_the_attempts(auth: Any) -> None:
 def test_a_new_code_between_the_rounds_ends_the_session(auth: Any) -> None:
     code = auth.start_pairing().code
     a, x, env = _round1(auth, code)
-    key = PR.client_finish(code, a, x, env["data"]["pake"]["y"], PORT)
+    key = PR.client_finish(code, a, x, env["data"]["pake"]["y"], AUTHORITY)
     assert key is not None
     auth.start_pairing()
     body = {
@@ -356,7 +370,7 @@ def test_end_to_end_pake_and_health_proof(live: tuple[int, str], auth: Any) -> N
     )
     assert status == 200, env
     pake = env["data"]["pake"]
-    key = PR.client_finish(code, a, x, pake["y"], port)
+    key = PR.client_finish(code, a, x, pake["y"], f"127.0.0.1:{port}")
     assert key is not None and PR.same(pake["confirm"], PR.confirm(key, "server"))
     status, env = _call(
         port,
@@ -368,17 +382,22 @@ def test_end_to_end_pake_and_health_proof(live: tuple[int, str], auth: Any) -> N
         },
     )
     assert status == 200, env
-    token, device_id = env["data"]["token"], env["data"]["device"]["id"]
+    device_id = env["data"]["device"]["id"]
+    assert "token" not in env["data"]
+    token = sc.open_token(key, env["data"]["sealed_token"], device_id)
 
     nonce = "ab" * 16
     status, health = _call(port, "GET", f"/health?device={device_id}&nonce={nonce}", origin=None)
     assert status == 200
+    session = health["data"]["channel"]["nonce"]
     th = hashlib.sha256(token.encode()).hexdigest()
     want = hmac.new(
-        th.encode(), f"hermestube-server-v1|{nonce}|{port}".encode(), hashlib.sha256
+        th.encode(), f"hermestube-server-v2|{nonce}|{port}|{session}".encode(), hashlib.sha256
     ).hexdigest()
     assert health["data"]["proof"] == want
-    assert set(health["data"]) == {"service", "instance", "pairing_open", "proof"}
+    assert set(health["data"]) == {"service", "instance", "pairing_open", "proof", "channel"}
+    assert health["data"]["channel"] == {"v": 2, "nonce": session}
+    assert sc.valid_session(session)
     # no proof: unknown device, bad nonce, no parameters, revoked device
     for q in (f"device=dev_nobody&nonce={nonce}", f"device={device_id}&nonce=xyz", ""):
         status, h = _call(port, "GET", f"/health?{q}" if q else "/health", origin=None)

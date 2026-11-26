@@ -1,12 +1,14 @@
 // Path 3 — demo mode: one click loads it (POST /demo/load, no network) and immediately asks for the RSS
 // (POST /refresh force); progress follows the videos arriving (GET /status every 2 s) and, once there are channels in the list,
 // it closes by itself. While loading there is no destructive action (only "see my subscriptions"); "Clear demo"
-// shows up once it is ready or already loaded (POST /demo/clear removes only `source=demo`); clearing is optimistic and
-// "load again" is the undo.
+// shows up once it is ready or already loaded (POST /demo/clear removes only `source=demo`). "Clear" first opens the
+// review card (DemoClearReview, the same one as the demo notice on Subscriptions and Manage); only its confirming click
+// clears. Clearing is optimistic and "load again" is the undo.
 import { Button } from '@hermes/plugin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DataReport, StatusResponse } from '../../../shared/api-types'
 import { Banner, EmptyView, Stack, type Step, StepProgress, StepProgressSkeleton, useUiLocale } from '../../components'
+import { DemoClearReview } from '../../components/welcome'
 import { useT } from '../../lib/i18n'
 import { invalidateRest, restCall, useRest } from '../../lib/rest'
 import { cx } from '../../lib/style'
@@ -42,6 +44,8 @@ export function DemoPanel({ seed, autoLoad, onFinish, onDirty }: DemoPanelProps)
   const plural = usePlural()
   const visible = useWindowVisible()
   const [state, setState] = useState<DemoState>(seed ?? { phase: 'checking' })
+  // "Clear the demo" was clicked: the review card is open (nothing cleared yet)
+  const [reviewing, setReviewing] = useState(false)
   const { phase } = state
   const live = phase === 'arriving'
 
@@ -64,8 +68,15 @@ export function DemoPanel({ seed, autoLoad, onFinish, onDirty }: DemoPanelProps)
     )
   }, [onDirty, uiLocale])
 
+  // "Try again" after a failed clear reopens the review card; only its confirming click clears
+  const retryClear = () => {
+    setState((s) => ({ ...s, failed: undefined }))
+    setReviewing(true)
+  }
+
   const clear = () => {
     const before = state
+    setReviewing(false)
     setState({ phase: 'cleared' })
     restCall('POST /demo/clear').then(
       () => {
@@ -135,7 +146,7 @@ export function DemoPanel({ seed, autoLoad, onFinish, onDirty }: DemoPanelProps)
   const progress = phase === 'loading' || phase === 'arriving' || phase === 'ready'
   const rssDown = progress && data?.rss_down_since != null
   const clearButton = (
-    <Button variant="outline" size="sm" data-part="demo-clear" onClick={clear}>
+    <Button variant="outline" size="sm" data-part="demo-clear" onClick={() => setReviewing(true)}>
       {t('demo.clear')}
     </Button>
   )
@@ -144,7 +155,7 @@ export function DemoPanel({ seed, autoLoad, onFinish, onDirty }: DemoPanelProps)
     <div data-part="demo" data-phase={phase}>
       <Stack gap={5}>
         {state.failed === 'clear' ? (
-          <Banner tone="error" action={{ label: tc('retry'), onClick: clear }}>
+          <Banner tone="error" action={{ label: tc('retry'), onClick: retryClear }}>
             {t('demo.errors.clear')}
           </Banner>
         ) : null}
@@ -169,7 +180,11 @@ export function DemoPanel({ seed, autoLoad, onFinish, onDirty }: DemoPanelProps)
           </Stack>
         ) : null}
 
-        {phase === 'loaded' ? (
+        {reviewing && (phase === 'loaded' || phase === 'ready') ? (
+          <DemoClearReview onConfirm={clear} onCancel={() => setReviewing(false)} />
+        ) : null}
+
+        {phase === 'loaded' && !reviewing ? (
           <EmptyView
             compact
             icon="beaker"
@@ -208,7 +223,8 @@ export function DemoPanel({ seed, autoLoad, onFinish, onDirty }: DemoPanelProps)
             </Button>
           </Stack>
         ) : null}
-        {phase === 'ready' ? (
+        {/* while the review card is open the dialog does not close by itself */}
+        {phase === 'ready' && !reviewing ? (
           <Stack gap={3}>
             <Stack direction="row" justify="end">
               {clearButton}

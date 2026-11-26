@@ -5,8 +5,11 @@
   ``set_state``/``change`` return how many videos changed.
 - ``actor=user`` or ``hermes`` writes **one** ``video_state`` history entry per call
   (``UndoVideoState`` with the previous state of the changed videos only), with the right actor;
-  the extension and routines do not write history.
-- ``apply_undo`` writes straight to the table and never calls ``ChangeLog.record``.
+  the extension and routines do not write history, except when the caller asks for it
+  (``record=True``: the browser bar's clicks, ``actor=extension``).
+- ``apply_undo`` writes straight to the table and never calls ``ChangeLog.record``. It also
+  undoes ``playlist_add`` (local playlists are per-video lists, like "Watch later"), through the
+  playlist service on the same database.
 - ``reaction=down`` is read by ``Themes`` as a negative example for the next curation.
 
 No network and no thread.
@@ -18,6 +21,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from tube_pkg.core import dedup
+from tube_pkg.core import playlists as core_playlists
 from tube_pkg.core import types as T
 
 _CHUNK = 500
@@ -171,10 +175,12 @@ class VideoStateService:
         state: Any = T.UNSET,
         reaction: Any = T.UNSET,
         actor: T.Actor = T.Actor.user,
+        record: bool | None = None,
     ) -> int:
         """Change state and/or reaction of several videos in one transaction (``UNSET`` = leave
-        as is; ``reaction=None`` clears). One history entry (``actor=user|hermes``). Returns how
-        many videos changed. Backs ``POST /videos/state`` and ``POST /ext/videos/state``."""
+        as is; ``reaction=None`` clears). One history entry (``actor=user|hermes``, or any actor
+        with ``record=True``; ``record=False`` writes none). Returns how many videos changed.
+        Backs ``POST /videos/state`` and ``POST /ext/videos/state``."""
         ids = clean_video_ids(video_ids)
         new_state = None if state is T.UNSET else parse_state(state)
         new_reaction = T.UNSET if reaction is T.UNSET else parse_reaction(reaction)
@@ -208,7 +214,7 @@ class VideoStateService:
             if not writes:
                 return 0
             self.db.executemany(_UPSERT, writes)
-            if actor in HISTORY_ACTORS:
+            if (actor in HISTORY_ACTORS) if record is None else record:
                 payload: dict[str, Any] = {
                     "label": _label(len(writes), new_state, new_reaction),
                     "count": len(writes),
@@ -236,6 +242,9 @@ class VideoStateService:
     # ------------------------------------------------------------------ undo
 
     def apply_undo(self, change: T.ChangeRecord) -> None:
+        if change.action is T.ChangeAction.playlist_add:
+            core_playlists.build(db=self.db, clock=self.clock).apply_undo(change)
+            return
         undo = change.undo
         if change.action is not T.ChangeAction.video_state or not isinstance(
             undo, T.UndoVideoState

@@ -1,5 +1,5 @@
 name: hermes-tube
-version: 0.1.0
+version: 0.2.2
 manifest_version: 2
 description: "Take back control of what you watch: HermesTube brings your YouTube subscriptions into Hermes, in folders, tags and tabs you set up, with topic tabs your Hermes model builds. Nothing is unsubscribed without your click."
 author: "Pedro Beraldo"
@@ -34,9 +34,14 @@ config_schema:
     type: int
     default: 30
     label: "Keep ex-subscriptions (days)"
-    description: "How long cancelled channels stay in Ex-subscriptions before being ignored."
+    description: "How long cancelled channels stay in Ex-subscriptions before being ignored. Applied by the daily maintenance job that /tube routines installs with the routines; without it, they stay."
   theme_refresh_days:
     type: int
     default: 7
     label: "Topic tabs refresh (days)"
     description: "Saved with each new topic tab and shown in its preview. This version does not refresh topic tabs on its own yet: refresh one by hand to search YouTube again."
+  mascot_favorites:
+    type: bool
+    default: true
+    label: "Mascot announces favorites"
+    description: "The mascot shows a short note when a favorite channel posts a new video."

@@ -64,7 +64,8 @@
     "new": "New folder",
     "placeholder": "Folder name",
     "rename": "Rename {name}",
-    "drop": "Drop to move here"
+    "drop": "Drop to move here",
+    "favorite": "Favorite: {name}"
   },
   "picker": {
     "filter": "Type to filter",
@@ -121,7 +122,9 @@
     "undo": "Undo",
     "undone": "Undone",
     "undo_failed": "Couldn't undo: {error}",
-    "failed": "Couldn't save: {error}"
+    "failed": "Couldn't save: {error}",
+    "folder_favorite_on": "Folder “{name}” added to favorites",
+    "folder_favorite_off": "Folder “{name}” removed from favorites"
   },
   "row_error": "Not saved: {error}",
   "banner": {
@@ -150,5 +153,44 @@
     "connect_hint": "Connect a browser or add a channel",
     "connected": "Browser connected",
     "connected_hint": "See connected browsers or add a channel"
+  },
+  "more": {
+    "label": "More actions",
+    "history": "History",
+    "export": "Export backup",
+    "import": "Import backup…"
+  },
+  "backup": {
+    "title": "Import a backup",
+    "exported": "Choose where to save {file}",
+    "exporting": "Exporting the backup…",
+    "export_failed": "Couldn't export the backup: {error}",
+    "confirm_title": "Import this backup?",
+    "contents": "{channels} channels, {folders} folders, {tabs} tabs",
+    "effect_merge": "Adds what is missing",
+    "effect_existing": "Channels, folders and tabs you already have stay as they are",
+    "effect_videos": "Video states from the backup (watched, later, archived) come in for videos that have none here yet",
+    "effect_keep": "Nothing here is deleted",
+    "effect_queue": "No channel is unsubscribed or queued for unsubscribing",
+    "confirm": "Import",
+    "importing": "Importing…",
+    "cancel": "Not now",
+    "done_title": "Backup imported",
+    "done_desc": "This is what came in from the file.",
+    "report": {
+      "channels": "Channels",
+      "folders": "Folders",
+      "tags": "Tags",
+      "tabs": "Tabs",
+      "videos": "Videos",
+      "skipped": "Skipped"
+    },
+    "warnings": "Notes",
+    "close": "Done",
+    "import_failed": "Couldn't import the backup: {error}",
+    "error_too_big": "This file is larger than {max}. Pick a HermesTube backup file.",
+    "error_unreadable": "Couldn't read this file. Pick a HermesTube backup file (.json).",
+    "error_not_backup": "This file is not a HermesTube backup.",
+    "error_newer": "This backup comes from a newer version of HermesTube. Update HermesTube, then import it."
   }
 }

@@ -1,7 +1,7 @@
 // The extension's service worker in the harness: find it, evaluate, stop it through CDP and wait for it to restart.
 // Measured: `ServiceWorker.stopAllWorkers` stops the SW; `chrome.alarms` wakes it up again (Playwright's `close`
 // event may not fire — the proof is the new request on the server / a different `bootAt`).
-import type { BrowserContext, Worker } from '@playwright/test'
+import type { BrowserContext, Page, Worker } from '@playwright/test'
 
 export async function extensionServiceWorker(context: BrowserContext, timeout = 15_000): Promise<Worker> {
   const isOurs = (w: Worker) => w.url().startsWith('chrome-extension://') && w.url().endsWith('/background.js')
@@ -77,6 +77,45 @@ export async function monitorServiceWorker(context: BrowserContext, extensionId:
       await page.close().catch(() => undefined)
     }
   }
+}
+
+/**
+ * Reloads the extension as a person does: opens chrome://extensions in a new tab (the YouTube tabs go to the
+ * background), turns on Developer mode if needed and clicks Reload on the extension's card (open Shadow DOM, which
+ * Playwright's CSS locators pierce). The extensions tab stays in front; the caller goes back to its page with
+ * `page.bringToFront()`. Returns the new service worker (the first one that started after the click) and the click time.
+ * Measured (Chrome for Testing 1248, headless): `chrome.runtime.reload()` from the service worker unloads the
+ * extension and never loads it back, so it cannot stand in for the button here; the button works.
+ * Measured too: `evaluate` on a `Worker` whose service worker was stopped hangs for ~28 s, so every read here has
+ * a short time limit (a hang would delay the click, not the extension).
+ */
+export async function reloadExtensionFromExtensionsPage(
+  context: BrowserContext,
+  sw: Worker,
+  timeout = 30_000
+): Promise<{ worker: Worker; extensionsPage: Page; clickedAt: number }> {
+  const bootOf = (w: Worker): Promise<number | null> =>
+    Promise.race([
+      w.evaluate(() => (globalThis as unknown as SwScope).__tubeDebug.bootAt).catch(() => null),
+      new Promise<null>((r) => setTimeout(() => r(null), 1000))
+    ])
+  const id = extensionIdOf(sw)
+  const extensionsPage = await context.newPage()
+  await extensionsPage.goto('chrome://extensions')
+  const devMode = extensionsPage.locator('extensions-toolbar #devMode')
+  if ((await devMode.getAttribute('aria-pressed')) !== 'true') await devMode.click()
+  const clickedAt = Date.now()
+  await extensionsPage.locator(`extensions-item#${id} #dev-reload-button`).click()
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    for (const w of context.serviceWorkers()) {
+      if (!w.url().endsWith('/background.js')) continue
+      const boot = await bootOf(w)
+      if (boot !== null && boot >= clickedAt) return { worker: w, extensionsPage, clickedAt }
+    }
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  throw new Error('reloadExtensionFromExtensionsPage: no new service worker in time')
 }
 
 /**

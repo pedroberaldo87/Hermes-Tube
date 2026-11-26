@@ -175,7 +175,10 @@ def make(
     up: bool = True,
     youtube: Any = None,
     fake_time: bool = True,
+    proof: bool = True,
 ) -> tuple[Any, FakeTime, Any]:
+    """*proof*: an extension that executes searches has polled ``GET /ext/search-jobs`` (idle),
+    so the broker waits for it (see ``tests/test_search_wait_proof.py`` for the other case)."""
     yt = youtube if youtube is not None else SlowYouTube()
     ft = FakeTime(clock)
     kwargs: dict[str, Any] = {}
@@ -190,6 +193,8 @@ def make(
         clock=clock,
         **kwargs,
     )
+    if proof:
+        assert searcher.claim("dev_probe") == []
     return searcher, ft, yt
 
 
@@ -510,7 +515,7 @@ def test_two_devices_racing_on_separate_connections(db: Any, clock: FakeClock) -
     barrier = threading.Barrier(4)
 
     def device(i: int) -> None:
-        mine, _, _ = make(conns[i], clock)
+        mine, _, _ = make(conns[i], clock, proof=False)  # the jobs are already pending
         barrier.wait()
         for _ in range(20):
             got[f"dev_{i}"].extend(j.id for j in mine.claim(f"dev_{i}", limit=3))

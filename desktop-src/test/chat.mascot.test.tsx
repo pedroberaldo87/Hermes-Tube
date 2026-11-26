@@ -1,17 +1,16 @@
 // Mascot: a bubble when a ⭐ channel publishes (from `fav_new` in `/status`), at most one per channel per
 // day (remembered in `ctx.storage`, survives a reload), never on the first read of a new device,
-// text through i18n (EN and PT-BR), can be turned off (preference + optional backend field) and short (≤ 120).
+// text through i18n (EN and PT-BR), can be turned off (the `mascot_favorites` option in `/status`) and short (≤ 120).
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FavNew, StatusResponse } from '../../shared/api-types'
 import { PLUGIN_ID } from '../../shared/ids'
 import { mascotLines } from '../chat'
-import { MASCOT_KEYS, MascotSettings, isMascotEnabled, setMascotEnabled } from '../chat/mascot'
 import enChat from '../locales/en/chat.json'
 import ptChat from '../locales/pt-BR/chat.json'
 import { setPluginContext } from '../lib/ctx'
-import { interpolate, registerLocales } from '../lib/i18n'
-import { click, render } from './render'
+import { interpolate } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { createMockCtx, sdkMock } from './sdk-mock'
 
 type Tree = { [k: string]: Tree | string }
@@ -131,31 +130,11 @@ describe('mascotLines', () => {
     expect(line.text).toBe(pt('mascot.published', { channel: 'Canal', title: 'Título' }))
   })
 
-  it('turned off (preference): does not speak, but keeps learning (turning it back on does not dump the backlog)', () => {
+  it('turned off (`mascot_favorites: false` in /status): does not speak, but keeps learning (turning it back on does not dump the backlog)', () => {
+    const off = (...favs: FavNew[]) => ({ ...status(...favs), mascot_favorites: false }) as StatusResponse
     mascotLines(null, status(fav('UC1', 'v1')))
-    setMascotEnabled(false)
-    expect(handle.storage.get(MASCOT_KEYS.enabled)).toBe(false)
-    expect(mascotLines(status(fav('UC1', 'v1')), status(fav('UC1', 'v2')))).toEqual([])
-    setMascotEnabled(true)
-    expect(mascotLines(status(fav('UC1', 'v2')), status(fav('UC1', 'v2')))).toEqual([])
+    expect(mascotLines(status(fav('UC1', 'v1')), off(fav('UC1', 'v2')))).toEqual([])
+    expect(mascotLines(off(fav('UC1', 'v2')), status(fav('UC1', 'v2')))).toEqual([])
     expect(mascotLines(status(fav('UC1', 'v2')), status(fav('UC1', 'v3')))).toHaveLength(1)
-  })
-
-  it('turned off by the backend (optional `mascot_favorites: false` field in /status) wins over the preference', () => {
-    mascotLines(null, status(fav('UC1', 'v1')))
-    const off = { ...status(fav('UC1', 'v2')), mascot_favorites: false } as StatusResponse
-    expect(mascotLines(status(fav('UC1', 'v1')), off)).toEqual([])
-  })
-})
-
-describe('MascotSettings', () => {
-  it('switch turns it on/off and saves the preference; texts in the app language', () => {
-    const view = render(<MascotSettings />)
-    const sw = view.container.querySelector<HTMLInputElement>('[role="switch"]')!
-    expect(sw.checked).toBe(true)
-    expect(view.container.textContent).toContain(en('mascot.setting.title'))
-    click(sw)
-    expect(isMascotEnabled()).toBe(false)
-    expect(view.container.querySelector<HTMLInputElement>('[role="switch"]')!.checked).toBe(false)
   })
 })

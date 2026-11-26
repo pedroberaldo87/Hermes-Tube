@@ -81,3 +81,45 @@ export const OffIcon = (): JSX.Element =>
 
 export const ViaIcon = (): JSX.Element =>
   svg(<path d="M3.75 7.25c0-1.1.9-2 2-2h3.6l2 2.25h6.9c1.1 0 2 .9 2 2v7.25c0 1.1-.9 2-2 2H5.75c-1.1 0-2-.9-2-2z" {...stroke} />, 14)
+
+/** Edit mode: move a folder one place up or down. */
+export const UpIcon = (): JSX.Element => svg(<path d="M12 18.5V6M6.5 11.5 12 6l5.5 5.5" {...stroke} />, 16)
+export const DownIcon = (): JSX.Element => svg(<path d="M12 5.5V18M6.5 12.5 12 18l5.5-5.5" {...stroke} />, 16)
+
+/** Edit mode: what can be dragged (six dots). */
+export const GripIcon = (): JSX.Element =>
+  svg(
+    [
+      <circle key="a" cx="9" cy="7" r="1.25" fill="currentColor" />,
+      <circle key="b" cx="15" cy="7" r="1.25" fill="currentColor" />,
+      <circle key="c" cx="9" cy="12" r="1.25" fill="currentColor" />,
+      <circle key="d" cx="15" cy="12" r="1.25" fill="currentColor" />,
+      <circle key="e" cx="9" cy="17" r="1.25" fill="currentColor" />,
+      <circle key="f" cx="15" cy="17" r="1.25" fill="currentColor" />
+    ],
+    16
+  )
+
+/** "Add to playlist": a list with a plus. */
+export const PlaylistAddIcon = (): JSX.Element => svg(<path d="M4 7h11M4 12h11M4 17h7M18 14v6M15 17h6" {...stroke} />, 18)
+
+/** "Follow in HermesTube": a plus. */
+export const PlusIcon = (): JSX.Element => svg(<path d="M12 5.5v13M5.5 12h13" {...stroke} />, 18)
+
+/** The header's Edit button when there is no room for its label: a pencil. */
+export const EditIcon = (): JSX.Element =>
+  svg([<path key="a" d="M5 19l.9-3.9L15.6 5.4a2 2 0 0 1 2.9 0l.1.1a2 2 0 0 1 0 2.9L8.9 18.1z" {...stroke} />, <path key="b" d="M13.75 7.25l3 3" {...stroke} />])
+
+/** Bar settings: a small gear. */
+export const GearIcon = (): JSX.Element =>
+  svg(
+    [
+      <circle key="a" cx="12" cy="12" r="2.75" {...stroke} />,
+      <path
+        key="b"
+        d="M12 3.75l1.4 2.1 2.45-.6.6 2.45 2.1 1.4-1.1 2.3.6 2.45-2.45.6-1.4 2.1-2.2-1.15-2.3 1.1-1.4-2.1-2.45-.6.6-2.45-1.1-2.25 2.1-1.4.6-2.45 2.45.6z"
+        {...stroke}
+      />
+    ],
+    20
+  )

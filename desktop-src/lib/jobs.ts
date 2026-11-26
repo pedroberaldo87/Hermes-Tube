@@ -147,14 +147,16 @@ export function jobError(job: Pick<Job, 'error'>): ApiError {
 
 // ------------------------------------------------------------------ clock
 
-/** `Date.now()`, refreshed every `ms` while `enabled` (elapsed time on screen). */
+/**
+ * `Date.now()`, refreshed every `ms` while `enabled` (elapsed time, countdowns, relative times on screen). The interval
+ * is the ctx's (cleared on unmount and on unload, plan A12); before register nothing ticks.
+ */
 export function useNowTicker(enabled: boolean, ms = 1000): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!enabled) return undefined
     setNow(Date.now())
-    const id = setInterval(() => setNow(Date.now()), ms)
-    return () => clearInterval(id)
+    return maybePluginContext()?.setInterval(() => setNow(Date.now()), ms)
   }, [enabled, ms])
   return now
 }

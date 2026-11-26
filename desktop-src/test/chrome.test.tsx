@@ -8,12 +8,11 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import type { StatusResponse } from '../../shared/api-types'
 import { DESKTOP_ROUTES, DIALOG_IDS, PALETTE_COMMANDS, PLUGIN_ID } from '../../shared/ids'
 import { StatusChip, chipState, failureKind, paletteCommands, paletteContribution } from '../chrome'
-import { EXTRAS_PAGE_READY } from '../lib/extras'
 import enChrome from '../locales/en/chrome.json'
 import ptChrome from '../locales/pt-BR/chrome.json'
 import { setPluginContext } from '../lib/ctx'
 import { $dialogStack } from '../lib/dialogs'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { $petFallback, sayToPet } from '../lib/pet'
 import { TubeApiError } from '../lib/rest'
 import { $status } from '../lib/status'
@@ -197,15 +196,14 @@ describe('⌘K', () => {
     PALETTE_COMMANDS.refreshNow,
     PALETTE_COMMANDS.newThemeTab,
     PALETTE_COMMANDS.organize,
-    PALETTE_COMMANDS.cleanup,
-    ...(EXTRAS_PAGE_READY ? [PALETTE_COMMANDS.openExtras] : [])
+    PALETTE_COMMANDS.cleanup
   ]
 
   it('final order, one per PALETTE_COMMANDS, all with an icon and a label in both languages', () => {
     const cmds = paletteCommands()
     expect(cmds.map((c) => c.id)).toEqual(ORDER)
-    // Extras only becomes a command when the page exists
-    const expected = Object.values(PALETTE_COMMANDS).filter((c) => c !== PALETTE_COMMANDS.openExtras || EXTRAS_PAGE_READY)
+    // the contract keeps the id of the unbuilt Extras page (additions only); no command uses it (V03-F11)
+    const expected = Object.values(PALETTE_COMMANDS).filter((c) => c !== PALETTE_COMMANDS.openExtras)
     expect([...ORDER].sort()).toEqual(expected.sort())
     const en = cmds.map((c) => c.label())
     for (const l of en) expect(l).not.toMatch(/^chrome\./)
@@ -240,13 +238,13 @@ describe('⌘K', () => {
     const run = (id: string) => paletteCommands().find((c) => c.id === id)?.run()
     run(PALETTE_COMMANDS.openHome)
     run(PALETTE_COMMANDS.cleanup)
-    run(PALETTE_COMMANDS.openExtras)
-    expect(sdkMock.navigations).toEqual([DESKTOP_ROUTES.home, DESKTOP_ROUTES.cleanup, ...(EXTRAS_PAGE_READY ? [DESKTOP_ROUTES.extras] : [])])
+    expect(paletteCommands().find((c) => c.id === PALETTE_COMMANDS.openExtras)).toBeUndefined()
+    expect(sdkMock.navigations).toEqual([DESKTOP_ROUTES.home, DESKTOP_ROUTES.cleanup])
     act(() => run(PALETTE_COMMANDS.newThemeTab))
     expect($dialogStack.get().at(-1)?.id).toBe(DIALOG_IDS.theme)
     act(() => run(PALETTE_COMMANDS.organize))
     expect($dialogStack.get().at(-1)?.id).toBe(DIALOG_IDS.organize)
-    expect(sdkMock.navigations.slice(EXTRAS_PAGE_READY ? 3 : 2)).toEqual([DESKTOP_ROUTES.home, DESKTOP_ROUTES.manage])
+    expect(sdkMock.navigations.slice(2)).toEqual([DESKTOP_ROUTES.home, DESKTOP_ROUTES.manage])
   })
 
   it('Refresh now: POST /refresh {force} and visible feedback (notice + detail)', async () => {

@@ -66,10 +66,13 @@ export type SearchVia = "extension" | "host" | "none";
 /** `complete` = the extension scrolled the whole list; only then do absent ones become `ex`. */
 export type SyncSignal = "complete" | "partial";
 
+/** Where the HermesTube bar goes on youtube.com (`BrowserPrefs.bar_position`). */
+export type BarPosition = "left" | "right" | "off";
+
 export type Actor = "user" | "hermes" | "extension" | "routine";
 
 /** AI tasks; the prompt + JSON Schema of each one live in `core/prompts.py`. */
-export type AiTask = "organize" | "cleanup_reasons" | "theme_expand" | "theme_curate" | "list_extract" | "digest";
+export type AiTask = "organize" | "cleanup_reasons" | "theme_expand" | "theme_curate";
 
 /** Batch operations of the Manage screen (`ChannelService.batch`). Batch "Unsubscribe" is **not** a `BatchOp`: the route calls `Cleanup.propose`, which only creates cleanup candidates (never a queue item). */
 export type BatchOp = "favorite" | "unfavorite" | "mute" | "unmute" | "move" | "tag" | "untag" | "follow" | "ignore";
@@ -79,7 +82,7 @@ export type ReadScopeKind = "channel" | "folder" | "all" | "tab";
 export type RoutineKind = "no_agent" | "agent";
 
 /** History actions (`changes.action`). The owner of each undo is in `CHANGE_ACTION_OWNER`. */
-export type ChangeAction = "channel_add" | "channel_update" | "channel_relation" | "channel_move" | "channel_tags" | "channel_batch" | "folder_create" | "folder_update" | "folder_delete" | "folder_reorder" | "tag_create" | "tag_update" | "tag_delete" | "tab_create" | "tab_update" | "tab_delete" | "tab_reorder" | "video_state" | "mark_read" | "organize_accept" | "cleanup_approve" | "cleanup_resubscribe" | "theme_save" | "demo_load" | "data_import";
+export type ChangeAction = "channel_add" | "channel_update" | "channel_relation" | "channel_move" | "channel_tags" | "channel_batch" | "folder_create" | "folder_update" | "folder_delete" | "folder_reorder" | "tag_create" | "tag_update" | "tag_delete" | "tab_create" | "tab_update" | "tab_delete" | "tab_reorder" | "video_state" | "mark_read" | "organize_accept" | "cleanup_approve" | "cleanup_resubscribe" | "theme_save" | "demo_load" | "data_import" | "playlist_add";
 
 export interface Channel {
   id: string;
@@ -144,6 +147,8 @@ export interface Folder {
   parent_id: string | null;
   color: string | null;
   sort: number;
+  /** ⭐ folder (schema 3). Always sent by this version; absent (older plugin) = `false`. */
+  favorite?: boolean;
 }
 
 export interface Tag {
@@ -350,6 +355,10 @@ export interface FolderCount {
   name: string;
   count: number;
   parent_id: string | null;
+  /** ⭐ folder. Absent from an older plugin = `false`. */
+  favorite?: boolean;
+  /** Order among the sibling folders (`Folder.sort`). Absent from an older plugin = keep the order of the list. */
+  sort?: number;
 }
 
 /** News from a ⭐ channel for the chip/mascot (`GET /status`). */
@@ -397,6 +406,20 @@ export interface RefreshReport {
   partial: boolean;
 }
 
+/** Preferences of the HermesTube bar and home in the browser. One record per profile, kept in `meta` (`META_BROWSER_PREFS`) and written by the Desktop (`PATCH /prefs/browser`) or by the extension (`PATCH /ext/prefs`). What only one browser should remember (block collapsed, dock open, folders open in the tree) stays in `chrome.storage.local`. */
+export interface BrowserPrefs {
+  /** `left` = inside YouTube's left menu (default); `right` = own dock on the right edge; `off` = nothing is injected. */
+  bar_position: BarPosition;
+  /** The bar shows only the ⭐ folders (with everything in them) and the Favorites tab. */
+  only_favorites: boolean;
+  /** The extension's own home page is on (next round; stored already). */
+  home_enabled: boolean;
+  /** Opening youtube.com/ goes to the extension's home page (next round; stored already). */
+  home_replaces_youtube: boolean;
+  /** Server time of the last write; `null` = never written (defaults). */
+  updated_at: Timestamp | null;
+}
+
 /** Body of `GET /ext/state` (read by the extension every 30 s while paired). */
 export interface ExtState {
   new_total: number;
@@ -415,6 +438,12 @@ export interface ExtState {
   language: string;
   device_id: string | null;
   server_time: Timestamp;
+  /** Browser preferences (the same ones as `GET /ext/prefs`). Absent from an older plugin = `BrowserPrefs()` defaults. */
+  prefs?: BrowserPrefs;
+  /** New videos counted once each in the union of the channels inside the ⭐ folders (with their subfolders) and the ⭐ channels, by the same rules as `new_total`: the bar's top count with "Only favorites" on. Absent from an older plugin. */
+  favorites_new_total?: number;
+  /** Version of the extension shipped in this plugin (`N.N.N`): an extension that runs an older one offers to update itself. `null` without a bundled extension; absent from an older plugin. */
+  extension_version?: string | null;
 }
 
 /** Body of `GET /extras`, read by the Extras page. */
@@ -695,6 +724,10 @@ export interface Device {
   revoked_at: Timestamp | null;
   /** `chrome-extension://<id>` pinned at pairing when the request carried `Origin`. */
   origin: string | null;
+  /** Last extension version (`manifest.json` `version`, `N.N.N`) the browser reported in `GET /ext/state?v=`. `GET /devices` always sends it, `null` when the browser never told (an older extension does not send `v`). */
+  ext_version?: string | null;
+  /** Build stamp (64 lowercase hex: the hash of the built extension files its service worker was loaded from) the browser reported with its version in `GET /ext/state?b=`. `GET /devices` always sends it, `null` when the browser never told (an extension older than the stamp). */
+  ext_build?: string | null;
 }
 
 export interface PairingCode {
@@ -756,9 +789,12 @@ export interface InstallReport {
 
 export interface MaintenanceReport {
   ex_to_ignored: string[];
+  /** Always empty from the daily cron: refreshing a topic needs the extension's search. */
   themes_refreshed: string[];
   jobs_purged: number;
   search_jobs_purged: number;
+  changes_pruned: number;
+  themes_expired: number;
 }
 
 export interface SettingsSnapshot {
@@ -771,6 +807,8 @@ export interface SettingsSnapshot {
   extras_hn_lens: boolean;
   extras_hn_channels: boolean;
   extras_import_lists: boolean;
+  /** The mascot's note about new videos from ⭐ channels (passed on in `GET /status`). */
+  mascot_favorites: boolean;
 }
 
 /** Undo data (`changes.undo`); its shape depends on `action` (`UNDO_TYPES` in types.py). Opaque to the interface. */
@@ -791,13 +829,13 @@ export interface ChangeRecord {
 // ---------------------------------------------------------------- API (api.yaml)
 
 /** Stable error code (`x-error-codes`). */
-export type ErrorCode = "not_found" | "conflict" | "invalid" | "unauthorized" | "undo_refused" | "approval_refused" | "timeout" | "busy" | "llm_unavailable" | "llm_invalid" | "youtube_error" | "http_error" | "origin_forbidden" | "origin_required" | "origin_mismatch" | "host_forbidden" | "plugin_disabled" | "no_active_code" | "invalid_code" | "expired" | "used" | "locked" | "ext_endpoint_down" | "internal";
+export type ErrorCode = "not_found" | "conflict" | "invalid" | "unauthorized" | "undo_refused" | "approval_refused" | "timeout" | "busy" | "llm_unavailable" | "llm_invalid" | "youtube_error" | "http_error" | "origin_forbidden" | "origin_required" | "origin_mismatch" | "host_forbidden" | "plugin_disabled" | "no_active_code" | "invalid_code" | "expired" | "used" | "locked" | "invite_refused" | "ext_endpoint_down" | "internal";
 
 export interface ApiError {
   code: ErrorCode;
   /** Readable text (backend language); the interface may translate it by `code`. */
   message: string;
-  /** Stable sub-reason. `undo_refused`: already_executed | not_undoable | already_undone. */
+  /** Stable sub-reason. `undo_refused`: already_executed | not_undoable | already_undone | other_actor (the extension asked to undo a change it did not make). `invite_refused`: unknown | used | expired | replaced. */
   reason?: string;
   /** Free extra (e.g. `{"field": "rules.include"}`). */
   details?: Record<string, unknown>;
@@ -821,6 +859,11 @@ export interface IdList {
   ids: string[];
 }
 
+/** The browser's id list (reorder): closed body, 1 to 500 ids (`MAX_REORDER_IDS`); anything else → `invalid` (422). */
+export interface ExtIdList {
+  ids: string[];
+}
+
 export interface CountResult {
   count: number;
 }
@@ -834,6 +877,16 @@ export interface KickResult {
   result: "started" | "skipped" | "running";
 }
 
+/** `GET /texts`: every namespace of the Desktop interface texts of one locale. */
+export interface DesktopTexts {
+  /** Canonical locale folder that answered. */
+  locale: "en" | "pt-BR";
+  /** Version of the plugin that answered (`plugin.yaml`; empty when unreadable). */
+  version: string;
+  /** Namespace (file name without `.json`) → its messages (nested objects of strings). */
+  namespaces: Record<string, Record<string, unknown>>;
+}
+
 /** `GET /status`: `StatusSnapshot` + `ext_port` (extension server port, `null` when down). Contract request: `ext_port` in `StatusSnapshot`. */
 export type StatusResponse = StatusSnapshot & {
   ext_port: number | null;
@@ -845,7 +898,25 @@ export type StatusResponse = StatusSnapshot & {
   details_pending?: number;
   /** UTC seconds of the last subscription read the extension delivered (`POST /ext/sync/subscriptions` accepted with `signal` complete, or partial with at least one channel). Moves forward even when the read brings no new channel (re-pairing), so the welcome dialog can tell the read finished. `null` = no read yet; absent = not known yet (older backend). */
   ext_last_sync_at?: number | null;
+  /** UTC seconds of the last time the extension's pairing screen (its first-load tab, or the popup while not paired) said it was open (`GET /health?seen=pairing` from the browser extension, recorded only while a pairing code is active). The welcome dialog moves to the code step by itself once this passes the moment Hermes opened the browser. `null` = never; absent = not known yet (older backend). */
+  ext_pairing_seen_at?: number | null;
+  /** Present only while this computer is set to send web requests another way: HermesTube then makes no request, so no RSS check reaches YouTube, and this is the readable reason for the screen. Absent = direct requests are possible (or an older backend). */
+  rss_unreachable?: string;
+  /** Plugin option `mascot_favorites` (Settings form, default `true`): `false` = the mascot does not announce new videos from ⭐ channels. Absent = not known yet (older backend): the screen keeps the mascot on. */
+  mascot_favorites?: boolean;
+  /** Additive: only with `?texts=<locale>`, the same answer as `GET /texts?locale=<locale>`. Absent otherwise (and from a backend older than this field). */
+  texts?: DesktopTexts;
+  /** Additive: build of the Desktop half on disk (this package's `desktop/plugin.js`). The screen compares it with its own build: an older screen shows the reload notice. Absent = not known (no build fingerprint in that file, or a backend older than this field). */
+  desktop_build?: DesktopBuild;
 };
+
+/** Identity of a Desktop `plugin.js`: plugin version and the build fingerprint embedded by the Desktop build (`tube-build:<sha256>`). */
+export interface DesktopBuild {
+  /** Plugin version (`plugin.yaml` of the package; empty when unreadable). */
+  version: string;
+  /** SHA-256 of the bundle, as the Desktop build embedded it. */
+  build: string;
+}
 
 export interface StateResponse {
   counts: NewCounts;
@@ -902,6 +973,24 @@ export interface ChannelPatchBody {
   relation?: "followed" | "ignored";
 }
 
+/** `bind` = `loopback` (only this computer) or `local_network` (another computer of the same local network may dial it). */
+export interface ExtNetworkBody {
+  bind: "loopback" | "local_network";
+}
+
+/** Answer of `GET /network` and `POST /network`. */
+export interface ExtNetwork {
+  bind: "loopback" | "local_network";
+  listening: "loopback" | "local_network" | null;
+  pending: boolean;
+  port: number | null;
+  addresses: {
+    address: string;
+  }[];
+  suggested: string | null;
+  reason: "" | "wsl" | "unavailable" | "needs_crypto";
+}
+
 /** `op` = BatchOp or `unsubscribe`. `unsubscribe` **only** creates cleanup candidates (`Cleanup.propose`, manual group): never a queue item. */
 export interface ChannelBatchBody {
   op: BatchOp | "unsubscribe";
@@ -929,11 +1018,12 @@ export interface FolderCreate {
   color?: string | null;
 }
 
-/** `parent_id` present = move (cycle → invalid). */
+/** `parent_id` present = move (cycle → invalid). `favorite` = ⭐ folder (additive). */
 export interface FolderPatch {
   name?: string;
   color?: string | null;
   parent_id?: string | null;
+  favorite?: boolean;
 }
 
 export interface TagCreate {
@@ -1006,6 +1096,8 @@ export interface ExtensionSetupStatus {
   state: "not_installed" | "installed" | "update_available" | "not_ours" | "unavailable";
   path: string;
   bundled_version: string | null;
+  /** Build stamp of the extension this plugin ships (the SHA-256 of its built files, compiled into its service worker); `null` without a bundled build or without a stamp. Compare it with `GET /devices` `ext_build`. Absent from an older plugin. */
+  bundled_build?: string | null;
   /** Version in our marker; `null` without our folder. */
   installed_version: string | null;
   platform: ExtensionSetupPlatform;
@@ -1021,9 +1113,10 @@ export interface ExtensionSetupWsl {
   windows_folder: boolean;
 }
 
-/** Optional. At most one field, `browser`: a key of the closed list (never a path or a command). Any other field or value is refused with `invalid`. */
+/** Optional. `browser`: a key of the closed list (never a path or a command). `open_folder`: `false` opens only the Extensions page, never the file manager (default `true`; the file manager never opens after an update in place anyway). Any other field or value is refused with `invalid`. */
 export interface ExtensionSetupRequest {
   browser?: ExtensionBrowserKey | null;
+  open_folder?: boolean;
 }
 
 /** After the click. `action`: `installed` (folder created) · `updated` (our files rewritten in place: press "reload"
@@ -1031,13 +1124,16 @@ on the extension's card in the browser) · `unchanged` (already up to date: only
 `opened` says what Hermes managed to open on its own computer; `open_problem` explains a page that did not open:
 `no_browser` (the chosen browser, or any Chromium browser, was not found) · `no_display` (no screen, e.g. a
 server) · `failed` · `unsupported` (an operating system Hermes cannot open things on) · `disabled` (test mode).
-`browser`: the browser used (or that would have been used); `null` when none.
+`browser`: the browser used (or that would have been used); `null` when none. `build`: the build stamp of the
+files now in the folder (the bundled build's when the folder holds its version); `null` without one; absent from
+an older plugin.
  */
 export interface ExtensionSetupResult {
   state: "installed";
   action: "installed" | "updated" | "unchanged";
   path: string;
   version: string;
+  build?: string | null;
   opened: {
     extensions_page: boolean;
     folder: boolean;
@@ -1052,10 +1148,9 @@ export interface ExtensionSetupResult {
 /** Why the browser's Extensions page did not open on the computer where Hermes runs. */
 export type ExtensionSetupOpenProblem = "no_browser" | "no_display" | "failed" | "unsupported" | "disabled";
 
-/** Exactly one: `data` (JSON already read) or `path` (file on the **backend**, chosen through `ctx.os.pickOpenPath`). */
+/** Exactly `{data}`: the backup JSON the Desktop already read on its own computer. A body with any other field (a `path` included) → `invalid`; the backend never opens a file for an import. */
 export interface ImportBody {
-  data?: Record<string, unknown>;
-  path?: string;
+  data: Record<string, unknown>;
 }
 
 /** Output of `DataOps.export_json`: channels, folders, tags, tabs, themes, video state. Never contains `EXPORT_EXCLUDED_TABLES`. */
@@ -1067,6 +1162,8 @@ export interface CleanupView {
   scan: CleanupScan | null;
   /** channel_id → channel, for each candidate. */
   channels: Record<string, Channel>;
+  /** How many days a cancelled channel stays in Ex-subscriptions (the `ex_retention_days` setting). Absent on an older backend. */
+  ex_retention_days?: number;
 }
 
 /** A `done` item's `error` carries the note `not_subscribed` / `already_subscribed` (nothing was clicked), else `null`. */
@@ -1104,14 +1201,55 @@ export interface HealthResponse {
   instance: string;
   /** There is an active pairing code here: the extension only tries the code where this is true. */
   pairing_open: boolean;
-  /** Server proof (additive): only with `?device=&nonce=` and a live (not revoked) device; otherwise absent. `HMAC-SHA256(key = hex sha256(token), "hermestube-server-v1|" + nonce + "|" + port)`, lowercase hex. The extension sends its token only to a port that proved it. */
+  /** Server proof (additive): only with `?device=&nonce=` and a live (not revoked) device; otherwise absent. `HMAC-SHA256(key = hex sha256(token) as text, "hermestube-server-v2|" + nonce + "|" + port + "|" + channel.nonce)`, lowercase hex, with `""` for `channel.nonce` when the answer announces no channel. The extension uses a port, and the session it announces, only after it proved it. */
   proof?: string;
+  channel?: {
+    v: 2;
+    /** Sealed channel v2 session, issued and signed by this server instance (ext-protocol.md, Sealed channel v2). Absent when the host has no `cryptography`. */
+    nonce: string;
+  };
 }
 
 export interface PairCompleteBody {
   code: string;
   /** Device name (e.g. "Chrome — Mac"). */
   name: string;
+}
+
+/** The invitation the extension read from its own package (ext-protocol.md §3). Single use. */
+export interface PairInviteBody {
+  /** The ticket (`inv_` + 32 random bytes, urlsafe). */
+  invite: string;
+  /** Device name (e.g. "Chrome — Mac"). */
+  name: string;
+}
+
+export interface ExtPackageFile {
+  /** Relative POSIX path inside the extension folder: no `..`, no leading `/`, no backslash, no drive or device name. */
+  path: string;
+  sha256: string;
+  size: number;
+  data: string;
+}
+
+/** The extension as a zip (`GET /extension/download`): the build plus the folder's marker, never the invitation. `zip_b64` is the zip in base64; `size` and `sha256` are of the zip bytes. */
+export interface ExtensionDownload {
+  file_name: string;
+  size: number;
+  sha256: string;
+  zip_b64: string;
+}
+
+/** What a paired extension writes into its own folder to update itself (ext-protocol.md §3 "Updating in place"):
+`name`/`version` of the new `manifest.json`, the folder's marker file name (`marker`) and every file of the
+build plus that marker, with its `sha256`. `manifest.json` comes last. Never the invitation, never a file
+outside the build.
+ */
+export interface ExtPackageFiles {
+  name: string;
+  version: string;
+  marker: string;
+  files: ExtPackageFile[];
 }
 
 /** PAKE round 1 (additive; the code never travels): the client's SPAKE2 element. Spends one attempt of the code, as a wrong code does. */
@@ -1134,6 +1272,12 @@ export interface PairPakeConfirmBody {
     /** `HMAC-SHA256(session key, "hermestube-pair-v1|client")`, lowercase hex. */
     confirm: string;
   };
+}
+
+/** PAKE round 2: the device and its token sealed under the SPAKE2 key (`sealed_token` = base64(iv12 || AES-GCM(HKDF(pake_key, "", "hermestube-token-v2"), iv12, token, AAD = device id))). The token never travels in clear. */
+export interface PairSealedDevice {
+  device: Device;
+  sealed_token: string;
 }
 
 /** Answer to PAKE round 1 (additive). Only a server that knows the code, on the port the extension dialled, can produce `confirm`. */
@@ -1214,6 +1358,118 @@ export interface PlaylistItemsResult {
   changed: number;
 }
 
+/** Answer of `POST /ext/playlists/{id}/items`: `PlaylistItemsResult` + the history entry of the add. An older server answers without `change_id` (the bar then offers no Undo). */
+export interface ExtPlaylistItemsResult {
+  playlist: Playlist;
+  /** Videos added (already there = not counted). */
+  changed: number;
+  /** History entry of this add (`playlist_add`, `actor=extension`, only the videos it added); `POST /ext/changes/{id}/undo` with it takes them out again. `null` = nothing added (the video was already there). */
+  change_id?: number | null;
+}
+
+/** Answer of `POST /ext/videos/state`: `ChangedResult` + the history entry of the change. An older server answers without `change_id` (the bar then offers no Undo). */
+export interface ExtVideoStateResult {
+  changed: number;
+  /** History entry of this change (`video_state`, `actor=extension`); `POST /ext/changes/{id}/undo` with it puts the videos back exactly as they were. `null` = nothing changed (already in that state). */
+  change_id?: number | null;
+}
+
+/** Partial write of `BrowserPrefs`: only the keys sent change; `updated_at` is set by the server. Unknown key, wrong type or value outside the enum → `invalid` and nothing changes. */
+export interface BrowserPrefsPatch {
+  bar_position?: BarPosition;
+  only_favorites?: boolean;
+  /** Reserved for a home on youtube.com that is not part of this version: accepted and ignored (never stored; `BrowserPrefs.home_enabled` is always `false`). A write that only sends reserved keys changes nothing. */
+  home_enabled?: boolean;
+  /** Reserved for a home on youtube.com that is not part of this version: accepted and ignored (never stored; `BrowserPrefs.home_replaces_youtube` is always `false`). */
+  home_replaces_youtube?: boolean;
+}
+
+/** `GET /ext/library`: what the bar needs to draw the folder tree and place every channel. Read when the bar opens or enters edit mode; between reads, the counters of `ExtState` (30 s) keep it fresh. */
+export interface ExtLibrary {
+  /** Every folder, in tree order: a parent comes before its children; siblings by `sort`, then name. `count` = new videos, recursive (subfolders included); `favorite`; `sort`. */
+  folders: FolderCount[];
+  /** `subscribed` and `followed` channels (muted ones included), by title. `folder_id` places the channel in the tree (`null` = no folder); `favorite` = ⭐; `relation` = subscribed | followed. */
+  channels: Channel[];
+  /** channel_id → new videos; only channels with at least one. */
+  new_by_channel: Record<string, number>;
+  /** New videos of channels without a folder. */
+  unfiled_new: number;
+  /** Same as `ExtState.new_total`. */
+  new_total: number;
+}
+
+/** `GET /ext/channels/{id}`: the channel of the page the person is on (channel or video page). */
+export interface ExtChannelView {
+  /** `false` = not in the library under any relation: `channel` is `null` and the card offers "Follow". */
+  known: boolean;
+  /** The channel: `relation` (subscribed | followed | ex | ignored), `folder_id`, `favorite`. `null` when unknown. */
+  channel: Channel | null;
+  /** The channel's folder and its parents, root first (empty = no folder or unknown channel). */
+  folder_path: Folder[];
+  /** New videos of the channel (0 when unknown). */
+  new_count: number;
+}
+
+/** What the browser may change on a channel: its folder (`null` = no folder) and ⭐. Relation, title, tags, mute and note stay with Hermes. */
+export interface ExtChannelPatch {
+  folder_id?: string | null;
+  favorite?: boolean;
+}
+
+/** Follow without subscribing (the same path as pasting a channel in Hermes). Only `url_or_handle` and `folder_id`. */
+export interface ExtFollowBody {
+  /** The page's channel: `UC…` id (preferred, no lookup), @handle or channel/video link. */
+  url_or_handle: string;
+  /** Put the channel in this folder right away (same history group). */
+  folder_id?: string | null;
+}
+
+/** Answer of a channel write from the browser. */
+export interface ExtChannelChange {
+  channel: Channel;
+  /** History entry of this request (`actor=extension`); `POST /ext/changes/{id}/undo` with it undoes the whole request. `null` = nothing changed. */
+  change_id: number | null;
+}
+
+/** Create a folder from the browser ("New folder…" while moving a channel). No color: that stays with Hermes. */
+export interface ExtFolderCreate {
+  name: string;
+  parent_id?: string | null;
+  /** Also move this channel into the new folder, in the same history group (one undo reverts both). */
+  channel_id?: string;
+}
+
+/** What the browser may change on a folder: ⭐ only (no rename, no move, no delete). */
+export interface ExtFolderPatch {
+  favorite: boolean;
+}
+
+/** Answer of a folder write from the browser. */
+export interface ExtFolderChange {
+  folder: Folder;
+  /** History entry of this request (`actor=extension`); `null` = nothing changed. */
+  change_id: number | null;
+}
+
+/** Answer of `POST /ext/folders/reorder`. */
+export interface ExtReorderResult {
+  count: number;
+  /** History entry (`actor=extension`); `null` = the order was already that. */
+  change_id: number | null;
+}
+
+/** Entries undone (one, or the whole group), newest first. */
+export interface UndoResult {
+  undone: ChangeRecord[];
+}
+
+/** Every local playlist (most recently changed first) and, with `video_id`, the ones that hold it. */
+export interface PlaylistsView {
+  items: Playlist[];
+  /** Ids of the playlists that hold `video_id` (empty without it). */
+  member_of: string[];
+}
+
 // ---------------------------------------------------------------- RPC (rpc.yaml)
 
 export type EmptyParams = Record<string, unknown>;
@@ -1280,18 +1536,6 @@ export interface ThemeIdParams {
   theme_id: string;
 }
 
-export interface ListImportParams {
-  /** Page with the list (post, article); downloaded through `core/http.py`. */
-  url: string;
-}
-
-export interface ListToTabParams {
-  list_id: string;
-  name?: string | null;
-  /** Follows the resolved channels (`source=list`). */
-  follow?: boolean;
-}
-
 /** End of a job (`JobRunner`): read `GET /jobs/{id}` for the result. */
 export interface JobEventPayload {
   job: string;
@@ -1323,10 +1567,23 @@ export interface RestRoutes {
   "GET /status": {
     operationId: "getStatus";
     path: Record<string, never>;
-    query: Record<string, never>;
+    query: {
+      texts?: "en" | "pt-BR";
+    };
     body: never;
     data: StatusResponse;
-    errors: never;
+    errors: "invalid";
+  };
+  /** Interface texts of the Desktop plugin for one language (every namespace) · plugin/api/status.py */
+  "GET /texts": {
+    operationId: "getTexts";
+    path: Record<string, never>;
+    query: {
+      locale: "en" | "pt-BR";
+    };
+    body: never;
+    data: DesktopTexts;
+    errors: "invalid";
   };
   /** Refresh everything now (RSS) · plugin/api/refresh.py */
   "POST /refresh": {
@@ -1695,6 +1952,24 @@ export interface RestRoutes {
     };
     errors: never;
   };
+  /** Where the extension server listens · plugin/api/pair.py */
+  "GET /network": {
+    operationId: "getExtNetwork";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    data: ExtNetwork;
+    errors: never;
+  };
+  /** Choose where the extension server listens · plugin/api/pair.py */
+  "POST /network": {
+    operationId: "postExtNetwork";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: ExtNetworkBody;
+    data: ExtNetwork;
+    errors: "invalid";
+  };
   /** Extension folder status and the browsers found (reads only) · plugin/api/extension.py */
   "GET /extension/setup": {
     operationId: "getExtensionSetup";
@@ -1712,6 +1987,15 @@ export interface RestRoutes {
     body: ExtensionSetupRequest;
     data: ExtensionSetupResult;
     errors: "conflict" | "invalid";
+  };
+  /** The extension as a zip for a browser on another computer (reads only) · plugin/api/extension.py */
+  "GET /extension/download": {
+    operationId: "getExtensionDownload";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    data: ExtensionDownload;
+    errors: "conflict";
   };
   /** Is demo mode loaded? · plugin/api/data.py */
   "GET /demo": {
@@ -1997,6 +2281,24 @@ export interface RestRoutes {
     data: CountResult;
     errors: "not_found" | "invalid";
   };
+  /** Preferences of the HermesTube bar and home in the browser (shared with the extension) · plugin/api/prefs.py */
+  "GET /prefs/browser": {
+    operationId: "getBrowserPrefs";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    data: BrowserPrefs;
+    errors: never;
+  };
+  /** Change the browser preferences (only the keys sent) · plugin/api/prefs.py */
+  "PATCH /prefs/browser": {
+    operationId: "patchBrowserPrefs";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: BrowserPrefsPatch;
+    data: BrowserPrefs;
+    errors: "invalid" | "busy";
+  };
 }
 
 export type RestRouteKey = keyof RestRoutes;
@@ -2010,6 +2312,7 @@ export interface ExtRoutes {
     query: {
       device?: string;
       nonce?: string;
+      seen?: "pairing";
     };
     body: never;
     data: HealthResponse;
@@ -2021,8 +2324,17 @@ export interface ExtRoutes {
     path: Record<string, never>;
     query: Record<string, never>;
     body: PairCompleteBody | PairPakeStartBody | PairPakeConfirmBody;
-    data: PairedDevice | PairPakeChallenge;
-    errors: "no_active_code" | "invalid_code" | "expired" | "used" | "locked" | "origin_required" | "invalid";
+    data: PairedDevice | PairPakeChallenge | PairSealedDevice;
+    errors: "no_active_code" | "invalid_code" | "expired" | "used" | "locked" | "origin_required" | "host_forbidden" | "invalid";
+  };
+  /** Exchanges the invitation in the extension package for a token (single use) · plugin/ext/pair.py */
+  "POST /pair/invite": {
+    operationId: "extPairInvite";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: PairInviteBody;
+    data: PairedDevice;
+    errors: "invite_refused" | "origin_required" | "host_forbidden" | "invalid";
   };
   /** Unpair from the device itself (revokes this device's token) · plugin/ext/pair.py */
   "POST /ext/unpair": {
@@ -2035,11 +2347,43 @@ export interface ExtRoutes {
     };
     errors: never;
   };
+  /** A disconnect-only key for this device (the browser opens the removal page with it) · plugin/ext/pair.py */
+  "POST /ext/uninstall-key": {
+    operationId: "extUninstallKey";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    data: {
+      /** Shown once; disconnects only this device. */
+      key: string;
+    };
+    errors: "unauthorized";
+  };
+  /** The browser removed the extension (opened by the browser itself, no token) · plugin/ext/pair.py */
+  "GET /ext/uninstalled": {
+    operationId: "extUninstalled";
+    path: Record<string, never>;
+    query: {
+      d?: string;
+      k?: string;
+    };
+    body: never;
+    data: {
+      /** This call disconnected the device. */
+      revoked: boolean;
+      /** Language of the page (the Hermes language). */
+      lang: "en" | "pt-BR";
+    };
+    errors: never;
+  };
   /** State for the extension (chrome.alarms every 30 s while paired) · plugin/ext/state.py */
   "GET /ext/state": {
     operationId: "extGetState";
     path: Record<string, never>;
-    query: Record<string, never>;
+    query: {
+      v?: string;
+      b?: string;
+    };
     body: never;
     data: ExtState;
     errors: never;
@@ -2083,7 +2427,7 @@ export interface ExtRoutes {
     path: Record<string, never>;
     query: Record<string, never>;
     body: VideoStateChange;
-    data: ChangedResult;
+    data: ExtVideoStateResult;
     errors: "invalid";
   };
   /** Mark as read from the sidebar/Home on youtube.com · plugin/ext/feed.py */
@@ -2136,6 +2480,125 @@ export interface ExtRoutes {
     body: SearchResultBody;
     data: SearchJob;
     errors: "not_found" | "conflict" | "invalid";
+  };
+  /** Folder tree (order, ⭐, new counts) and the channels in it, for the bar · plugin/ext/library.py */
+  "GET /ext/library": {
+    operationId: "extGetLibrary";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    data: ExtLibrary;
+    errors: "busy";
+  };
+  /** The channel of the current page (known or not, folder, ⭐, relation) · plugin/ext/library.py */
+  "GET /ext/channels/{id}": {
+    operationId: "extGetChannel";
+    path: { id: string };
+    query: Record<string, never>;
+    body: never;
+    data: ExtChannelView;
+    errors: "invalid" | "busy";
+  };
+  /** Move the channel to a folder and/or (un)star it, from the browser · plugin/ext/library.py */
+  "PATCH /ext/channels/{id}": {
+    operationId: "extPatchChannel";
+    path: { id: string };
+    query: Record<string, never>;
+    body: ExtChannelPatch;
+    data: ExtChannelChange;
+    errors: "not_found" | "invalid" | "busy";
+  };
+  /** Follow the page's channel without subscribing · plugin/ext/library.py */
+  "POST /ext/channels/follow": {
+    operationId: "extFollowChannel";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: ExtFollowBody;
+    data: ExtChannelChange;
+    errors: "invalid" | "not_found" | "conflict" | "youtube_error" | "timeout" | "busy";
+  };
+  /** Create a folder from the browser (optionally moving a channel into it) · plugin/ext/library.py */
+  "POST /ext/folders": {
+    operationId: "extCreateFolder";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: ExtFolderCreate;
+    data: ExtFolderChange;
+    errors: "invalid" | "conflict" | "not_found" | "busy";
+  };
+  /** (Un)star a folder from the browser · plugin/ext/library.py */
+  "PATCH /ext/folders/{id}": {
+    operationId: "extPatchFolder";
+    path: { id: string };
+    query: Record<string, never>;
+    body: ExtFolderPatch;
+    data: ExtFolderChange;
+    errors: "not_found" | "invalid" | "busy";
+  };
+  /** Reorder sibling folders from the browser · plugin/ext/library.py */
+  "POST /ext/folders/reorder": {
+    operationId: "extReorderFolders";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: ExtIdList;
+    data: ExtReorderResult;
+    errors: "not_found" | "invalid" | "busy";
+  };
+  /** Undo a change the extension made (the "Undo" of the bar's notice) · plugin/ext/library.py */
+  "POST /ext/changes/{id}/undo": {
+    operationId: "extUndoChange";
+    path: { id: number };
+    query: Record<string, never>;
+    body: never;
+    data: UndoResult;
+    errors: "not_found" | "undo_refused" | "invalid" | "busy";
+  };
+  /** Browser preferences (the same record the Desktop edits) · plugin/ext/library.py */
+  "GET /ext/prefs": {
+    operationId: "extGetPrefs";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    data: BrowserPrefs;
+    errors: "busy";
+  };
+  /** Change the browser preferences from the bar or the popup · plugin/ext/library.py */
+  "PATCH /ext/prefs": {
+    operationId: "extPatchPrefs";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: BrowserPrefsPatch;
+    data: BrowserPrefs;
+    errors: "invalid" | "busy";
+  };
+  /** Local playlists, for "Add to playlist" on a video page · plugin/ext/library.py */
+  "GET /ext/playlists": {
+    operationId: "extGetPlaylists";
+    path: Record<string, never>;
+    query: {
+      video_id?: string;
+    };
+    body: never;
+    data: PlaylistsView;
+    errors: "invalid" | "busy";
+  };
+  /** Add the page's video to a local playlist (at the end; already there = left as is) · plugin/ext/library.py */
+  "POST /ext/playlists/{id}/items": {
+    operationId: "extAddPlaylistItems";
+    path: { id: string };
+    query: Record<string, never>;
+    body: PlaylistVideos;
+    data: ExtPlaylistItemsResult;
+    errors: "not_found" | "invalid" | "conflict" | "busy";
+  };
+  /** The files of the extension shipped in this plugin, for the extension to update itself · plugin/ext/package.py */
+  "GET /ext/package": {
+    operationId: "extGetPackage";
+    path: Record<string, never>;
+    query: Record<string, never>;
+    body: never;
+    data: ExtPackageFiles;
+    errors: "unauthorized" | "conflict";
   };
 }
 
@@ -2223,22 +2686,6 @@ export interface RpcMethods {
     jobResult: ThemePreview;
     errors: "not_found" | "invalid" | "llm_unavailable" | "busy";
   };
-  /** Downloads the page, extracts channels with AI, resolves them and stores the preview · plugin/rpc/lists.py · job */
-  "lists.import": {
-    kind: "job";
-    params: ListImportParams;
-    data: JobAccepted;
-    jobResult: ListPreview;
-    errors: "conflict" | "invalid" | "llm_unavailable" | "busy";
-  };
-  /** Turns the preview into a tab (and follows the resolved channels) · plugin/rpc/lists.py · direct */
-  "lists.to_tab": {
-    kind: "direct";
-    params: ListToTabParams;
-    data: Tab;
-    jobResult: never;
-    errors: "not_found" | "conflict" | "invalid";
-  };
   /** Pairing code; turns on the extension server in the gateway if nobody did · plugin/rpc/pair.py · direct */
   "pair.start": {
     kind: "direct";
@@ -2272,7 +2719,7 @@ export interface TubeEvents {
 export type TubeEventName = keyof TubeEvents;
 
 /** Every error code, in x-error-codes order. */
-export const ERROR_CODES = ["not_found", "conflict", "invalid", "unauthorized", "undo_refused", "approval_refused", "timeout", "busy", "llm_unavailable", "llm_invalid", "youtube_error", "http_error", "origin_forbidden", "origin_required", "origin_mismatch", "host_forbidden", "plugin_disabled", "no_active_code", "invalid_code", "expired", "used", "locked", "ext_endpoint_down", "internal"] as const;
+export const ERROR_CODES = ["not_found", "conflict", "invalid", "unauthorized", "undo_refused", "approval_refused", "timeout", "busy", "llm_unavailable", "llm_invalid", "youtube_error", "http_error", "origin_forbidden", "origin_required", "origin_mismatch", "host_forbidden", "plugin_disabled", "no_active_code", "invalid_code", "expired", "used", "locked", "invite_refused", "ext_endpoint_down", "internal"] as const;
 
 /** Envelope of every REST, ext and RPC answer. */
 export type Envelope<T> = { ok: true; data: T } | { ok: false; error: ApiError };

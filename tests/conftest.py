@@ -10,6 +10,14 @@
 - ``wire``: replaces ``tube_pkg.wiring.get_<name>`` through ``monkeypatch`` (late import; without
   the module it creates a synthetic ``tube_pkg.wiring`` for the duration of the test).
 - ``live`` marker: test that uses the real network; skipped unless ``-m live`` or ``TUBE_LIVE=1``.
+- Isolation (``_isolation.py``): ``HERMES_HOME`` points at a sandbox of the session and the plugin
+  is **detached** onto a database inside it (``adapters/storage.detach``, injected in code: the
+  plugin never reads a test variable from the environment, plan B4); a test that writes into the
+  real Hermes folder fails (``tests/test_isolation.py``).
+  ``_isolation.detach_for_test(monkeypatch, path)`` moves the plugin to another database (or, with
+  ``None``, back to the Hermes profile) for one test. Subprocesses that run plugin code call
+  ``_isolation.detach_child_code()`` themselves (the session's ``TUBE_DB_PATH`` variable is only a
+  value the tests pass on).
 """
 
 from __future__ import annotations
@@ -29,6 +37,15 @@ ROOT = Path(__file__).resolve().parents[1]
 TESTS_DIR = Path(__file__).resolve().parent
 FIXTURES_DIR = TESTS_DIR / "fixtures"
 
+# first of all, before any plugin or Hermes code is imported: the session's own HERMES_HOME and
+# TUBE_DB_PATH (a sandbox in the temporary folder) and the guard that fails a test writing into
+# the real Hermes folder (tests/_isolation.py)
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+import _isolation  # noqa: E402
+
+_GUARD = _isolation.start_session()
+
 
 def _load_bootstrap() -> types.ModuleType:
     spec = importlib.util.spec_from_file_location(
@@ -45,8 +62,7 @@ def _load_bootstrap() -> types.ModuleType:
 os.environ.setdefault("TUBE_NO_RELOAD", "1")
 _bootstrap = _load_bootstrap()
 _bootstrap.ensure()
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
+_isolation.detach_session()
 
 from fakes import (  # noqa: E402
     FakeClock,
@@ -159,6 +175,30 @@ def pytest_runtest_call(item: pytest.Item):
         if reason:
             pytest.skip(reason)
         raise
+
+
+@pytest.fixture(autouse=True)
+def _real_hermes_untouched(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A test that wrote into the real Hermes folder fails at teardown, with the paths."""
+    start = len(_GUARD.violations)
+    yield
+    _GUARD.check_since(start, request.node.nodeid)
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    if _GUARD.violations and session.exitstatus == 0:
+        lines = "\n".join(f"  {event}: {path}" for event, path in _GUARD.violations[:20])
+        sys.stderr.write(f"\nthe test session wrote into the real Hermes folder:\n{lines}\n")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    _isolation.end_session()
+
+
+@pytest.fixture(autouse=True)
+def _session_detached() -> Iterator[None]:
+    """Every test starts and ends detached onto the session's sandbox database."""
+    _isolation.detach_session()
+    yield
+    _isolation.detach_session()
 
 
 @pytest.fixture(scope="session", autouse=True)

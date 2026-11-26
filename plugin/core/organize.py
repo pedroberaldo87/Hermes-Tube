@@ -63,6 +63,10 @@ BATCH_SIZE = T.LLM_BATCH_CHANNELS
 """Channels per model call."""
 RECENT_TITLES = P.LIMITS["recent_titles"]
 MAX_EXAMPLES = P.LIMITS["examples"]
+_TITLE_CHARS = P.LIMITS["title_chars"]
+_FOLDER_CHARS = P.LIMITS["folder_chars"]
+_TAG_CHARS = P.LIMITS["tag_chars"]
+_TAGS_PER_CHANNEL = P.LIMITS["tags_per_channel"]
 FOLDER_CHARS = P.LIMITS["folder_chars"]
 TAG_CHARS = P.LIMITS["tag_chars"]
 TAGS_PER_CHANNEL = P.LIMITS["tags_per_channel"]
@@ -593,11 +597,15 @@ class Organizer:
                 continue
             seen.add(cid)
             folder = choice.get("folder")
+            tags = [t for t in choice.get("tags") or [] if isinstance(t, str)]
+            # stored text (a backup import, a pathological YouTube title) can be any length: cut
+            # it like the item fields, or one example pushes every organize input over the
+            # ceiling until it ages out (plan C4)
             out.append(
                 {
-                    "channel_title": _one_line(title),
-                    "folder": folder if isinstance(folder, str) else None,
-                    "tags": [t for t in choice.get("tags") or [] if isinstance(t, str)],
+                    "channel_title": _one_line(title)[:_TITLE_CHARS],
+                    "folder": folder[:_FOLDER_CHARS] if isinstance(folder, str) else None,
+                    "tags": [t[:_TAG_CHARS] for t in tags[:_TAGS_PER_CHANNEL]],
                 }
             )
             if len(out) >= MAX_EXAMPLES:

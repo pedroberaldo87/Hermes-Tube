@@ -17,6 +17,8 @@
 - **State** (``ext_state``): ``Refresher.kick_if_due()`` without ``wait`` (the cycle goes to a
   worker thread) and answers right away. Each part that fails (service still a stub, database
   busy) becomes the neutral value with a log line — ``/ext/state`` never fails because of one field.
+  ``favorites_new_total`` reuses the same ``new_counts`` as ``new_total``: the per-channel counts
+  summed over the channels in the ⭐ folders (subfolders included) and the ⭐ channels, each once.
 
 No network of its own (only ``upsert_many``'s, for items without an id), no thread, no reading the
 environment to find the profile/database.
@@ -248,6 +250,8 @@ class SyncIngest:
                     name=f.name,
                     parent_id=f.parent_id,
                     count=int(by_folder.get(f.id, 0)),
+                    favorite=bool(getattr(f, "favorite", False)),
+                    sort=int(getattr(f, "sort", 0) or 0),
                 )
                 for f in folders
             ),
@@ -265,7 +269,41 @@ class SyncIngest:
             language=self._safe("language", lambda: lang.resolve(self.settings), lang.DEFAULT),
             device_id=device_id,
             server_time=self._now(),
+            favorites_new_total=int(
+                self._safe(
+                    "favorites_new_total",
+                    lambda: self._favorites_new_total(counts, folders),
+                    0,
+                )
+            ),
         )
+
+    def _favorites_new_total(self, counts: T.NewCounts, folders: Sequence[T.Folder]) -> int:
+        """New videos of the union of the channels inside the ⭐ folders (subfolders included)
+        and the ⭐ channels. ``by_channel`` splits ``new_total`` by channel (a video has one
+        channel), so summing it over a set of channels counts each video once."""
+        by_channel = {cid: int(n or 0) for cid, n in (counts.by_channel or {}).items()}
+        if not any(n > 0 for n in by_channel.values()):
+            return 0
+        children: dict[str | None, list[str]] = {}
+        for f in folders:
+            children.setdefault(f.parent_id, []).append(f.id)
+        starred: set[str] = set()
+        stack = [f.id for f in folders if getattr(f, "favorite", False)]
+        while stack:  # iterative: no recursion limit, a cycle stops at a folder already seen
+            fid = stack.pop()
+            if fid in starred:
+                continue
+            starred.add(fid)
+            stack.extend(children.get(fid, ()))
+        with_news = tuple(cid for cid, n in by_channel.items() if n > 0)
+        total = 0
+        for start in range(0, len(with_news), _CHUNK):
+            chunk = with_news[start : start + _CHUNK]
+            for ch in self.channels.list(T.ChannelFilter(ids=chunk)):
+                if ch.favorite or (ch.folder_id is not None and ch.folder_id in starred):
+                    total += by_channel.get(ch.id, 0)
+        return total
 
 
 def build(

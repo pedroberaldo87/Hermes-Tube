@@ -5,37 +5,30 @@
 //   t('common', MESSAGE_KEYS.reconnectOpenHermes)
 //   t('common', 'connected_port', { port: 47615 })
 //
-// Language: `ExtState.language` once it arrives (setLanguage), otherwise the browser's; pt-* → pt-BR, anything else → en.
+// Language: the rule in lib/language.ts (paired: `ExtState.language`; otherwise the browser's); pt-* → pt-BR, anything else → en.
 import enCommon from '../locales/en/common.json'
-import enHome from '../locales/en/home.json'
 import enPopup from '../locales/en/popup.json'
 import enQueue from '../locales/en/queue.json'
-import enSearch from '../locales/en/search.json'
 import enSidebar from '../locales/en/sidebar.json'
 import enSync from '../locales/en/sync.json'
 import ptCommon from '../locales/pt-BR/common.json'
-import ptHome from '../locales/pt-BR/home.json'
 import ptPopup from '../locales/pt-BR/popup.json'
 import ptQueue from '../locales/pt-BR/queue.json'
-import ptSearch from '../locales/pt-BR/search.json'
 import ptSidebar from '../locales/pt-BR/sidebar.json'
 import ptSync from '../locales/pt-BR/sync.json'
 
 export const LANGUAGES = ['en', 'pt-BR'] as const
 export type Language = (typeof LANGUAGES)[number]
 
-/**
- * Namespaces: common, popup, sync, queue, search,
- * sidebar (includes thumbnails), home.
- */
-export const NAMESPACES = ['common', 'popup', 'sync', 'queue', 'search', 'sidebar', 'home'] as const
+/** Namespaces: common, popup, sync, queue, sidebar. */
+export const NAMESPACES = ['common', 'popup', 'sync', 'queue', 'sidebar'] as const
 export type Namespace = (typeof NAMESPACES)[number]
 
 type Catalog = Record<string, string>
 
 const CATALOGS: Record<Language, Record<Namespace, Catalog>> = {
-  en: { common: enCommon, popup: enPopup, sync: enSync, queue: enQueue, search: enSearch, sidebar: enSidebar, home: enHome },
-  'pt-BR': { common: ptCommon, popup: ptPopup, sync: ptSync, queue: ptQueue, search: ptSearch, sidebar: ptSidebar, home: ptHome }
+  en: { common: enCommon, popup: enPopup, sync: enSync, queue: enQueue, sidebar: enSidebar },
+  'pt-BR': { common: ptCommon, popup: ptPopup, sync: ptSync, queue: ptQueue, sidebar: ptSidebar }
 }
 
 export function pickLanguage(tag: string | null | undefined): Language {
@@ -45,11 +38,32 @@ export function pickLanguage(tag: string | null | undefined): Language {
 const browserLanguage = (): string | undefined => (typeof navigator === 'undefined' ? undefined : navigator.language)
 
 let current: Language = pickLanguage(browserLanguage())
+const languageListeners = new Set<(lang: Language) => void>()
 
-/** `ExtState.language` is `auto` when the user has not chosen: then the browser language applies. */
+/**
+ * `ExtState.language` is `auto` when the user has not chosen: then the browser language applies. Surfaces do not call
+ * this directly: they go through the shared rule in lib/language.ts.
+ */
 export function setLanguage(tag: string | null | undefined): Language {
-  current = pickLanguage(!tag || tag === 'auto' ? browserLanguage() : tag)
+  const next = pickLanguage(!tag || tag === 'auto' ? browserLanguage() : tag)
+  const changed = next !== current
+  current = next
+  if (changed) {
+    for (const cb of [...languageListeners]) {
+      try {
+        cb(next)
+      } catch (e) {
+        console.warn('[tube] language listener failed', e)
+      }
+    }
+  }
   return current
+}
+
+/** Called whenever the current language changes (to redraw text already on screen). Returns the unsubscribe. */
+export function onLanguageChange(cb: (lang: Language) => void): () => void {
+  languageListeners.add(cb)
+  return () => languageListeners.delete(cb)
 }
 
 export function getLanguage(): Language {

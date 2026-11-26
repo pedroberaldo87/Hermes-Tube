@@ -18,7 +18,7 @@ import {
 } from '../../components'
 import { type Translate, useT } from '../../lib/i18n'
 import { cx } from '../../lib/style'
-import { EX_RETENTION_DAYS, RULE_GROUPS, type RowFact, SAID_BY_REASON, expiresAt, isActive, plural, trimReason } from './model'
+import { EX_RETENTION_DAYS, RULE_GROUPS, type RowFact, SAID_BY_REASON, expiresAt, failureReason, isActive, plural, trimReason } from './model'
 
 // ------------------------------------------------------------------ format helpers
 
@@ -133,6 +133,8 @@ export interface GroupSectionProps {
   selected: ReadonlySet<string>
   /** `ignored` group empty and no device sent history (the only empty one that shows: there is something to do). */
   needsHistory: boolean
+  /** A browser is paired (`GET /devices` not empty): what is missing is the history, not the connection. */
+  extensionPaired?: boolean
   onSelect: (channelIds: readonly string[], selected: boolean) => void
   onKeep: (candidate: CleanupCandidate, channel: Channel) => void
   onConnect: () => void
@@ -145,7 +147,7 @@ export function groupRule(t: Translate, group: CleanupGroup): string {
 }
 
 /** A group with nobody in view does not show; the exception is "You don't watch" without history (explains + connect). */
-export function GroupSection({ group, items, channels, facts, selected, needsHistory, onSelect, onKeep, onConnect, now }: GroupSectionProps) {
+export function GroupSection({ group, items, channels, facts, selected, needsHistory, extensionPaired, onSelect, onKeep, onConnect, now }: GroupSectionProps) {
   const t = useT('cleanup')
   const title = t(`groups.${group}.title`)
   const visible = items.filter((c) => channels[c.channel_id])
@@ -170,7 +172,10 @@ export function GroupSection({ group, items, channels, facts, selected, needsHis
       )
     })
   } else if (group === 'ignored' && needsHistory) {
-    body = (
+    // a browser is paired (online or not): the history is what is missing (it builds up as videos are watched); else: connect
+    body = extensionPaired ? (
+      <InfoRow icon="history" text={t('groups.ignored.needs_history_paired')} />
+    ) : (
       <InfoRow
         icon="history"
         text={t('groups.ignored.needs_history')}
@@ -260,7 +265,16 @@ export function QueueSection({ items, channelName, offline, onUndo, now }: Queue
       text = t('queue.status.done', { when: formatRelative(it.updated_at, now, locale) })
       const note = doneNote(it.error)
       if (note) text = `${text} · ${t(`queue.note.${note}`)}`
-    } else text = it.error?.trim() ? t('queue.status.failed', { reason: it.error.trim() }) : t('queue.status.failed_unknown')
+    } else {
+      // the extension sends a closed set of codes: in words, in the app language; an unknown code never shows raw
+      const why = failureReason(it.error)
+      text =
+        why.kind === 'code'
+          ? t('queue.status.failed', { reason: t(`queue.reason.${why.code}`) })
+          : why.kind === 'text'
+            ? t('queue.status.failed', { reason: why.text })
+            : t('queue.status.failed_unknown')
+    }
     const canUndo = it.status === 'approved' && !it.id.startsWith('local:')
     return {
       id: it.id,
@@ -311,9 +325,11 @@ export interface ExSectionProps {
   onResubscribe: (channel: Channel) => void
   onRetry: () => void
   now: number
+  /** `ex_retention_days` (GET /cleanup); the default only from an older backend */
+  days?: number
 }
 
-export function ExSection({ rows, error, queued, onResubscribe, onRetry, now }: ExSectionProps) {
+export function ExSection({ rows, error, queued, onResubscribe, onRetry, now, days = EX_RETENTION_DAYS }: ExSectionProps) {
   const t = useT('cleanup')
   const locale = useLocale()
   let body: ReactNode
@@ -361,7 +377,7 @@ export function ExSection({ rows, error, queued, onResubscribe, onRetry, now }: 
       </RowList>
     ) : (
       <RowList label={t('ex.label')}>
-        <InfoRow icon="history" text={t('ex.empty', { days: EX_RETENTION_DAYS })} />
+        <InfoRow icon="history" text={t('ex.empty', { days })} />
       </RowList>
     )
   } else if (error) {
@@ -376,7 +392,7 @@ export function ExSection({ rows, error, queued, onResubscribe, onRetry, now }: 
   }
   return (
     <div data-part="cleanup-ex">
-      <Section title={t('ex.title')} count={rows ? rows.length : null} description={t('ex.description', { days: EX_RETENTION_DAYS })}>
+      <Section title={t('ex.title')} count={rows ? rows.length : null} description={t('ex.description', { days })}>
         {body}
       </Section>
     </div>

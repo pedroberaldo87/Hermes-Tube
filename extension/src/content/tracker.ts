@@ -289,7 +289,8 @@ export const tracker: ContentModule = {
   ROUTES,
   REAL_ROUTES,
   COMMANDS: [],
-  matches: (url) => url.pathname === '/watch',
+  // D1 (plan A13): only while paired (`state` is the cached ExtState, erased on unpair); the background refuses too
+  matches: (url, state) => state !== null && url.pathname === '/watch',
   start(ctx) {
     active?.stop()
     active = createTracker({ counter: sessionCounter, send: (type, ev) => ctx.send(type, ev) })

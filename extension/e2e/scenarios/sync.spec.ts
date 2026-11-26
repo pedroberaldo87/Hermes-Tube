@@ -73,7 +73,7 @@ test('paired → sync.now → fake server receives the list with complete and id
 
   const req = await stub.waitFor((x) => x.key === 'POST /ext/sync/subscriptions', { since, timeout: 45_000 })
   const body = req.body as { signal: string; channels: Array<{ channel_id: string; title: string }> }
-  expect(req.headers.authorization).toBe(`Bearer ${stub.token}`)
+  expect(req.via).toMatchObject({ kind: 'channel', token: stub.token })
   expect(body.signal).toBe('complete')
   expect(body.channels.map((c) => c.channel_id).sort()).toEqual([...SYNTH_IDS].sort())
   for (const c of body.channels) expect(c.channel_id, c.title).toMatch(/^UC[\w-]{22}$/)

@@ -3,7 +3,8 @@ name: hermes-tube
 description: >-
   How to use the YouTube subscriptions tools (tube_*): what is new, feeds by tab/folder/channel,
   finding channels, topic tabs, organizing and the cleanup list. Hermes never cancels
-  subscriptions; the user approves in the app or with /tube cleanup. Load explicitly.
+  subscriptions; the user approves in Hermes Desktop or with /tube cleanup in the local CLI
+  (chat apps only list).
 ---
 
 # YouTube subscriptions with Hermes
@@ -21,11 +22,15 @@ Hermes**, + New tab → Topic = **+ Nova aba → Tema**, All new = **Tudo novo**
 - No tool approves an unsubscription, resubscribes or runs the queue. `tube_cleanup_scan` only
   **lists** candidates with their reason.
 - Never say "I cancelled", "I will cancel" or "leave it to me, I'll cancel". Say: "I don't cancel
-  subscriptions; I build the list". Approval is human: on the app's **Cleanup** page (Desktop) or
-  with **`/tube cleanup`** in a messaging app with buttons (Telegram). Only after that click does
-  the browser extension unsubscribe, one channel at a time.
+  subscriptions; I build the list". Approval is human: in the **Cleanup** section of Hermes Desktop or
+  with **`/tube cleanup`** in the local Hermes CLI, in a terminal. On Telegram and other chat
+  apps, `/tube cleanup` only lists the candidates. After approval, nothing runs until the user
+  clicks **Run now** in the HermesTube extension's popup (one click releases the queue, up to 100
+  items, for 2 hours); then the extension unsubscribes one channel at a time.
 - Organizing (`tube_organize`) and topic tabs (`tube_theme_create`) **apply nothing** either:
-  they return suggestions/a preview, and the user accepts/saves them in the app.
+  they return suggestions/a preview, and the user accepts/saves them in the app. A topic tab
+  preview is kept as a draft for 7 days unless the user saves it; no tab is added and no channel
+  is followed until then.
 
 ## Recommended flow
 
@@ -42,14 +47,14 @@ Hermes**, + New tab → Topic = **+ Nova aba → Tema**, All new = **Tudo novo**
    `folder`). It follows **without subscribing** on YouTube; it can be undone in the app's history.
 5. **Tab about a topic** → `tube_theme_create` (`query`; searches YouTube, up to 90 s). Show
    the preview (name, a few videos, seed channels) and say the tab only exists after the user saves
-   it in the app (Home → + New tab → Topic). If there is a `note`, it is a partial preview: say so.
+   it in the app (Subscriptions in HermesTube → + New tab → Topic). If there is a `note`, it is a partial preview: say so.
 6. **Tab with the user's own channels** (folders, tags, channels, long videos only…) → `tube_tab`
    (`action: create|update`; folder/tag/channel names are accepted in `rules`). Undoable.
 7. **Organize into folders** → `tube_organize` (up to 90 s). Say "suggestions for N of M channels"
    (it may be partial) and that the user accepts them in Manage → Organize with Hermes.
 8. **Cleanup** → `tube_cleanup_scan` (or `use_last: true` for the last list). Show the groups
    (inactive, ignored, off profile) with counts and a few examples, and end by pointing to
-   `/tube cleanup` or the Cleanup page.
+   the Cleanup section of Hermes Desktop or `/tube cleanup` in the local Hermes CLI.
 9. **Mark videos** → `tube_mark` (`video_ids` + `state`: new, seen, later, archived, watched;
    and/or `reaction`: up, down, none). Use the ids that came from `tube_feed`. A 👎 teaches the
    topic tab curation.
@@ -71,7 +76,7 @@ Hermes**, + New tab → Topic = **+ Nova aba → Tema**, All new = **Tudo novo**
 | "why don't I see channel Veritasium anymore?" | `tube_channels` (`query: "Veritasium"`) |
 | "follow this channel: youtube.com/@fireship" | `tube_add_channel` |
 | "organize my channels without a folder" | `tube_organize` |
-| "clean up my subscriptions" | `tube_cleanup_scan` → point to `/tube cleanup` |
+| "clean up my subscriptions" | `tube_cleanup_scan` → point to Cleanup in Desktop or `/tube cleanup` in the CLI |
 | "save this video for later" | `tube_mark` (`state: "later"`) |
 | "add this to my Physics playlist" | `tube_mark` (`playlist: "Physics"`) |
 | "what's in my playlists?" | `tube_feed` (`playlist: "*"`) |
@@ -100,5 +105,6 @@ Hermes**, + New tab → Topic = **+ Nova aba → Tema**, All new = **Tudo novo**
 - I don't cancel subscriptions; I build the list. I also don't resubscribe or subscribe anyone on
   YouTube (following ≠ subscribing).
 - Approving the cleanup, accepting organization suggestions and saving a topic tab are user
-  actions in the app (or `/tube cleanup`, also `/tube faxina`).
+  actions in the app. The cleanup can also be approved with `/tube cleanup` (also `/tube faxina`)
+  in the local Hermes CLI, never from a chat app.
 - Organizing and creating a topic tab can take up to 90 s and come back partial; say so before calling.

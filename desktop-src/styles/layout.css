@@ -47,6 +47,12 @@
   gap: 6px;
 }
 
+.PFX_page-actions-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .PFX_page-toolbar {
   padding: 0 var(--PFX_pad);
 }
@@ -90,8 +96,11 @@
     padding-top: 14px;
   }
 
+  /* the actions take their own row and wrap inside it, so the last one ("More") stays on screen */
   .PFX_page-actions {
+    flex: 0 1 auto;
     flex-wrap: wrap;
+    min-width: 0;
   }
 }
 
@@ -229,8 +238,136 @@
 }
 
 /* inside the page strip: subtle, flush with the edges */
-.PFX_page-banner > .PFX_banner {
+.PFX_page-banner > .PFX_banner,
+.PFX_page-banner > .PFX_banner-stack > .PFX_banner {
   padding: 7px var(--PFX_s3);
+}
+
+/* a notice that asks for a step (the extension update strip): the theme's amber as a full background. The ink is
+   black or white, picked from the amber's own lightness (the host's amber, light and dark themes: black, 6.6:1; a
+   theme with a dark amber gets white), so the text and the solid button stay at AA contrast on any theme. */
+.PFX_banner[data-strong='true'] {
+  --PFX_amber: var(--ui-yellow);
+  --PFX_on-amber: oklch(from var(--PFX_amber) clamp(0, (0.62 - l) * 1000, 1) 0 0);
+  border-color: transparent;
+  background: var(--PFX_amber);
+  color: var(--PFX_on-amber);
+}
+
+.PFX_banner[data-strong='true'] .PFX_banner-icon,
+.PFX_banner[data-strong='true'] .PFX_banner-title {
+  color: var(--PFX_on-amber);
+}
+
+.PFX_banner[data-strong='true'] .PFX_banner-title {
+  font-weight: 700;
+}
+
+.PFX_banner[data-strong='true'] .PFX_banner-actions {
+  align-self: center;
+  margin: 0;
+}
+
+/* the action: a solid button in the ink, its label in the amber */
+.PFX_banner[data-strong='true'] [data-part='banner-action'] {
+  border-color: transparent;
+  background: var(--PFX_on-amber);
+  color: var(--PFX_amber);
+  font-weight: 600;
+}
+
+.PFX_banner[data-strong='true'] [data-part='banner-action']:hover {
+  background: color-mix(in oklab, var(--PFX_on-amber) 86%, var(--PFX_amber));
+}
+
+.PFX_banner[data-strong='true'] [data-part='banner-action']:focus-visible {
+  outline: 2px solid var(--PFX_on-amber);
+  outline-offset: 2px;
+}
+
+.PFX_banner[data-strong='true'] code,
+.PFX_banner[data-strong='true'] a {
+  color: inherit;
+}
+
+/* the update's browsers, one line each (strip and dialog): name · last seen, where it stands, Disconnect */
+.PFX_extupd-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--PFX_s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.PFX_extupd-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--PFX_s2);
+  min-width: 0;
+}
+
+.PFX_extupd-icon {
+  display: inline-flex;
+  flex: none;
+  height: var(--PFX_lh-body);
+  align-items: center;
+  color: var(--PFX_fg3);
+}
+
+.PFX_extupd-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.PFX_extupd-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--PFX_s2);
+  min-width: 0;
+}
+
+.PFX_extupd-name {
+  color: var(--ui-text-primary);
+  font-weight: 600;
+}
+
+.PFX_extupd-seen,
+.PFX_extupd-note {
+  color: var(--PFX_fg3);
+}
+
+.PFX_extupd-row[data-state='updated'] .PFX_extupd-note {
+  color: var(--ui-text-secondary);
+}
+
+.PFX_extupd-note-icon {
+  display: inline-flex;
+  vertical-align: -2px;
+}
+
+.PFX_extupd-row[data-state='updated'] .PFX_extupd-note-icon {
+  color: var(--ui-green);
+}
+
+.PFX_extupd-disconnect {
+  flex: none;
+}
+
+.PFX_extupd-failed {
+  margin: 0;
+  color: var(--ui-red);
+}
+
+/* two notices in the page strip (the demo notice on top of the page's own) */
+.PFX_banner-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--PFX_s2);
+  min-width: 0;
 }
 
 /* --------------------------------------------------------------- Stack */

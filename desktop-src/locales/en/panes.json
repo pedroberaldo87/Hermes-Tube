@@ -87,5 +87,13 @@
     "show": "Show channels panel",
     "hide": "Hide channels panel",
     "elsewhere": "The channels panel isn't in the right sidebar. To hide it, right-click its tab and choose Hide."
+  },
+  "filter": {
+    "only_favorites": "Only favorites"
+  },
+  "favorites_empty": {
+    "title": "No favorites yet",
+    "description": "Star a folder or a channel to see it here.",
+    "action": "Show all"
   }
 }

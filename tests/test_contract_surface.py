@@ -152,6 +152,13 @@ FORM_HIDDEN = {
 def test_config_schema_is_flat_and_matches_settings_defaults() -> None:
     schema = MANIFEST["config_schema"]
     assert set(schema) == set(T.SETTINGS_DEFAULTS) - FORM_HIDDEN
+    assert set(schema) == {
+        "rss_interval_min",
+        "language",
+        "ex_retention_days",
+        "theme_refresh_days",
+        "mascot_favorites",
+    }
     for key, spec in schema.items():
         assert "." not in key
         assert spec["default"] == T.SETTINGS_DEFAULTS[key], key
@@ -497,8 +504,7 @@ def test_register_command_hook_aux_blueprints_unload(registered: Any) -> None:
     wiring = importlib.import_module("tube_pkg.wiring")
     assert wiring.CURATOR_TASK in registered.aux_tasks
     assert wiring.CURATOR_TASK != "curator"  # reserved Hermes key (built-in task)
-    assert len(registered.blueprints) == 3
-    assert {b.key.split(":", 1)[1] for b in registered.blueprints} <= set(T.ROUTINE_KEYS)
+    assert registered.blueprints == []  # none since 0.2.2 (decision D4, review B-01)
     assert registered.unload_callbacks
     assert any(key.startswith(f"{PLUGIN_ID}:") for key in registered.skills)
 
@@ -603,12 +609,19 @@ def test_settings_defaults_and_coercion(tmp_path: Path) -> None:
     assert s.get("rss_interval_min") == 45
 
 
-def test_settings_set_validates_and_persists(tmp_path: Path) -> None:
+def test_settings_set_validates_and_persists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Persisted through the real ``ctx.set_config`` of the calling profile (plan A7)."""
+    plugins = pytest.importorskip("hermes_cli.plugins")
+    manifest_mod = pytest.importorskip("hermes_cli.plugins_manifest")
     settings_mod = importlib.import_module("tube_pkg.adapters.settings")
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.yaml").write_text("model: x\n", encoding="utf-8")
-    s = settings_mod.build(home=home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    ctx = plugins.PluginContext(manifest_mod.PluginManifest(name=PLUGIN_ID), None)
+    s = settings_mod.build(ctx=ctx, home=home)
     with pytest.raises(T.ValidationError):
         s.set("nope", 1)
     with pytest.raises(T.ValidationError):
@@ -618,7 +631,8 @@ def test_settings_set_validates_and_persists(tmp_path: Path) -> None:
     s.set("extras_hn_lens", True)
     s.set("rss_interval_min", 15)
     assert s.get("extras_hn_lens") is True
-    assert settings_mod.build(home=home).snapshot().rss_interval_min == 15
+    assert settings_mod.build(ctx=ctx, home=home).snapshot().rss_interval_min == 15
+    assert settings_mod.build(home=home).snapshot().rss_interval_min == 15  # file, read-only
     cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
     assert cfg["model"] == "x"
     assert cfg["plugins"]["entries"][PLUGIN_ID]["settings"]["extras_hn_lens"] is True

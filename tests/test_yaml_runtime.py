@@ -1,9 +1,9 @@
 """YAML reads work in the Hermes runtime, which ships no PyYAML.
 
 Hermes parses YAML with ruamel.yaml (``hermes_yaml``) and does not declare PyYAML, so on a stock
-install ``import yaml`` fails. Every place in the plugin that reads YAML by itself (the extension
-server's enabled guard, the file fallbacks of the settings and the language rule, the skill
-description) must keep working without it.
+install ``import yaml`` fails. Every place in the plugin that reads YAML by itself (the file
+fallbacks of the settings and the language rule, the skill description) must keep working
+without it.
 """
 
 from __future__ import annotations
@@ -55,14 +55,6 @@ def test_loader_raises_import_error_without_any_parser(
     loader = importlib.import_module("tube_pkg._yaml")
     with pytest.raises(ImportError):
         loader.safe_load("a: 1\n")
-
-
-def test_ext_server_guard_reads_config_without_pyyaml(no_pyyaml: None, tmp_path: Path) -> None:
-    server = importlib.import_module("tube_pkg.ext._server")
-    home = _write_config(tmp_path / "home", f"plugins:\n  disabled:\n    - {PLUGIN_ID}\n")
-    assert server.plugin_enabled(home) is False
-    _write_config(home, f"plugins:\n  enabled: [{PLUGIN_ID}]\n")
-    assert server.plugin_enabled(home) is True
 
 
 def test_settings_file_fallback_reads_config_without_pyyaml(

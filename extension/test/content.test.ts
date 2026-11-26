@@ -5,7 +5,7 @@ import { STORAGE_KEYS } from '../../shared/ext-messages'
 import type { ExtState } from '../../shared/api-types'
 import { CONTENT_ATTR, startContent, type ContentModule } from '../src/lib/content'
 import { CONTENT_MODULES } from '../src/lib/registry-content'
-import { EXT_STATE_EXAMPLE } from '../src/lib/stubs'
+import { EXT_STATE_EXAMPLE } from './contract-examples'
 import { chromeFake } from './setup-chrome'
 
 function fakeModule(name: string, matches: ContentModule['matches'], log: string[], extra: Partial<ContentModule> = {}): ContentModule {
@@ -112,7 +112,7 @@ describe('startContent', () => {
   })
 })
 
-describe('content skeletons: where each module attaches', () => {
+describe('content modules: where each one attaches', () => {
   const S = (over: Partial<ExtState> = {}): ExtState => ({ ...EXT_STATE_EXAMPLE, ...over })
   const mod = (name: string) => {
     const m = CONTENT_MODULES.find((x) => x.MODULE === name)
@@ -120,21 +120,15 @@ describe('content skeletons: where each module attaches', () => {
     return m
   }
 
-  it('scraper on /feed/channels; tracker on /watch; search on /results', () => {
+  it('scraper on /feed/channels; tracker on /watch', () => {
     expect(mod('content/scraper').matches(at('/feed/channels'), S())).toBe(true)
     expect(mod('content/scraper').matches(at('/watch?v=abcdefghijk'), S())).toBe(false)
     expect(mod('content/tracker').matches(at('/watch?v=abcdefghijk'), S())).toBe(true)
-    expect(mod('content/search').matches(at('/results?search_query=a'), S())).toBe(true)
   })
 
-  it('sidebar only when paired (with state); thumbs only with the Extra; home only on / with home_on_youtube', () => {
+  it('sidebar only when paired (with state)', () => {
     expect(mod('content/sidebar').matches(at('/'), null)).toBe(false)
     expect(mod('content/sidebar').matches(at('/'), S())).toBe(true)
-    expect(mod('content/thumbs').matches(at('/'), S({ extras_honest_thumbnails: false }))).toBe(false)
-    expect(mod('content/thumbs').matches(at('/'), S({ extras_honest_thumbnails: true }))).toBe(true)
-    expect(mod('content/home').matches(at('/'), S({ home_on_youtube: true }))).toBe(true)
-    expect(mod('content/home').matches(at('/watch'), S({ home_on_youtube: true }))).toBe(false)
-    expect(mod('content/home').matches(at('/'), S({ home_on_youtube: false }))).toBe(false)
   })
 
   it('unsubscribe only by command (never attaches on its own)', () => {

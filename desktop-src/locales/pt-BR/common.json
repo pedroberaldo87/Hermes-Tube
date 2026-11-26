@@ -3,8 +3,16 @@
   "loading": "Carregando…",
   "empty": "Nada por aqui ainda",
   "retry": "Tentar de novo",
+  "update_restart": "Reinicie o Hermes para terminar de atualizar o HermesTube.",
+  "stale_screen": {
+    "text": "O HermesTube foi atualizado. Para usar a versão nova, abra a paleta de comandos e execute “Reload desktop plugins”.",
+    "reload": "Abrir paleta de comandos"
+  },
   "close": "Fechar",
   "error_title": "Algo deu errado",
+  "texts_unavailable": "O HermesTube não conseguiu carregar os textos do Hermes.",
+  "plugin_absent": "O HermesTube não está instalado no Hermes conectado a esta janela ({name}).",
+  "plugin_absent_unnamed": "O HermesTube não está instalado no Hermes conectado a esta janela.",
   "open_desktop_backend": "Isto precisa da IA do Hermes. Abra pelo app Hermes Desktop com o backend local (ou use /tube no chat).",
   "reconnect_open_hermes": "Abra o Hermes para reconectar a extensão do navegador.",
   "already_executed": "Já executado — use Reinscrever em Faxina → Ex-inscrições.",
@@ -14,14 +22,12 @@
   "nav": {
     "home": "Inscrições",
     "manage": "Gerenciar inscrições",
-    "cleanup": "Faxina",
-    "extras": "Extras"
+    "cleanup": "Faxina"
   },
   "routes": {
     "home": "Inscrições",
     "manage": "Gerenciar",
     "cleanup": "Faxina",
-    "extras": "Extras",
     "watch": "Assistindo"
   },
   "pane": {
@@ -40,8 +46,7 @@
     "organize": "Inscrições: organizar com o Hermes",
     "cleanup": "Inscrições: faxina",
     "new-theme-tab": "Inscrições: nova aba por assunto",
-    "refresh-now": "Inscrições: atualizar agora",
-    "open-extras": "Inscrições: extras"
+    "refresh-now": "Inscrições: atualizar agora"
   },
   "refresh": {
     "started": "Atualizando as inscrições…",
@@ -53,13 +58,8 @@
     "tab-editor": "Aba",
     "organize": "Organizar com o Hermes",
     "theme": "Nova aba por assunto",
-    "list-import": "Importar uma lista",
     "history": "Histórico",
     "create-tab": "Criar aba com a seleção"
-  },
-  "placeholder": {
-    "title": "Em breve",
-    "description": "Esta tela ainda está sendo construída."
   },
   "video": {
     "new": "Novo",
@@ -76,14 +76,6 @@
       "s": "{count} s"
     },
     "views": "{count} visualizações",
-    "why": {
-      "folder": "Pasta",
-      "tag": "Tag",
-      "channel": "Canal",
-      "theme": "Assunto",
-      "hn": "Hacker News",
-      "list": "Lista"
-    },
     "badge": {
       "hn": "HN recomenda"
     }
@@ -111,6 +103,7 @@
     "expired": "O código de pareamento expirou.",
     "used": "O código de pareamento já foi usado.",
     "locked": "Tentativas demais. Gere um código novo.",
+    "invite_refused": "O convite da extensão não pode ser usado.",
     "ext_endpoint_down": "O endereço da extensão está fora do ar. Abra o Hermes para reconectar.",
     "internal": "Erro inesperado."
   },
@@ -123,7 +116,6 @@
       "archive": "Arquivar",
       "up": "Gostei",
       "down": "Não curti",
-      "open": "Abrir",
       "watched_do": "Marcar como visto",
       "watched_undo": "Desfazer visto",
       "later_do": "Guardar em Ver depois",
@@ -201,7 +193,6 @@
     },
     "approval": {
       "what": "O que vai acontecer",
-      "cancel": "Cancelar",
       "not_now": "Agora não"
     },
     "pairing": {
@@ -232,9 +223,17 @@
       "title": "Boas-vindas",
       "tagline": "Suas inscrições. Do seu jeito."
     },
-    "dialog": {
-      "more_above": "Há mais acima",
-      "more_below": "Há mais abaixo"
+    "demo": {
+      "notice": "A demonstração está carregada. Alguns canais aqui são de demonstração.",
+      "clear": "Limpar a demonstração",
+      "review_title": "Limpar a demonstração?",
+      "review_desc": "Só sai o que a demonstração adicionou.",
+      "effect_channels": "Os canais da demonstração saem da sua lista.",
+      "effect_folders": "As pastas da demonstração e a aba por assunto da demonstração são apagadas. Uma pasta que também tem canais seus fica.",
+      "effect_keep": "Seus canais, pastas e favoritos ficam como estão. Nada muda no YouTube.",
+      "confirm": "Limpar a demonstração",
+      "cleared": "Demonstração limpa. Só os canais da demonstração saíram.",
+      "clear_failed": "Não deu para limpar a demonstração. Tente de novo."
     }
   },
   "sections": {
@@ -252,7 +251,7 @@
     "failed": "Não deu para salvar a playlist: {error}",
     "picker": {
       "title": "Adicionar à playlist",
-      "description": "Suas playlists ficam no HermesTube, neste computador. Nada muda no YouTube.",
+      "description": "Suas playlists ficam no HermesTube, neste Hermes. Nada muda no YouTube.",
       "loading": "Carregando suas playlists…",
       "empty": "Nenhuma playlist ainda. Crie a primeira aqui embaixo.",
       "new": "Nova playlist…",

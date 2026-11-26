@@ -147,6 +147,9 @@ interface World {
 const okEnv = <T>(data: T): Envelope<T> => ({ ok: true, data }) as Envelope<T>
 const conn = (state: ConnectionStatus['state']): ConnectionStatus => ({ state, port: 47615, device_id: 'dev_1', last_ok_at: null, error: null })
 
+/** clicks the tests treat as the person's (jsdom's are all synthetic); `undefined` = the module's own check */
+let trustClicks: ((e: Event) => boolean) | undefined
+
 function world(state: ExtState = baseState(), handlers: Record<string, Handler> = {}): World {
   const listeners = new Set<ContentStateListener>()
   const sent: Array<[string, unknown]> = []
@@ -172,7 +175,7 @@ function world(state: ExtState = baseState(), handlers: Record<string, Handler> 
       return () => listeners.delete(cb)
     }
   }
-  const mod = createSidebarModule({ inspect: (kind, root) => (roots[kind] = root), now: () => NOW })
+  const mod = createSidebarModule({ inspect: (kind, root) => (roots[kind] = root), now: () => NOW, trusted: trustClicks })
   return {
     ctx,
     sent,
@@ -756,6 +759,10 @@ describe('keyboard', () => {
 describe('mark as read', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    trustClicks = () => true
+  })
+  afterEach(() => {
+    trustClicks = undefined
   })
 
   async function openTech(): Promise<World> {
@@ -817,5 +824,16 @@ describe('mark as read', () => {
     await vi.advanceTimersByTimeAsync(5000)
     await tick()
     expect(reads(w)).toEqual([['read.mark', { kind: 'tab', id: 'all-new' }]])
+  })
+
+  it('an untrusted click on Mark as read sends nothing (C18)', async () => {
+    trustClicks = undefined // the module's own isTrusted check
+    const page = await openTech()
+    // the page's synthetic click (jsdom's click() is never trusted)
+    click(panel(page)!.querySelector('[data-part="mark"]'))
+    await vi.advanceTimersByTimeAsync(10000)
+    await tick()
+    expect(reads(page)).toHaveLength(0)
+    expect(panel(page)!.querySelector('[data-part="undo-bar"]')).toBeNull()
   })
 })

@@ -7,6 +7,9 @@ generated for it. The ids are synthetic (`UCsample…`, `smp…`) and do not res
 - `catalog.json`: 6 folders, 18 channels, 40 videos and one topic tab ("Wildlife Documentaries",
   7 more channels, 14 videos), plus 2 local playlists ("Weekend projects", "Slow evenings") made
   only of catalog videos.
+- The Playlists screenshot (`docs/screenshots/playlists.png`) shows one
+  playlist, "Weekend watchlist", with one video. It was taken on a profile with that playlist only, not with the two
+  playlists of `catalog.json`.
 - `thumbs/<video id>.jpg`: one 960×540 thumbnail per video.
 
 The plugin does not ship or read this folder. Its built-in demo is a separate list of public channels

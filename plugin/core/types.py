@@ -12,7 +12,7 @@ Source of truth for the implementation modules, which only see this file and the
   table directly is allowed.
 - **Services that write history** take an ``actor`` and call ``ChangeLog.record``.
 - **Blocking operations** (``Organizer.organize``, ``Cleanup.scan``, ``Themes.create``,
-  ``ListImporter.import_list``, ``Refresher.refresh_all``) take ``timeout`` and ``on_progress``;
+  ``Refresher.refresh_all``) take ``timeout`` and ``on_progress``;
   they raise ``OperationTimeout`` when it runs out. REST routes never call them (only
   ``JobRunner`` or ``Refresher.kick_if_due``).
 - **Construction**: each module exports ``build(*, <named deps>)`` as in ``BUILDS``; every
@@ -25,13 +25,13 @@ from __future__ import annotations
 import dataclasses
 import enum
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, runtime_checkable
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 5
 """Version of ``contract/schema.sql``; stored in ``meta.schema_version``."""
 
 Timestamp = int
@@ -55,6 +55,10 @@ REST_BUDGET_S = 2.0
 """Maximum response time of a REST route."""
 EXT_STATE_POLL_S = 30.0
 SEARCH_JOBS_POLL_S = 3.0
+SEARCH_EXECUTOR_WINDOW_S = 90.0
+"""Proof that the extension executes delegated searches: some device fetched
+``GET /ext/search-jobs`` less than this ago (an executing extension polls that route on every
+state read, every ``EXT_STATE_POLL_S``). Without it ``Searcher.search_many`` does not wait."""
 JOB_POLL_S = 2.0
 LLM_BATCH_CHANNELS = 60
 LLM_BATCH_VIDEOS = 120
@@ -74,6 +78,9 @@ META_REFRESH_LOCK = "refresh_lock"
 META_EXT_PORT = "ext_port"
 """Port of the plugin's own server (fallback transport), if enabled."""
 META_DEMO_LOADED = "demo_loaded"
+META_BROWSER_PREFS = "browser_prefs"
+"""Browser preferences (``BrowserPrefs`` as JSON), shared by the Desktop and the extension.
+Missing or unreadable value = ``BrowserPrefs()`` (the defaults)."""
 
 EVENT_NAMES = (
     "refresh.done",
@@ -86,8 +93,24 @@ EVENT_NAMES = (
 )
 """``broadcast_plugin_event`` events. The event speeds things up, the query guarantees them."""
 
-ROUTINE_KEYS = ("bom-dia", "favoritos", "resumo-pasta", "faxina-mensal", "pasta-novos")
-"""Keys of the 5 routines."""
+ROUTINE_KEYS = (
+    "morning-digest",
+    "favorites-alert",
+    "folder-digest",
+    "cleanup-monthly",
+    "new-without-folder",
+)
+"""Keys of the 5 routines (cron job ``<id>-<key>``, shim ``<id>-<key>.py``, marks
+``routine.<key>.*``)."""
+LEGACY_ROUTINE_KEYS: tuple[tuple[str, str], ...] = (
+    ("bom-dia", "morning-digest"),
+    ("favoritos", "favorites-alert"),
+    ("resumo-pasta", "folder-digest"),
+    ("faxina-mensal", "cleanup-monthly"),
+    ("pasta-novos", "new-without-folder"),
+)
+"""``(0.1.0 key, key)``: the Portuguese keys 0.1.0 installed (plan B26). Schema 5 moves their
+marks; the routines installer renames their cron jobs and shims."""
 MAINTENANCE_SCRIPTS = ("maintenance.py",)
 """Scripts in ``plugin/routines/`` that the ``RoutinesInstaller`` installs by name."""
 
@@ -111,6 +134,7 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "extras_hn_lens": False,
     "extras_hn_channels": False,
     "extras_import_lists": False,
+    "mascot_favorites": True,
 }
 """Flat ``config_schema`` keys with the default of each one."""
 
@@ -357,6 +381,14 @@ class SyncSignal(enum.StrEnum):
     partial = "partial"
 
 
+class BarPosition(enum.StrEnum):
+    """Where the HermesTube bar goes on youtube.com (``BrowserPrefs.bar_position``)."""
+
+    left = "left"
+    right = "right"
+    off = "off"
+
+
 class Actor(enum.StrEnum):
     user = "user"
     hermes = "hermes"
@@ -371,8 +403,6 @@ class AiTask(enum.StrEnum):
     cleanup_reasons = "cleanup_reasons"
     theme_expand = "theme_expand"
     theme_curate = "theme_curate"
-    list_extract = "list_extract"
-    digest = "digest"
 
 
 class BatchOp(enum.StrEnum):
@@ -438,6 +468,9 @@ class ChangeAction(enum.StrEnum):
     theme_save = "theme_save"
     demo_load = "demo_load"
     data_import = "data_import"
+    playlist_add = "playlist_add"
+    """Videos added to a local playlist from the browser (the Desktop's playlist writes are not
+    history)."""
 
 
 # --------------------------------------------------------------------------------------------
@@ -491,7 +524,8 @@ class PairingFailed(Unauthorized):
 
 class UndoRefused(TubeError):
     """Undo refused. ``reason``: ``already_executed`` (the cancellation already ran or is running)
-    · ``not_undoable`` (action without undo) · ``already_undone``. Nothing changes when raised."""
+    · ``not_undoable`` (action without undo) · ``already_undone`` · ``other_actor`` (the extension
+    asked to undo a change it did not make). Nothing changes when raised."""
 
     code = "undo_refused"
 
@@ -580,6 +614,8 @@ ERROR_HTTP_STATUS: Mapping[str, int] = MappingProxyType(
         "expired": 400,
         "used": 400,
         "locked": 400,
+        # the invitation in the extension package (``core/ext_invite``; ``reason`` names it)
+        "invite_refused": 400,
         # REST / any
         "ext_endpoint_down": 503,
         "internal": 500,
@@ -697,6 +733,8 @@ class Folder:
     parent_id: str | None = None
     color: str | None = None
     sort: int = 0
+    favorite: bool = field(default=False, metadata={"optional": True})
+    """⭐ folder (schema 3). Always sent by this version; absent (older plugin) = ``false``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1009,6 +1047,11 @@ class FolderCount:
     name: str
     count: int
     parent_id: str | None = None
+    favorite: bool = field(default=False, metadata={"optional": True})
+    """⭐ folder. Absent from an older plugin = ``false``."""
+    sort: int = field(default=0, metadata={"optional": True})
+    """Order among the sibling folders (``Folder.sort``). Absent from an older plugin = keep the
+    order of the list."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1065,6 +1108,26 @@ class RefreshReport:
 
 
 @dataclass(frozen=True, slots=True)
+class BrowserPrefs:
+    """Preferences of the HermesTube bar and home in the browser. One record per profile, kept
+    in ``meta`` (``META_BROWSER_PREFS``) and written by the Desktop (``PATCH /prefs/browser``) or
+    by the extension (``PATCH /ext/prefs``). What only one browser should remember (block
+    collapsed, dock open, folders open in the tree) stays in ``chrome.storage.local``."""
+
+    bar_position: BarPosition = BarPosition.left
+    """``left`` = inside YouTube's left menu (default); ``right`` = own dock on the right edge;
+    ``off`` = nothing is injected."""
+    only_favorites: bool = False
+    """The bar shows only the ⭐ folders (with everything in them) and the Favorites tab."""
+    home_enabled: bool = False
+    """The extension's own home page is on (next round; stored already)."""
+    home_replaces_youtube: bool = False
+    """Opening youtube.com/ goes to the extension's home page (next round; stored already)."""
+    updated_at: Timestamp | None = None
+    """Server time of the last write; ``null`` = never written (defaults)."""
+
+
+@dataclass(frozen=True, slots=True)
 class ExtState:
     """Body of ``GET /ext/state`` (read by the extension every 30 s while paired)."""
 
@@ -1084,6 +1147,17 @@ class ExtState:
     language: str = "auto"
     device_id: str | None = None
     server_time: Timestamp = 0
+    prefs: BrowserPrefs = field(default_factory=BrowserPrefs, metadata={"optional": True})
+    """Browser preferences (the same ones as ``GET /ext/prefs``). Absent from an older plugin =
+    ``BrowserPrefs()`` defaults."""
+    favorites_new_total: int = field(default=0, metadata={"optional": True})
+    """New videos counted once each in the union of the channels inside the ⭐ folders (with
+    their subfolders) and the ⭐ channels, by the same rules as ``new_total``: the bar's top count
+    with "Only favorites" on. Absent from an older plugin."""
+    extension_version: str | None = field(default=None, metadata={"optional": True})
+    """Version of the extension shipped in this plugin (``N.N.N``): an extension that runs an
+    older one offers to update itself. ``null`` without a bundled extension; absent from an older
+    plugin."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1533,6 +1607,15 @@ class Device:
     revoked_at: Timestamp | None = None
     origin: str | None = None
     """``chrome-extension://<id>`` pinned at pairing when the request carried ``Origin``."""
+    ext_version: str | None = field(default=None, metadata={"optional": True})
+    """Last extension version (``manifest.json`` ``version``, ``N.N.N``) the browser reported in
+    ``GET /ext/state?v=``. ``GET /devices`` always sends it, ``null`` when the browser never told
+    (an older extension does not send ``v``)."""
+    ext_build: str | None = field(default=None, metadata={"optional": True})
+    """Build stamp (64 lowercase hex: the hash of the built extension files its service worker
+    was loaded from) the browser reported with its version in ``GET /ext/state?b=``. ``GET
+    /devices`` always sends it, ``null`` when the browser never told (an extension older than the
+    stamp)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1608,8 +1691,11 @@ class InstallReport:
 class MaintenanceReport:
     ex_to_ignored: tuple[str, ...] = ()
     themes_refreshed: tuple[str, ...] = ()
+    """Always empty from the daily cron: refreshing a topic needs the extension's search."""
     jobs_purged: int = 0
     search_jobs_purged: int = 0
+    changes_pruned: int = 0
+    themes_expired: int = 0
 
 
 # ----------------------------------------------------------------------------- configuration
@@ -1626,6 +1712,8 @@ class SettingsSnapshot:
     extras_hn_lens: bool = False
     extras_hn_channels: bool = False
     extras_import_lists: bool = False
+    mascot_favorites: bool = True
+    """The mascot's note about new videos from ⭐ channels (passed on in ``GET /status``)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1757,6 +1845,15 @@ class UndoVideoState(UndoData):
 
 
 @dataclass(frozen=True, slots=True)
+class UndoPlaylistAdd(UndoData):
+    playlist_id: str
+    video_ids: tuple[str, ...]
+    """Only the videos this write added (one already in the playlist is not here)."""
+    added_at: Timestamp
+    """``playlist_items.added_at`` of those items: the undo leaves an item added again since."""
+
+
+@dataclass(frozen=True, slots=True)
 class UndoMarkRead(UndoData):
     before: Mapping[str, Timestamp | None]
     """channel_id → previous ``watermarks.seen_up_to``."""
@@ -1811,6 +1908,7 @@ UNDO_TYPES: dict[ChangeAction, type[UndoData]] = {
     ChangeAction.theme_save: UndoThemeSave,
     ChangeAction.demo_load: UndoDemoLoad,
     ChangeAction.data_import: UndoNotSupported,
+    ChangeAction.playlist_add: UndoPlaylistAdd,
 }
 """``changes.undo`` dataclass per action."""
 
@@ -1840,6 +1938,9 @@ CHANGE_ACTION_OWNER: dict[ChangeAction, str] = {
     ChangeAction.theme_save: "themes",
     ChangeAction.demo_load: "data",
     ChangeAction.data_import: "data",
+    # local playlists are per-video lists kept on this machine, like "Watch later": the video
+    # state service undoes them (it builds the playlist service on its own database)
+    ChangeAction.playlist_add: "video_state",
 }
 """``UndoTargets`` field that undoes each action (``ChangeLog.undo`` dispatches through here)."""
 
@@ -1993,9 +2094,11 @@ class Settings(Protocol):
 
 @runtime_checkable
 class HttpClient(Protocol):
-    """The plugin's HTTP client (``core/http.py``): timeout, 3 retries with backoff, 4 concurrent
-    requests per host, browser ``User-Agent``, ``SOCS=CAI`` only on YouTube hosts. Allowed hosts:
-    YouTube, ``i.ytimg.com``, ``hackertube.org``, ``127.0.0.1``."""
+    """The plugin's HTTP client (``core/http.py``): timeout, 3 attempts in total (the first try
+    plus 2 retries with backoff), 4 concurrent requests per host, browser ``User-Agent``,
+    ``SOCS=CAI`` only on YouTube hosts. Public addresses only: loopback, private and link-local
+    addresses are refused on every redirect hop, so the client never reaches this machine. Hosts
+    this version builds URLs for: YouTube and ``i.ytimg.com``."""
 
     def get(
         self,
@@ -2010,10 +2113,6 @@ class HttpClient(Protocol):
 
         Network failure or retries exhausted by timeout → ``HttpError``.
         """
-        ...
-
-    def download_to(self, url: str, dest: str, *, timeout: float = 120.0) -> int:
-        """Download to *dest* (atomic write); returns bytes written. Failure → ``HttpError``."""
         ...
 
 
@@ -2220,10 +2319,11 @@ class DeviceAuth(Protocol):
         ...
 
     def complete_pairing(
-        self, code: str, device_name: str, origin: str | None = None
+        self, code: str, device_name: str, origin: str | None = None, peer: str | None = None
     ) -> PairedDevice:
         """Exchange a valid code for a token (single use) and pin ``origin`` when given. Failure →
-        ``PairingFailed`` with ``reason`` (``no_active_code|invalid_code|expired|used|locked``)."""
+        ``PairingFailed`` with ``reason`` (``no_active_code|invalid_code|expired|used|locked``).
+        ``peer`` (the TCP source address) counts the wrong attempts per address too."""
         ...
 
     def verify(self, token: str) -> Device:
@@ -2294,13 +2394,21 @@ class ChangeLog(Protocol):
         ...
 
     def undo(
-        self, change_id: int, *, targets: UndoTargets, actor: Actor = Actor.user
+        self,
+        change_id: int,
+        *,
+        targets: UndoTargets,
+        actor: Actor = Actor.user,
+        guard: Callable[[Sequence[ChangeRecord]], None] | None = None,
     ) -> list[ChangeRecord]:
         """Undo the entry (or the whole group, newest to oldest) in one transaction, dispatching
         each one to ``getattr(targets, CHANGE_ACTION_OWNER[action]).apply_undo``. Never writes SQL
         to another module's table. Any ``UndoRefused`` rolls everything back and re-raises.
         Already undone → ``UndoRefused("already_undone")``. Sets ``undone_at``; returns the
-        undone entries."""
+        undone entries. *guard* (optional) is called inside the same transaction with every entry
+        about to be undone, before anything changes; raising from it refuses the whole undo (the
+        extension's undo uses it). Every record made inside ``changes.attributed(**fields)``
+        also stores *fields* in its payload."""
         ...
 
 
@@ -2350,10 +2458,13 @@ class ChannelService(Undoable, Protocol):
         relation: Relation | None = None,
         actor: Actor = Actor.extension,
     ) -> UpsertReport:
-        """Batch insert/update with dedup, in one transaction. A new one comes in with *relation*
-        (default ``followed``). Existing: updates title/thumb/handle/url; changes the relation
-        only if *relation* is given and the transition is valid; never touches folder/⭐/tags
-        already set. Idempotent. No history (it is a sync), except when ``actor=user``."""
+        """Batch insert/update with dedup, in one transaction. Items without an id are looked up
+        on YouTube, at most ``MAX_INLINE_RESOLVES`` per call; the rest waits in the background
+        queue (``core/resolve_queue``) and is reported in ``unresolved``. A new one comes in with
+        *relation* (default ``followed``). Existing: updates title/thumb/handle/url (a title the
+        user edited stays); changes the relation only if *relation* is given and the transition
+        is valid; never touches folder/⭐/tags already set. Idempotent. No history (it is a
+        sync), except when ``actor=user``."""
         ...
 
     def update(self, channel_id: str, patch: ChannelPatch, *, actor: Actor = Actor.user) -> Channel:
@@ -2437,8 +2548,11 @@ class TaxonomyService(Undoable, Protocol):
         name: Any = UNSET,
         color: Any = UNSET,
         actor: Actor = Actor.user,
+        favorite: Any = UNSET,
     ) -> Folder:
-        """Rename/recolour; records ``folder_update``."""
+        """Rename/recolour/(un)star (``favorite``: ``bool`` only, otherwise ``ValidationError``);
+        records ``folder_update`` with the previous values (undo restores them). Nothing changed =
+        no history."""
         ...
 
     def move_folder(
@@ -2618,8 +2732,15 @@ class FeedEngine(Protocol):
         """Same as ``page`` for unsaved rules (tab editor; ``tube_feed`` for a folder/channel)."""
         ...
 
-    def new_counts(self) -> NewCounts:
-        """New-video counts per tab, folder (recursive) and channel."""
+    def new_counts(
+        self,
+        *,
+        exclude_sources: Sequence[ChannelSource] = (),
+        exclude_channels: Collection[str] = (),
+    ) -> NewCounts:
+        """New-video counts per tab, folder (recursive) and channel. *exclude_sources*: leave out
+        the videos of channels with these sources; *exclude_channels*: leave out the videos of
+        these channel ids (the Telegram routines skip the demo channels this way)."""
         ...
 
     def later_page(
@@ -2953,34 +3074,6 @@ class Themes(Undoable, Protocol):
 
 
 @runtime_checkable
-class ListImporter(Protocol):
-    """The "import list" Extra (``core/lists.py``; owner of ``list_imports``)."""
-
-    def import_list(
-        self, url: str, *, timeout: float = TOOL_TIMEOUT_S, on_progress: ProgressFn | None = None
-    ) -> ListPreview:
-        """Blocking: downloads (``HttpClient``), ``list_extract``, resolves channels, stores a
-        preview. Extra disabled → ``Conflict``."""
-        ...
-
-    def get_preview(self, list_id: str) -> ListPreview | None:
-        """Saved preview."""
-        ...
-
-    def to_tab(
-        self,
-        list_id: str,
-        *,
-        name: str | None = None,
-        follow: bool = True,
-        actor: Actor = Actor.user,
-    ) -> Tab:
-        """Follow the resolved channels (``ChannelService.upsert_many``, ``source=list``) and create
-        the tab through ``TabService``."""
-        ...
-
-
-@runtime_checkable
 class SyncIngest(Protocol):
     """Extension ingestion (``core/sync.py``; owner of ``watch_history``)."""
 
@@ -3048,6 +3141,26 @@ class DataOps(Undoable, Protocol):
 
 
 @runtime_checkable
+class BrowserPrefsService(Protocol):
+    """Browser preferences (``core/prefs.py``; owner of ``meta`` key ``META_BROWSER_PREFS``).
+    Built on the ``Db`` like the local playlists (``build(*, db, clock=None)``); the Desktop
+    (``GET/PATCH /prefs/browser``), the extension (``GET/PATCH /ext/prefs``) and ``GET /ext/state``
+    all go through it. Not history: no ``ChangeLog`` entry, no undo."""
+
+    def get(self) -> BrowserPrefs:
+        """Stored preferences. Missing or unreadable record, or a field with an unknown value →
+        that field's default (``BrowserPrefs()``); unknown keys are ignored. Never raises on bad
+        stored data."""
+        ...
+
+    def update(self, patch: Mapping[str, Any]) -> BrowserPrefs:
+        """Partial write: only the keys present change; ``updated_at`` = server time. Unknown
+        key, wrong type or value outside the enum → ``ValidationError`` (``details.field``) and
+        nothing is written. Returns the new preferences."""
+        ...
+
+
+@runtime_checkable
 class RoutinesInstaller(Protocol):
     """Routines (``plugin/routines/installer.py``): shims in ``$HERMES_HOME/scripts/`` +
     ``no_agent`` jobs, including ``MAINTENANCE_SCRIPTS``."""
@@ -3077,8 +3190,10 @@ class Maintenance(Protocol):
     """Daily maintenance (``core/maintenance.py``)."""
 
     def run(self, *, now: Timestamp | None = None) -> MaintenanceReport:
-        """``ex → ignored`` after ``ex_retention_days``; ``Themes.refresh`` of the ``due`` ones;
-        purge of expired ``jobs`` and ``search_jobs``. Idempotent."""
+        """``ex → ignored`` after ``ex_retention_days``; finished ``jobs`` older than 30 days,
+        expired ``search_jobs``, ``changes`` beyond ``changes.KEEP_DAYS``/``KEEP_ROWS`` and stale
+        topic previews (``Themes.expire``) deleted. Each step in its own transaction; one failing
+        step does not stop the others. No network, no AI, no VACUUM. Idempotent."""
         ...
 
 
@@ -3135,7 +3250,7 @@ DEPENDENCY_TYPES: dict[str, tuple[str, str]] = {
     "video_state": ("VideoStateService", "build"),
     "video_store": ("VideoStore", "build"),
     "feed": ("FeedEngine", "build"),
-    "lenses": ("Sequence[Lens]", "build"),
+    "lenses": ("Sequence[Lens]", "external"),
     "devices": ("DeviceAuth", "build"),
     "searcher": ("Searcher", "build"),
     "refresher": ("Refresher", "build"),
@@ -3145,7 +3260,6 @@ DEPENDENCY_TYPES: dict[str, tuple[str, str]] = {
     "organizer": ("Organizer", "build"),
     "sync": ("SyncIngest", "build"),
     "data": ("DataOps", "build"),
-    "lists": ("ListImporter", "build"),
     "routines": ("RoutinesInstaller", "build"),
     "maintenance": ("Maintenance", "build"),
     "ctx": ("hermes PluginContext", "external"),
@@ -3153,8 +3267,8 @@ DEPENDENCY_TYPES: dict[str, tuple[str, str]] = {
     "clock": ("Clock", "external"),
     "path": ("str", "external"),
 }
-"""Fixed names of the ``build`` parameters. ``lenses`` is the list of registered lenses (the
-wiring assembles ``[extras_hn.build(...)]``; ``[]`` when there is none). ``ext_endpoint_up``
+"""Fixed names of the ``build`` parameters. ``lenses`` is the list of registered lenses, served by
+``wiring.get_lenses()`` (``[]``: no lens is built in this version). ``ext_endpoint_up``
 comes from the transports: ``True`` if the extension can talk to the plugin right now."""
 
 
@@ -3399,22 +3513,6 @@ BUILDS: tuple[BuildSpec, ...] = (
         "area-data",
     ),
     BuildSpec(
-        "plugin/core/extras_hn.py",
-        "build",
-        ("db", "settings", "http", "video_store", "tabs", "channels"),
-        "Lens",
-        "lenses",
-        "area-extras",
-    ),
-    BuildSpec(
-        "plugin/core/lists.py",
-        "build",
-        ("db", "settings", "http", "llm", "youtube", "channels", "tabs", "video_store"),
-        "ListImporter",
-        "lists",
-        "area-lists",
-    ),
-    BuildSpec(
         "plugin/core/maintenance.py",
         "build",
         ("db", "settings", "channels", "themes", "jobs", "searcher"),
@@ -3463,12 +3561,12 @@ PROTOCOLS: tuple[str, ...] = (
     "Cleanup",
     "Searcher",
     "Themes",
-    "ListImporter",
     "SyncIngest",
     "DemoLoader",
     "DataOps",
     "RoutinesInstaller",
     "Maintenance",
+    "BrowserPrefsService",
 )
 """All ``Protocol``s of this module (all ``@runtime_checkable``)."""
 

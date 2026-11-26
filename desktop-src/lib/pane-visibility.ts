@@ -25,25 +25,19 @@ interface Readable<T> {
   subscribe?(cb: (value: T) => void): () => void
 }
 
-type PaneHost = {
-  paneVisibility?: (paneId: string) => Readable<boolean>
-  revealPane?: (paneId: string) => void
-}
+// Both hooks are typed on `host` at the floor (v0.23.1, V03-F7: no cast). The `typeof` checks stay as the SDK's own
+// feature detection (`typeof host.paneVisibility === 'function'`) for a host that withholds them.
 
-const paneHost = (): PaneHost => host as unknown as PaneHost
-
-/** Desktop with the SDK's pane hooks (older ones lack them; then no button and no command). */
+/** Desktop with the SDK's pane hooks (otherwise no button and no command). */
 export function paneControlsAvailable(): boolean {
-  const h = paneHost()
-  return typeof h.paneVisibility === 'function' && typeof h.revealPane === 'function'
+  return typeof host.paneVisibility === 'function' && typeof host.revealPane === 'function'
 }
 
 /** "Is on screen" atom (memoized in the app per id); null on an older Desktop. */
 export function paneShownAtom(): Readable<boolean> | null {
-  const h = paneHost()
-  if (typeof h.paneVisibility !== 'function') return null
+  if (typeof host.paneVisibility !== 'function') return null
   try {
-    return h.paneVisibility(PANE_TREE_ID)
+    return host.paneVisibility(PANE_TREE_ID)
   } catch {
     return null
   }
@@ -51,9 +45,8 @@ export function paneShownAtom(): Readable<boolean> | null {
 
 /** Shows the pane (undoes Hide/Close, opens the column, tab in front). false = Desktop without the hook. */
 export function showPane(): boolean {
-  const h = paneHost()
-  if (typeof h.revealPane !== 'function') return false
-  h.revealPane(PANE_TREE_ID)
+  if (typeof host.revealPane !== 'function') return false
+  host.revealPane(PANE_TREE_ID)
   return true
 }
 

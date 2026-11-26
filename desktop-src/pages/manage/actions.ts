@@ -5,11 +5,13 @@
 //                 the error stays ON THE ROW (the table carries on)
 //   read          POST /read?change_ids=true, one per channel (ReadScope only accepts one id) → undo by the ids
 //   folders/tags  POST /folders, PATCH /folders/{id}, POST /tags
+//   ⭐ folder      PATCH /folders/{id} {favorite} (optimistic folder layer) → undo = inverse PATCH; the folder the
+//                 route returns goes into the folder list's cache, so a failed read afterwards does not bring back the old star
 import { host } from '@hermes/plugin-sdk'
 import { useCallback, useRef, useState } from 'react'
 import type { BatchOp, Channel, ChannelPatchBody, ChannelRow, Folder, Tag } from '../../../shared/api-types'
 import { type Translate, errorText } from '../../lib/i18n'
-import { invalidateRest, restCall, toApiError } from '../../lib/rest'
+import { invalidateRest, restCall, toApiError, updateRestData } from '../../lib/rest'
 
 /** Duration of the toast with "Undo". */
 export const UNDO_MS = 7000
@@ -81,11 +83,17 @@ async function pool<T, R>(items: readonly T[], size: number, fn: (item: T) => Pr
   return out
 }
 
+/** What the server stored for a folder, into the folder list on screen (the read after a write may fail). */
+export function storeFolder(folder: Folder): void {
+  updateRestData('GET /folders', (old) => ({ ...old, items: old.items.map((f) => (f.id === folder.id ? { ...f, ...folder } : f)) }))
+}
+
 export function useManageActions(deps: ActionDeps) {
   const depsRef = useRef(deps)
   depsRef.current = deps
   const [overlay, setOverlay] = useState<Record<string, Layer>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [folderLayer, setFolderLayer] = useState<Record<string, { favorite: boolean; token: number }>>({})
   const seq = useRef(0)
 
   const push = (patches: Record<string, Partial<Channel>>): number => {
@@ -301,6 +309,61 @@ export function useManageActions(deps: ActionDeps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  /** Folders with the optimistic ⭐ layer applied. */
+  const folderView = useCallback(
+    (folders: readonly Folder[]): Folder[] =>
+      Object.keys(folderLayer).length ? folders.map((f) => (folderLayer[f.id] ? { ...f, favorite: folderLayer[f.id].favorite } : f)) : [...folders],
+    [folderLayer]
+  )
+
+  const putFolder = (id: string, favorite: boolean): number => {
+    const token = ++seq.current
+    setFolderLayer((l) => ({ ...l, [id]: { favorite, token } }))
+    return token
+  }
+
+  const dropFolder = (id: string, token: number) =>
+    setFolderLayer((l) => {
+      if (l[id]?.token !== token) return l
+      const next = { ...l }
+      delete next[id]
+      return next
+    })
+
+  /** ⭐ on a folder, with a toast that undoes it. */
+  const setFolderFavorite = useCallback(async (folder: Folder, value: boolean) => {
+    const { t } = depsRef.current
+    const send = async (v: boolean, token: number) => {
+      const stored = await restCall('PATCH /folders/{id}', { path: { id: folder.id }, body: { favorite: v } })
+      storeFolder(stored)
+      await invalidateRest('GET /folders')
+      dropFolder(folder.id, token)
+    }
+    const token = putFolder(folder.id, value)
+    try {
+      await send(value, token)
+      host.notify({
+        kind: 'success',
+        message: t(value ? 'toast.folder_favorite_on' : 'toast.folder_favorite_off', { name: folder.name }),
+        durationMs: UNDO_MS,
+        action: {
+          label: t('toast.undo'),
+          onClick: () => {
+            const back = putFolder(folder.id, !value)
+            send(!value, back).catch((error: unknown) => {
+              dropFolder(folder.id, back)
+              fail('toast.undo_failed', error)
+            })
+          }
+        }
+      })
+    } catch (error) {
+      dropFolder(folder.id, token)
+      fail('toast.failed', error)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const createTag = useCallback(async (name: string): Promise<Tag | null> => {
     try {
       const tag = await restCall('POST /tags', { body: { name } })
@@ -313,7 +376,19 @@ export function useManageActions(deps: ActionDeps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  return { view, errors, batch, patch, markRead, createFolder, renameFolder, createTag, clearError: (id: string) => setError(id, null) }
+  return {
+    view,
+    folderView,
+    errors,
+    batch,
+    patch,
+    markRead,
+    createFolder,
+    renameFolder,
+    setFolderFavorite,
+    createTag,
+    clearError: (id: string) => setError(id, null)
+  }
 }
 
 export type ManageActions = ReturnType<typeof useManageActions>

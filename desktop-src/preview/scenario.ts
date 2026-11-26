@@ -13,10 +13,13 @@
 //    `plugin.<id>.<name>` matches `<name>` against the `rpc` keys, same envelope.
 //  - Route/method with no entry: error envelope AND a record in `missing()` (the page shows an alert).
 //  - storage, i18n, onEvent, os.openExternal and timers (ctx.setTimeout/setInterval): in memory.
+//  - `GET /texts` (the interface texts) is answered from desktop-src/locales, like the plugin; the scenario needs no entry.
 import { PLUGIN_ID, RPC_CAPABILITY } from '../../shared/ids'
 import type { Scenario, ScenarioRequest } from '../components/scenario'
 import { setPluginContext } from '../lib/ctx'
-import { registerLocales } from '../lib/i18n'
+import { localeFolder, registerEmbeddedTexts } from '../lib/i18n'
+import { ensureTexts } from '../lib/texts'
+import { textsEnvelope } from '../test/locales'
 import { createMockCtx, emitEvent, rpcError, sdkMock } from '../test/sdk-mock'
 
 export type { Scenario, ScenarioRequest, ScenarioValue } from '../components/scenario'
@@ -98,6 +101,9 @@ export function installScenario(scenario: Scenario, pluginId: string = PLUGIN_ID
   ctx.rest = async (path: string, init?: { method?: string; body?: unknown }) => {
     const method = (init?.method ?? 'GET').toUpperCase()
     sdkMock.restCalls.push({ path, opts: init })
+    // the interface texts, answered like the plugin does (every scenario gets them; no entry needed)
+    const texts = method === 'GET' ? textsEnvelope(path) : undefined
+    if (texts) return texts
     for (const [key, value] of Object.entries(scenario.rest ?? {})) {
       const params = matchRoute(key, method, path)
       if (!params) continue
@@ -129,7 +135,9 @@ export function installScenario(scenario: Scenario, pluginId: string = PLUGIN_ID
   }
 
   setPluginContext(ctx)
-  registerLocales(ctx)
+  // like the real plugin: the embedded strings at once, the texts of the shown language through `GET /texts`
+  registerEmbeddedTexts(ctx)
+  void ensureTexts(localeFolder(sdkMock.locale.get()))
 
   return {
     ctx,

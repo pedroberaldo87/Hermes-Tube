@@ -6,12 +6,14 @@ import type { Envelope } from '../../shared/api-types'
 import { ALARMS, STORAGE_KEYS, type ConnectionStatus, type ExtRequests } from '../../shared/ext-messages'
 import { EXT_PORTS, EXT_STATE_ALARM_S } from '../../shared/ids'
 import { createPairing, deviceName, normalizeCode, PAIR_INFO_KEY, PAIR_PORT_KEY, parseAddress, ROUTES, REAL_ROUTES } from '../src/background/pairing'
+import { inviteAddress } from '../src/lib/invite'
 import { sync as realSync } from '../src/background/sync'
 import { createBackground, type BackgroundModule } from '../src/lib/background'
 import { ExtClient, chromeConnectionStore } from '../src/lib/client'
-import { EXT_STATE_EXAMPLE } from '../src/lib/stubs'
+import { EXT_STATE_EXAMPLE } from './contract-examples'
 import { chromeFake } from './setup-chrome'
 import { FakeNet, errorBody } from './setup-net'
+import { rawConnection, storedPairing } from './stored-connection'
 
 const PORT = EXT_PORTS[2]
 const CODE = '481516'
@@ -79,15 +81,58 @@ describe('normalizeCode / parseAddress / deviceName', () => {
   it('advanced address: empty = automatic; port or http://127.0.0.1:port; anything else is invalid', () => {
     expect(parseAddress('')).toEqual({ ok: true, port: null })
     expect(parseAddress('  ')).toEqual({ ok: true, port: null })
-    expect(parseAddress('47630')).toEqual({ ok: true, port: 47630 })
-    expect(parseAddress('127.0.0.1:47630')).toEqual({ ok: true, port: 47630 })
-    expect(parseAddress('http://127.0.0.1:47630/')).toEqual({ ok: true, port: 47630 })
-    expect(parseAddress('http://localhost:47630')).toEqual({ ok: true, port: 47630 })
-    expect(parseAddress('http://example.com:47630').ok).toBe(false)
+    expect(parseAddress('47615')).toEqual({ ok: true, port: 47615 })
+    expect(parseAddress('127.0.0.1:47624')).toEqual({ ok: true, port: 47624 })
+    expect(parseAddress('http://127.0.0.1:47616/')).toEqual({ ok: true, port: 47616 })
+    expect(parseAddress('http://localhost:47620')).toEqual({ ok: true, port: 47620 })
+    expect(parseAddress('http://example.com:47615').ok).toBe(false)
     expect(parseAddress('http://127.0.0.1').ok).toBe(false)
     expect(parseAddress('99999').ok).toBe(false)
     expect(parseAddress('80').ok).toBe(false)
     expect(parseAddress('abc').ok).toBe(false)
+    // only this computer: an https address is not an address the extension accepts, nor one an invitation carries
+    for (const other of ['https://hermes.example.com', 'https://hermes.example.net:8443', 'https://127.0.0.1:47630']) {
+      expect(parseAddress(other), other).toEqual({ ok: false })
+      expect(inviteAddress(other), other).toBeUndefined()
+    }
+    expect(inviteAddress('http://127.0.0.1:47615')).toBe('http://127.0.0.1:47615')
+    expect(inviteAddress('http://127.0.0.1:47624')).toBe('http://127.0.0.1:47624')
+    expect(inviteAddress(null)).toBeNull()
+  })
+
+  it('Hermes on another computer: a literal private IPv4 address with a port of EXT_PORTS (C-01, D-01)', () => {
+    expect(parseAddress('192.168.4.3:47616')).toEqual({ ok: true, host: '192.168.4.3', port: 47616 })
+    expect(parseAddress('http://10.0.0.7:47615/')).toEqual({ ok: true, host: '10.0.0.7', port: 47615 })
+    expect(parseAddress(' 172.20.1.2:47624 ')).toEqual({ ok: true, host: '172.20.1.2', port: 47624 })
+    // what Hermes shows in its network list (`GET /network` addresses with the port) is accepted as it is
+    for (const shown of ['192.168.1.23:47615', '10.1.2.3:47619', '172.31.0.9:47620']) {
+      expect(parseAddress(shown).ok, shown).toBe(true)
+    }
+    // loopback stays this computer (no host: the automatic client on that port)
+    expect(parseAddress('localhost:47616')).toEqual({ ok: true, port: 47616 })
+    // never a name, a public address, https, a port outside the range, nor a form the browser would rewrite
+    for (const bad of ['203.0.113.9:47615', '198.51.100.7:47616', 'mac.local:47615', 'hermes:47615', 'https://192.168.4.3:47616',
+      '192.168.4.3:47630', '192.168.4.3:80', '192.168.4.3', '192.168.04.3:47615', '0xc0.168.4.3:47615',
+      '3232236547:47615', '192.168.4.3:47616/x', 'user@192.168.4.3:47616', '[fe80::1]:47615', '169.254.1.1:47615',
+      '100.64.0.1:47615', '192.168.4.3:47616?x=1']) {
+      expect(parseAddress(bad), bad).toEqual({ ok: false })
+    }
+  })
+
+  it('only the ports of EXT_PORTS: the server never listens anywhere else', () => {
+    for (const port of EXT_PORTS) {
+      expect(parseAddress(String(port)), String(port)).toEqual({ ok: true, port })
+      expect(inviteAddress(`http://127.0.0.1:${port}`), String(port)).toBe(`http://127.0.0.1:${port}`)
+    }
+    for (const port of [47630, 47614, 47625, 1024, 8080, 65535]) {
+      expect(parseAddress(String(port)).ok, String(port)).toBe(false)
+      expect(parseAddress(`127.0.0.1:${port}`).ok, String(port)).toBe(false)
+      expect(parseAddress(`http://127.0.0.1:${port}`).ok, String(port)).toBe(false)
+      expect(parseAddress(`http://localhost:${port}`).ok, String(port)).toBe(false)
+      expect(inviteAddress(`http://127.0.0.1:${port}`), String(port)).toBeUndefined()
+    }
+    expect(parseAddress('47630').ok).toBe(false)
+    expect(inviteAddress('http://127.0.0.1:47630')).toBeUndefined()
   })
 
   it('device name: browser — system', () => {
@@ -121,7 +166,9 @@ describe('pair.submit', () => {
     expect(JSON.stringify(net.log)).not.toContain(CODE)
 
     const stored = chromeFake().storage.get(STORAGE_KEYS.connection) as { port: number; token: string; device_id: string }
-    expect(stored).toMatchObject({ port: PORT, token: TOKEN, device_id: 'dev_1' })
+    expect(stored).toMatchObject({ port: PORT, device_id: 'dev_1' })
+    expect(stored).not.toHaveProperty('token')
+    expect(await storedPairing()).toMatchObject({ port: PORT, token: TOKEN, device_id: 'dev_1' })
     expect(chromeFake().storage.get(PAIR_INFO_KEY)).toMatchObject({ device_name: 'Chrome — macOS' })
   })
 
@@ -187,11 +234,12 @@ describe('pair.submit', () => {
   })
 
   it('the first sync waits a little (the popup shows "connected" before the tab opens)', async () => {
-    const { sync } = world({ firstSyncDelayMs: 60 })
+    // a wide margin: under a loaded machine the settle above alone can take tens of milliseconds
+    const { sync } = world({ firstSyncDelayMs: 400 })
     await send('pair.submit', { code: CODE })
     await settle()
     expect(sync.calls).toHaveLength(0)
-    await new Promise((r) => setTimeout(r, 90))
+    await new Promise((r) => setTimeout(r, 500))
     expect(sync.calls).toHaveLength(1)
   })
 
@@ -227,7 +275,7 @@ describe('pair.submit', () => {
   })
 
   it('advanced address as a parameter (port): only that port is used and the choice is stored', async () => {
-    const custom = 47700
+    const custom = EXT_PORTS[9]
     const { net } = world({ servers: [custom] })
     const res = await send('pair.submit', { code: CODE, port: custom })
     expect(res).toMatchObject({ ok: true, data: { state: 'connected', port: custom } })
@@ -237,24 +285,79 @@ describe('pair.submit', () => {
 
   it('the stored choice does not apply without the parameter: no port = automatic discovery (and the memory is forgotten)', async () => {
     const { net } = world()
-    await chrome.storage.local.set({ [PAIR_PORT_KEY]: 47700 })
+    await chrome.storage.local.set({ [PAIR_PORT_KEY]: EXT_PORTS[9] })
     const res = await send('pair.submit', { code: CODE })
     expect(res).toMatchObject({ ok: true, data: { state: 'connected', port: PORT } })
     expect(new Set(net.requests({ path: '/health' }).map((r) => r.port))).toEqual(new Set(EXT_PORTS))
     expect(chromeFake().storage.has(PAIR_PORT_KEY)).toBe(false)
   })
 
+  it('Hermes on another computer (host + port): only that address is asked, and the field memory is not kept', async () => {
+    const asked: string[] = []
+    const made: Array<[readonly number[], string | undefined]> = []
+    const refusing = (async (input: RequestInfo | URL) => {
+      asked.push(String(input))
+      throw new TypeError('Failed to fetch')
+    }) as typeof fetch
+    const pairing = createPairing({
+      firstSyncDelayMs: 0,
+      deviceName: () => 'Chrome — macOS',
+      clientFor: (ports, host) => {
+        made.push([ports, host])
+        return new ExtClient({ fetch: refusing, store: chromeConnectionStore(), ports, host })
+      }
+    })
+    createBackground({ client: new ExtClient({ fetch: refusing, store: chromeConnectionStore() }), modules: [pairing] }).start()
+    chromeFake().storage.set(PAIR_PORT_KEY, EXT_PORTS[2])
+    const res = await send('pair.submit', { code: CODE, host: '192.168.4.3', port: 47616 })
+    expect(res.ok).toBe(false)
+    if (!res.ok) expect(res.error.code).toBe('ext_endpoint_down')
+    expect(made).toEqual([[[47616], '192.168.4.3']])
+    expect(asked.length).toBeGreaterThan(0)
+    expect(asked.every((u) => u.startsWith('http://192.168.4.3:47616/'))).toBe(true)
+    expect(chromeFake().storage.has(PAIR_PORT_KEY)).toBe(false)
+  })
+
+  it('a host that is not a private IPv4 address (public, name) or without its port → invalid, zero fetches', async () => {
+    const w = world()
+    for (const payload of [
+      { code: CODE, host: '203.0.113.9', port: 47616 },
+      { code: CODE, host: 'mac.local', port: 47616 },
+      { code: CODE, host: '192.168.4.3' }
+    ]) {
+      const res = await send('pair.submit', payload as ExtRequests['pair.submit']['req'])
+      expect(res.ok, JSON.stringify(payload)).toBe(false)
+      if (!res.ok) expect(res.error.code).toBe('invalid')
+    }
+    expect(w.net.log).toHaveLength(0)
+  })
+
   it('invalid port → invalid without touching the network', async () => {
     const { net } = world()
-    for (const port of [80, 70000, 1.5, -1, '47615' as unknown as number]) {
+    for (const port of [80, 70000, 1.5, -1, '47615' as unknown as number, 47614, 47625, 1024, 65535]) {
       const res = await send('pair.submit', { code: CODE, port })
       expect(res, String(port)).toMatchObject({ ok: false, error: { code: 'invalid' } })
     }
     expect(net.log).toHaveLength(0)
   })
 
+  it('a port outside EXT_PORTS (47630) → invalid, with zero fetches and nothing stored', async () => {
+    const { net } = world({ servers: [PORT, 47630] })
+    const res = await send('pair.submit', { code: CODE, port: 47630 })
+    expect(res).toMatchObject({ ok: false, error: { code: 'invalid' } })
+    expect(net.log).toHaveLength(0)
+    expect(chromeFake().storage.has(PAIR_PORT_KEY)).toBe(false)
+  })
+
+  it.each([47615, 47624])('the first and the last port of EXT_PORTS still pair (%i)', async (port) => {
+    const { net } = world({ servers: [port] })
+    const res = await send('pair.submit', { code: CODE, port })
+    expect(res).toMatchObject({ ok: true, data: { state: 'connected', port } })
+    expect(new Set(net.log.map((r) => r.port))).toEqual(new Set([port]))
+  })
+
   it('error with port: the choice is stored anyway (the advanced field remembers)', async () => {
-    const custom = 47701
+    const custom = EXT_PORTS[0]
     world({ servers: [] })
     const res = await send('pair.submit', { code: CODE, port: custom })
     expect(res).toMatchObject({ ok: false, error: { code: 'ext_endpoint_down' } })
@@ -275,7 +378,7 @@ describe('pair.unpair', () => {
       [STORAGE_KEYS.syncStatus]: { state: 'ok', sent: 10 },
       [STORAGE_KEYS.watchOutbox]: [{ video_id: 'dQw4w9WgXcQ', watched_at: 1 }],
       [STORAGE_KEYS.syncPending]: { batch: {} },
-      [PAIR_PORT_KEY]: 47700
+      [PAIR_PORT_KEY]: EXT_PORTS[9]
     })
     await chrome.alarms.create(ALARMS.sync, { periodInMinutes: 360 })
     return w
@@ -286,7 +389,7 @@ describe('pair.unpair', () => {
     const res = await send('pair.unpair', {})
     expect(res).toMatchObject({ ok: true, data: { state: 'unpaired', port: null, device_id: null } })
     const [req] = net.requests({ path: '/ext/unpair' })
-    expect(req.headers.authorization).toBe(`Bearer ${TOKEN}`)
+    expect(req.via).toMatchObject({ kind: 'channel', token: TOKEN })
     await settle()
     await expect.poll(() => [...chromeFake().storage.keys()]).toEqual([])
     expect(chromeFake().alarms.size).toBe(0)
@@ -305,7 +408,7 @@ describe('pair.unpair', () => {
 
 describe('module', () => {
   it('real routes = the contract routes it uses', () => {
-    expect([...ROUTES].sort()).toEqual(['POST /ext/unpair', 'POST /pair/complete'])
+    expect([...ROUTES].sort()).toEqual(['POST /ext/unpair', 'POST /pair/complete', 'POST /pair/invite'])
     expect([...REAL_ROUTES].sort()).toEqual([...ROUTES].sort())
   })
 })

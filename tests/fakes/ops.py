@@ -9,8 +9,7 @@ target of the queue invariants).
 from __future__ import annotations
 
 import json
-import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -346,10 +345,22 @@ class FakeFeedEngine(_SqlFake):
             return []
         return sorted(self._channel_whys(rules))
 
-    def new_counts(self) -> T.NewCounts:
+    def new_counts(
+        self,
+        *,
+        exclude_sources: Sequence[T.ChannelSource] = (),
+        exclude_channels: Collection[str] = (),
+    ) -> T.NewCounts:
         everything = self._items(
             T.TabRules(include=T.RuleInclude(all=True), filters=T.RuleFilters(only_new=True))
         )
+        skip = frozenset(T.ChannelSource(s) for s in exclude_sources)
+        if skip:
+            sources = {c.id: c.source for c in self.channels.list()}
+            everything = [i for i in everything if sources.get(i.video.channel_id) not in skip]
+        left_out = frozenset(exclude_channels)
+        if left_out:
+            everything = [i for i in everything if i.video.channel_id not in left_out]
         by_channel: dict[str, int] = {}
         for item in everything:
             by_channel[item.video.channel_id] = by_channel.get(item.video.channel_id, 0) + 1
@@ -368,6 +379,7 @@ class FakeFeedEngine(_SqlFake):
                 for i in self._items(
                     replace(tab.rules, filters=replace(tab.rules.filters, only_new=True))
                 )
+                if i.video.channel_id not in left_out
             )
             for tab in self.tabs.list()
         }
@@ -1948,127 +1960,6 @@ class FakeThemes(_SqlFake):
         return tab
 
 
-# --------------------------------------------------------------------------- ListImporter
-
-
-class FakeListImporter(_SqlFake):
-    """``ListImporter`` over ``list_imports`` (fake: HTML becomes text through a simple regex)."""
-
-    def __init__(
-        self,
-        db: T.Db,
-        *,
-        settings: T.Settings,
-        http: T.HttpClient,
-        llm: T.LLM,
-        youtube: T.YouTubeClient,
-        channels: T.ChannelService,
-        tabs: T.TabService,
-        video_store: T.VideoStore,
-        clock: T.Clock | None = None,
-        ids: IdGen | None = None,
-    ) -> None:
-        super().__init__(db, clock=clock, ids=ids)
-        self.settings = settings
-        self.http = http
-        self.llm = llm
-        self.youtube = youtube
-        self.channels = channels
-        self.tabs = tabs
-        self.video_store = video_store
-
-    def import_list(
-        self,
-        url: str,
-        *,
-        timeout: float = T.TOOL_TIMEOUT_S,
-        on_progress: T.ProgressFn | None = None,
-    ) -> T.ListPreview:
-        if not self.settings.get("extras_import_lists", False):
-            raise T.Conflict('Extra "importar lista" desligado')
-        _progress(on_progress, "download")
-        resp = self.http.get(url, timeout=min(timeout, 20.0))
-        if resp.status >= 400:
-            raise T.HttpError(f"HTTP {resp.status} em {url}")
-        text = re.sub(r"<[^>]+>", " ", resp.text)
-        text = re.sub(r"[ \t]+", " ", text).strip() or url
-        _progress(on_progress, "extract")
-        out = self.llm.complete_structured(
-            T.AiTask.list_extract, {"url": url, "text": text[:12_000]}, timeout=timeout
-        )
-        _progress(on_progress, "resolve", 0, len(out["items"]))
-        entries = []
-        for item in out["items"]:
-            ref = item.get("handle_or_url")
-            info = None
-            if ref:
-                try:
-                    info = self.youtube.resolve_channel(ref)
-                except T.TubeError:
-                    info = None
-            entries.append(
-                T.ListEntry(
-                    name=item["name"],
-                    handle_or_url=ref,
-                    note=item.get("note"),
-                    channel_id=info.id if info else None,
-                    title=info.title if info else None,
-                )
-            )
-        list_id = self.ids.next("list")
-        self.db.execute(
-            "INSERT INTO list_imports (id, url, title, payload, created_at) VALUES (?, ?, ?, ?, ?)",
-            (list_id, url, out.get("title"), json_text({"entries": entries}), self._now()),
-        )
-        preview = self.get_preview(list_id)
-        assert preview is not None
-        return preview
-
-    def get_preview(self, list_id: str) -> T.ListPreview | None:
-        row = self.db.query_one("SELECT * FROM list_imports WHERE id = ?", (list_id,))
-        if row is None:
-            return None
-        payload = json.loads(row["payload"])
-        return T.ListPreview(
-            id=row["id"],
-            url=row["url"],
-            entries=tuple(T.ListEntry(**e) for e in payload.get("entries", [])),
-            created_at=int(row["created_at"]),
-            title=row["title"],
-            video_ids=tuple(payload.get("video_ids", [])),
-            tab_id=row["tab_id"],
-        )
-
-    def to_tab(
-        self,
-        list_id: str,
-        *,
-        name: str | None = None,
-        follow: bool = True,
-        actor: T.Actor = T.Actor.user,
-    ) -> T.Tab:
-        preview = self.get_preview(list_id)
-        if preview is None:
-            raise T.NotFound(f"list {list_id} does not exist")
-        resolved = [e for e in preview.entries if e.channel_id]
-        if not resolved:
-            raise T.ValidationError("nenhum canal resolvido na lista")
-        if follow:
-            self.channels.upsert_many(
-                [T.ChannelIn(title=e.title or e.name, channel_id=e.channel_id) for e in resolved],
-                source=T.ChannelSource.list,
-                relation=T.Relation.followed,
-                actor=actor,
-            )
-        tab = self.tabs.create_from_channels(
-            name or preview.title or "Lista importada",
-            [e.channel_id for e in resolved if e.channel_id],
-            actor=actor,
-        )
-        self.db.execute("UPDATE list_imports SET tab_id = ? WHERE id = ?", (tab.id, list_id))
-        return tab
-
-
 # --------------------------------------------------------------------------- SyncIngest
 
 
@@ -2499,11 +2390,15 @@ class FakeDataOps(_SqlFake):
 # --------------------------------------------------------------------------- RoutinesInstaller
 
 ROUTINE_SPECS: dict[str, tuple[T.RoutineKind, str, str]] = {
-    "bom-dia": (T.RoutineKind.no_agent, "0 8 * * *", "Novos dos ⭐ + contagem por aba"),
-    "favoritos": (T.RoutineKind.no_agent, "*/30 * * * *", "Só quando há vídeo novo de ⭐"),
-    "resumo-pasta": (T.RoutineKind.agent, "0 19 * * *", "Resumo dos novos de uma pasta"),
-    "faxina-mensal": (T.RoutineKind.no_agent, "0 10 1 * *", "Lista da faxina + /tube faxina"),
-    "pasta-novos": (T.RoutineKind.no_agent, "0 9 * * *", "Sugestões para canais recém-adicionados"),
+    "morning-digest": (T.RoutineKind.no_agent, "0 8 * * *", "Novos dos ⭐ + contagem por aba"),
+    "favorites-alert": (T.RoutineKind.no_agent, "*/30 * * * *", "Só quando há vídeo novo de ⭐"),
+    "folder-digest": (T.RoutineKind.agent, "0 19 * * *", "Resumo dos novos de uma pasta"),
+    "cleanup-monthly": (T.RoutineKind.no_agent, "0 10 1 * *", "Lista da faxina + /tube faxina"),
+    "new-without-folder": (
+        T.RoutineKind.no_agent,
+        "0 9 * * *",
+        "Sugestões para canais recém-adicionados",
+    ),
 }
 
 
@@ -2638,7 +2533,6 @@ __all__ = [
     "FakeDataOps",
     "FakeDemoLoader",
     "FakeFeedEngine",
-    "FakeListImporter",
     "FakeMaintenance",
     "FakeOrganizer",
     "FakeRefresher",

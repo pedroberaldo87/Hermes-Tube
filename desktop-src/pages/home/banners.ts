@@ -5,7 +5,8 @@
 //      never connected (`GET /devices` lists no browser at all, not even a revoked one) → "connect the browser
 //      extension" with Connect — for whoever started with the demo or a pasted channel and no longer sees the
 //      Welcome card; otherwise disconnected (`devices_online = 0`) when there are `subscribed` channels (only
-//      followed/demo do not depend on the extension) → Reconnect
+//      followed/demo do not depend on the extension) → Reconnect. (An older extension in a recent browser: the update
+//      strip above every tab, components/ext-update.tsx, not one of these.)
 // Without `/status` (loading or failed) no strip is invented; nor an extension notice while `/devices` is unknown.
 import type { StatusResponse } from '../../../shared/api-types'
 import { type ExtNotice, pickExtNotice } from '../../lib/ext-notice'

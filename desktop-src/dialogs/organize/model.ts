@@ -176,6 +176,73 @@ export function missingChannels(targets: readonly string[], items: readonly Item
   return [...new Set(targets)].filter((id) => !covered.has(id))
 }
 
+/** Folders accepting the suggestions would create: per group and all of them (each path once, in order). */
+export interface FoldersToCreate {
+  byGroup: Map<string, string[]>
+  all: string[]
+}
+
+/** Invisible characters the server drops when comparing names (`_ZERO_WIDTH` in the core's dedup). */
+const ZERO_WIDTH = /[\u200b\u200c\u200d\u2060\ufeff\u00ad]/g
+const MARK = /\p{M}/u
+
+/**
+ * Unicode `combining()` (canonical combining class ≠ 0) without a table: canonical reordering moves such a mark past
+ * U+0334 (class 1) when its class is higher, or before U+0301 (class 230) when its class is lower.
+ */
+function isCombining(ch: string): boolean {
+  if (!MARK.test(ch)) return false
+  const after = `${ch}\u0334`
+  const before = `\u0301${ch}`
+  return after.normalize('NFD') !== after || before.normalize('NFD') !== before
+}
+
+/**
+ * A folder name as the server compares it (`normalize_name` in the core: NFKD, casefold, no combining marks, no
+ * invisible characters, collapsed whitespace), so "Música" and "musica" are the same folder here too.
+ */
+export function serverNameKey(name: string): string {
+  const folded = name.normalize('NFKD').toLocaleUpperCase('en-US').toLocaleLowerCase('en-US').normalize('NFKD')
+  let out = ''
+  for (const ch of folded.replace(ZERO_WIDTH, '')) if (!isCombining(ch)) out += ch
+  return out.split(/\s+/).filter(Boolean).join(' ')
+}
+
+const pathKey = (path: string) => path.split('/').map(serverNameKey).join('/')
+
+/**
+ * Accepting `A/B` creates every missing level on the way (`A`, then `B` inside it), like the server does. With the
+ * existing folder paths known, each new group lists the paths it would create; unknown (`null`, the folder list did
+ * not load) → only the group's own path, as the server marked it.
+ */
+export function foldersToCreate(groups: readonly Group[], existing: readonly string[] | null): FoldersToCreate {
+  const have = new Set((existing ?? []).map(pathKey))
+  const seen = new Set<string>()
+  const byGroup = new Map<string, string[]>()
+  const all: string[] = []
+  for (const g of groups) {
+    if (g.kind !== 'folder' || !g.isNew) continue
+    const parts = g.folder.split('/').map((p) => p.trim()).filter(Boolean)
+    let mine: string[] = []
+    if (existing) {
+      for (let i = 1; i <= parts.length; i++) {
+        const path = parts.slice(0, i).join('/')
+        if (!have.has(pathKey(path))) mine.push(path)
+      }
+    }
+    // the server says it is new: never show less than the folder itself
+    if (!mine.length) mine = [parts.join('/') || g.folder]
+    byGroup.set(g.key, mine)
+    for (const path of mine) {
+      const key = pathKey(path)
+      if (seen.has(key)) continue
+      seen.add(key)
+      all.push(path)
+    }
+  }
+  return { byGroup, all }
+}
+
 /** Full paths (`A/B`) of the existing folders, to suggest in the swap field. */
 export function folderPaths(folders: readonly Folder[]): string[] {
   const byId = new Map(folders.map((f) => [f.id, f]))

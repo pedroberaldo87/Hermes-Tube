@@ -7,8 +7,7 @@ import type { FeedItem } from '../../shared/api-types'
 import { DESKTOP_ROUTES, PLUGIN_ID } from '../../shared/ids'
 import { SectionFrame, ShellPage } from '../components'
 import { setPluginContext } from '../lib/ctx'
-import { EXTRAS_PAGE_READY } from '../lib/extras'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import {
   $nav,
   BACK_SHORTCUT,
@@ -78,7 +77,7 @@ function stub(name: string) {
     )
   }
 }
-const SECTIONS = { home: stub('home'), manage: stub('manage'), cleanup: stub('cleanup'), extras: stub('extras'), watch: stub('watch') }
+const SECTIONS = { home: stub('home'), manage: stub('manage'), cleanup: stub('cleanup'), watch: stub('watch') }
 
 beforeEach(() => {
   const handle = createMockCtx(PLUGIN_ID)
@@ -119,9 +118,9 @@ describe('nav state: sections, stack and Back', () => {
     expect(sdkMock.navigations).toEqual([DESKTOP_ROUTES.home])
   })
 
-  it('Extras only while its page exists', () => {
-    showSection('extras')
-    expect(currentSection()).toBe(EXTRAS_PAGE_READY ? 'extras' : 'home')
+  it('no Extras section (V03-F11): an old caller asking for it stays where it is', () => {
+    showSection('extras' as never)
+    expect(currentSection()).toBe('home')
   })
 
   it('Watch only while a video is open', () => {

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import gzip
 import http.server
+import re
 import socket
 import threading
 import time
@@ -81,7 +82,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def server() -> Iterator[str]:
+def server(monkeypatch) -> Iterator[str]:
+    monkeypatch.setattr(H.urllib.request, "getproxies", lambda: {})
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.daemon_threads = True
     t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -127,6 +129,7 @@ def _client(transport=None, **kw) -> H.Client:
         "::ffff:169.254.169.254",
         "64:ff9b::a9fe:a9fe",  # NAT64 of 169.254.169.254
         "2002:7f00:1::",  # 6to4 of 127.0.0.1
+        "198.18.0.7",  # fake-IP proxy range: blocked unless declared (tests/test_http_ssrf.py)
         "not-an-ip",
     ],
 )
@@ -141,7 +144,6 @@ def test_non_public_addresses_are_refused(ip):
         "8.8.8.8",
         "2607:f8b0:4004:c07::64",
         "64:ff9b::8efa:4e0e",  # NAT64 of a public address
-        "198.18.0.7",  # fake-IP proxy range (TUN mode tools): must keep working
     ],
 )
 def test_public_addresses_are_allowed(ip):
@@ -184,16 +186,17 @@ def test_redirect_into_loopback_is_refused(server):
         _client(transport=transport).get(f"{server}/to-loopback")
 
 
-def test_proxied_request_still_checks_the_target(monkeypatch):
-    """With a proxy the socket goes to the proxy, so the target host is checked before sending."""
-    monkeypatch.setattr(
-        H.urllib.request,
-        "getproxies",
-        lambda: {"http": "http://127.0.0.1:9", "https": "http://127.0.0.1:9"},
-    )
-    monkeypatch.setattr(H.urllib.request, "proxy_bypass", lambda host: False)
-    with pytest.raises(H.AddressBlocked):
-        H.UrllibTransport()(H.TransportRequest("GET", "http://169.254.169.254/latest/", {}, 1.0))
+@pytest.mark.parametrize("policy", [{"https": "required"}, {"all": "required", "no": "*"}])
+def test_system_policy_stops_before_open(monkeypatch, policy):
+    monkeypatch.setattr(H.urllib.request, "getproxies", lambda: policy)
+    transport = H.UrllibTransport()
+    monkeypatch.setattr(transport._opener, "open", lambda *a, **kw: pytest.fail("opened URL"))
+    monkeypatch.setattr(H, "_resolve", lambda *a: pytest.fail("resolved host"))
+    client = H.Client(transport=transport, sleep=lambda _: pytest.fail("retried"))
+    message = rf"^{re.escape(H.UNREACHABLE_MESSAGE)}$"
+    with pytest.raises(T.HttpError, match=message) as e:
+        client.get("https://example.invalid/")
+    assert e.value.details["reason"] == "blocked"
 
 
 def test_opt_in_allows_loopback(server):
@@ -205,17 +208,11 @@ def test_opt_in_allows_loopback(server):
 
 def test_blocked_connect_never_opens_a_socket_to_the_address(monkeypatch):
     """The guard filters resolved addresses before ``connect``: no SYN to an internal host."""
-    attempted = []
-    real_connect = socket.socket.connect
-
-    def spy(self, address):
-        attempted.append(address)
-        return real_connect(self, address)
-
-    monkeypatch.setattr(socket.socket, "connect", spy)
+    monkeypatch.setattr(H.urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(H, "_resolve", lambda *a: [(socket.AF_INET, 1, 6, "", ("10.0.0.1", 80))])
+    monkeypatch.setattr(socket, "socket", lambda *a: pytest.fail("created a socket"))
     with pytest.raises(H.AddressBlocked):
-        H.UrllibTransport()(H.TransportRequest("GET", "http://10.255.255.1:81/", {}, 1.0))
-    assert attempted == []
+        H.UrllibTransport()(H.TransportRequest("GET", "http://example.invalid/", {}, 1.0))
 
 
 # ------------------------------------------------------------------ body limits
@@ -235,3 +232,24 @@ def test_slow_drip_body_respects_the_total_deadline(server):
     with pytest.raises(H.TransportTimeout):
         transport(H.TransportRequest("GET", f"{server}/drip", {}, 0.6))
     assert time.monotonic() - t0 < 3.0
+
+
+def test_fake_ip_block_text_matches_the_private_urls_policy(monkeypatch):
+    """B-09: Hermes core also answers yes for a reserved address such as 240.0.0.1 or
+    198.18.0.1 when the operator allows private URLs; the text says so, and internal classes
+    stay refused whatever core answers."""
+    import sys
+    import types
+
+    def is_safe_url(url: str) -> bool:  # core with security.allow_private_urls: true
+        return "169.254.169.254" not in url
+
+    fake = types.ModuleType("tools.url_safety")
+    fake.is_safe_url = is_safe_url
+    monkeypatch.setitem(sys.modules, "tools.url_safety", fake)
+    policy = H._AddressPolicy()
+    assert policy.allows("240.0.0.1") and policy.allows("198.18.0.1")
+    assert not policy.allows("10.0.0.1") and not policy.allows("127.0.0.1")
+    assert not policy.allows("169.254.169.254")
+    for text in (H.__doc__, H.core_declares_fake_ip.__doc__):
+        assert "or when the operator allows private URLs" in " ".join(str(text).split())

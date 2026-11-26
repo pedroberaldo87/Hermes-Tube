@@ -5,9 +5,10 @@ import { EXT_PORTS, MESSAGE_KEYS, PLUGIN_ID } from '../../shared/ids'
 import { STORAGE_KEYS } from '../../shared/ext-messages'
 import { ExtClient, chromeConnectionStore, type StoredConnection } from '../src/lib/client'
 import { t } from '../src/lib/i18n'
-import { EXT_STATE_EXAMPLE } from '../src/lib/stubs'
+import { EXT_STATE_EXAMPLE } from './contract-examples'
 import { chromeFake } from './setup-chrome'
 import { FakeNet, errorBody } from './setup-net'
+import { rawConnection, storedPairing } from './stored-connection'
 
 const P = EXT_PORTS
 
@@ -70,7 +71,9 @@ describe('pairing', () => {
     expect(net.requests({ path: '/pair/complete' })[0].body).toMatchObject({ name: 'Chrome — Mac', pake: { x: expect.any(String) } })
     expect(JSON.stringify(net.log)).not.toContain('654321')
     const stored = chromeFake().storage.get(STORAGE_KEYS.connection) as StoredConnection
-    expect(stored).toMatchObject({ port: P[3], token: 'tok-new', device_id: 'dev-9', paired_at: 5_000 })
+    expect(stored).toMatchObject({ port: P[3], device_id: 'dev-9', paired_at: 5_000 })
+    expect(stored).not.toHaveProperty('token')
+    expect(await storedPairing()).toMatchObject({ port: P[3], token: 'tok-new', device_id: 'dev-9', paired_at: 5_000 })
   })
 
   it('wrong code → invalid_code with the attempts left, and stores nothing', async () => {
@@ -120,10 +123,29 @@ describe('authenticated request', () => {
 
     expect(res).toEqual({ ok: true, data: EXT_STATE_EXAMPLE })
     const [req] = net.requests({ path: '/ext/state' })
-    expect(req.headers.authorization).toBe('Bearer tok-A')
+    expect(req.via).toMatchObject({ kind: 'channel', token: 'tok-A' })
     expect(req.port).toBe(P[0])
     const st = await client.status()
     expect(st).toMatchObject({ state: 'connected', port: P[0], device_id: 'dev-A', last_ok_at: 7_000, error: null })
+  })
+
+  it('the connection moves to another port during a request: the answer does not move it back', async () => {
+    const net = new FakeNet()
+    let moved = false
+    net.addServer(P[0], { token: 'tok-A' }).route('GET /ext/state', async () => {
+      // Hermes moved while this request was in flight: the stored connection now points elsewhere
+      await seed({ port: P[3] })
+      moved = true
+      return { body: { ok: true, data: EXT_STATE_EXAMPLE } }
+    })
+    await seed()
+    const client = makeClient(net, () => 7_000)
+
+    await client.request('GET /ext/state')
+
+    expect(moved).toBe(true)
+    const got = await chrome.storage.local.get(STORAGE_KEYS.connection)
+    expect((got[STORAGE_KEYS.connection] as StoredConnection).port).toBe(P[3])
   })
 
   it('no pairing → unauthorized/unpaired, no network', async () => {
@@ -154,7 +176,9 @@ describe('authenticated request', () => {
     expect(r2.ok).toBe(true)
     const post = net.requests({ method: 'POST' })[0]
     expect(post.path).toBe('/ext/queue/q%2F1%20x/result')
-    expect(post.headers['content-type']).toBe('application/json')
+    // sealed on the channel (the server opens it back to the JSON below)
+    expect(post.headers['content-type']).toBe('application/octet-stream')
+    expect(post.via?.kind).toBe('channel')
     expect(post.body).toEqual({ status: 'running' })
     expect(net.requests({ path: '/ext/feed' })[0].query).toEqual({ tab: 'tab 1', limit: '20' })
   })
@@ -211,7 +235,7 @@ describe('401 and rediscovery', () => {
     const st = await client.status()
     expect(st.state).toBe('unauthorized')
     expect(st.error?.code).toBe('unauthorized')
-    expect((chromeFake().storage.get(STORAGE_KEYS.connection) as StoredConnection).token).toBe('tok-A')
+    expect((await storedPairing())?.token).toBe('tok-A')
   })
 
   it('401 on the stored port, another port of the service accepts the token → port switch', async () => {
@@ -242,7 +266,7 @@ describe('401 and rediscovery', () => {
     const tries = net.requests({ path: '/ext/state' })
     // the stored port refused its proof (nothing sent there), then only the port found by the scan and proven
     expect(tries.map((r) => r.port)).toEqual([P[7]])
-    expect(tries[0].headers.authorization).toBe('Bearer tok-A')
+    expect(tries[0].via).toMatchObject({ kind: 'channel', token: 'tok-A' })
     expect((chromeFake().storage.get(STORAGE_KEYS.connection) as StoredConnection).port).toBe(P[7])
   })
 
@@ -296,7 +320,7 @@ describe('unpairing', () => {
     const st = await client.unpair()
 
     expect(st.state).toBe('unpaired')
-    expect(net.requests({ path: '/ext/unpair' })[0].headers.authorization).toBe('Bearer tok-A')
+    expect(net.requests({ path: '/ext/unpair' })[0].via).toMatchObject({ kind: 'channel', token: 'tok-A' })
     expect(chromeFake().storage.has(STORAGE_KEYS.connection)).toBe(false)
     expect(chromeFake().storage.has(STORAGE_KEYS.stateCache)).toBe(false)
   })

@@ -12,7 +12,8 @@ import enManage from '../locales/en/manage.json'
 import ptManage from '../locales/pt-BR/manage.json'
 import { setPluginContext } from '../lib/ctx'
 import { $dialogStack } from '../lib/dialogs'
-import { interpolate, registerLocales } from '../lib/i18n'
+import { interpolate } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { CLASS_PREFIX, CSS_TOKEN } from '../lib/style'
 import { ManagePage } from '../pages/manage'
 import {
@@ -412,8 +413,8 @@ describe('table', () => {
     // no data in the row = a dash, never a made-up 0
     expect(q(rowEl(v.container, 3)!, '[data-col="watched"]')?.textContent).toBe('–')
     expect(q(rowEl(v.container, 4)!, '[data-col="rhythm"]')?.textContent).toBe('–')
-    // no history/create-tab button nor unsubscribe
-    expect(v.text()).not.toMatch(/history|unsubscribe|create tab/i)
+    // no create-tab button nor unsubscribe (the history is behind the header's "More" menu)
+    expect(v.text()).not.toMatch(/unsubscribe|create tab/i)
   })
 
   it('no history from any device: the "watched" column does not show', async () => {
@@ -440,9 +441,7 @@ describe('table', () => {
 
   it('2000 channels: only the window becomes DOM; scrolling swaps the window', async () => {
     rows = Array.from({ length: 2000 }, (_, i) => ({ channel: channel(i + 1, { title: `Channel ${String(i + 1).padStart(4, '0')}` }), new_count: 0, watched_90d: 1 }))
-    const t0 = performance.now()
     const v = await mount()
-    const ms = performance.now() - t0
     const g = grid(v.container)
     expect(g.getAttribute('aria-rowcount')).toBe('2001')
     const domRows = qa(v.container, '[data-part="manage-row"]')
@@ -451,17 +450,16 @@ describe('table', () => {
     expect(q(v.container, '[data-part="manage-count"]')?.textContent).toBe(en('count', { shown: '2,000', total: '2,000' }))
     // the total height is reserved (honest scrolling)
     expect(q(v.container, '[data-part="manage-spacer-bottom"]')?.style.height).toBe(`${(2000 - domRows.length) * ROW_H}px`)
-    expect(ms).toBeLessThan(3000)
+    // no wall-clock bound: it failed under parallel load (3.2 s, 4.9 s); the DOM row count above is the windowing proof
     // asks for everything in one call (limit 2000)
     expect(restTo('GET', '/channels')[0].query.limit).toBe('2000')
-    // scrolling the page body swaps the window (jsdom has no layout: simulated geometry)
-    const scroller = q(v.container, '[data-part="page-body"]')!
+    // scrolling the table's own scroller swaps the window (plan A11; jsdom has no layout: simulated geometry)
+    const scroller = g
     const body = domRows[0].parentElement!
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       const top = this === body ? 40 - scroller.scrollTop : 0
       return { top, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: top, toJSON: () => ({}) } as DOMRect
     })
-    scroller.style.overflowY = 'auto'
     Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true })
     Object.defineProperty(scroller, 'scrollHeight', { value: 40 + 2001 * ROW_H, configurable: true })
     scroller.scrollTop = 40 + ROW_H * 1000

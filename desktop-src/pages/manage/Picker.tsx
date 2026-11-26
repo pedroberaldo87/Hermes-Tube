@@ -5,6 +5,7 @@
 // same design and keyboard across the whole screen, and no portal inside the virtualized table.
 import { Button, Codicon } from '@hermes/plugin-sdk'
 import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { maybePluginContext } from '../../lib/ctx'
 import { useT } from '../../lib/i18n'
 import { cssVar, cx } from '../../lib/style'
 import { normalize } from './model'
@@ -80,23 +81,23 @@ export function Picker({
 
   useEffect(() => setActive(0), [query])
 
-  // focus on the field (or the list) on open; closes on outside click
+  // focus on the field (or the list) on open; closes on outside click (a ctx listener: an unload removes it too)
   useEffect(() => {
     ;(inputRef.current ?? listRef.current)?.focus()
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) onClose()
     }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
+    return maybePluginContext()?.addEventListener(document, 'mousedown', onDown)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // near the end of the window, opens upward
+  // near the end of the room, opens upward (in a table cell the room is the table, which scrolls itself)
   useLayoutEffect(() => {
     const el = rootRef.current
     if (!el || typeof window === 'undefined') return
     const r = el.getBoundingClientRect()
-    if (r.height && r.bottom > window.innerHeight - 8 && r.top - r.height > 48) setFlip(true)
+    const box = el.closest('[data-part="manage-table"]')?.getBoundingClientRect()
+    if (r.height && r.bottom > (box ? box.bottom : window.innerHeight) - 8 && r.top - r.height > (box ? box.top : 0) + 48) setFlip(true)
   }, [])
 
   // the active option stays in view

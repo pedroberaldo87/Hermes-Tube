@@ -37,6 +37,9 @@ function measure() {
   // useful content below the visible part of the body (what the fade would hide)
   const limit = body.getBoundingClientRect().bottom
   for (const el of body.querySelectorAll('button, [data-part="pair-live"], [data-part="pairing"]')) {
+    // inside a closed disclosure: not on screen (Chromium still reports a box for it)
+    const fold = el.closest('details')
+    if (fold && !fold.open && !el.closest('summary')) continue
     const er = el.getBoundingClientRect()
     if (er.height > 0 && er.bottom > limit + 1) cut.push((el.textContent || el.getAttribute('data-part') || '').trim().slice(0, 40))
   }

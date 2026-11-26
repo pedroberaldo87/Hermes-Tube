@@ -7,8 +7,9 @@ import { describe, expect, it } from 'vitest'
 import { STORAGE_KEYS } from '../../shared/ext-messages'
 import { EXT_PORTS } from '../../shared/ids'
 import { ExtClient, chromeConnectionStore, type StoredConnection } from '../src/lib/client'
-import { EXT_STATE_EXAMPLE } from '../src/lib/stubs'
+import { EXT_STATE_EXAMPLE } from './contract-examples'
 import { FakeNet } from './setup-net'
+import { rawConnection, storedPairing } from './stored-connection'
 
 const P = EXT_PORTS
 const CODE = '246810'
@@ -19,7 +20,7 @@ function makeClient(net: FakeNet) {
 
 const stored = async () => (await chrome.storage.local.get(STORAGE_KEYS.connection))[STORAGE_KEYS.connection] as StoredConnection | undefined
 const bodies = (net: FakeNet, port?: number) => net.requests({ path: '/pair/complete', port }).map((r) => r.body as Record<string, unknown>)
-const withToken = (net: FakeNet, token: string) => net.log.filter((r) => r.headers.authorization === `Bearer ${token}`)
+const withToken = (net: FakeNet, token: string) => net.log.filter((r) => r.via?.token === token || r.headers.authorization === `Bearer ${token}`)
 
 describe('pairing without sending the code', () => {
   it('two PAKE rounds, no `code` field anywhere, token stored with the port', async () => {
@@ -32,7 +33,8 @@ describe('pairing without sending the code', () => {
     for (const b of sent) expect(b).not.toHaveProperty('code')
     expect(JSON.stringify(net.log)).not.toContain(CODE)
     expect((sent[0].pake as { x: string }).x).toMatch(/^[0-9a-f]{512}$/)
-    expect(await stored()).toMatchObject({ port: P[2], token: 'tok-real', device_id: 'dev-real', auth: 'pake1' })
+    expect(await storedPairing()).toMatchObject({ port: P[2], token: 'tok-real', device_id: 'dev-real', auth: 'pake1' })
+    expect(rawConnection()).not.toHaveProperty('token')
   })
 
   it('a program on a lower port that does not know the code gets no code and no second round; the real server pairs', async () => {
@@ -150,6 +152,108 @@ describe('the token only goes to a server that proves it knows it', () => {
     expect((await client.request('GET /ext/state')).ok).toBe(false)
     expect(withToken(net, 'tok-A').length).toBe(before)
     void real
+  })
+})
+
+describe('a slow or busy server of ours is not taken for an impostor (fresh service worker)', () => {
+  // Right after the extension is reloaded the service worker has no proof remembered: every request it gets at once
+  // asks `/health` first, while the browser and Hermes are busy. A late or proof-less answer from our own server must
+  // not end in "pair again".
+  async function seed() {
+    await chrome.storage.local.set({ [STORAGE_KEYS.connection]: { port: P[0], token: 'tok-A', device_id: 'dev-A', paired_at: 1 } satisfies StoredConnection })
+  }
+  const state = () => ({ body: { ok: true, data: EXT_STATE_EXAMPLE } })
+  const isProof = (u: URL) => u.pathname === '/health' && u.searchParams.has('nonce')
+
+  /**
+   * `net.fetch`, except that the first `count` proof answers arrive with their headers and then stall in the body
+   * until the client's time limit cuts them (what a busy service worker sees when the limit fires mid-read).
+   */
+  function stallProofBody(net: FakeNet, count = 1): typeof fetch {
+    let left = count
+    return (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input))
+      const res = await net.fetch(input, init)
+      if (left <= 0 || !isProof(url)) return res
+      left--
+      const signal = init.signal
+      const stalled = () =>
+        new Promise<never>((_resolve, reject) => {
+          if (signal?.aborted) return reject(signal.reason)
+          signal?.addEventListener('abort', () => reject(signal.reason))
+        })
+      return { status: res.status, ok: res.ok, headers: res.headers, json: stalled, text: stalled } as unknown as Response
+    }) as typeof fetch
+  }
+
+  const client = (fetchImpl: typeof fetch) => new ExtClient({ fetch: fetchImpl, store: chromeConnectionStore(), now: () => 1_000, healthTimeoutMs: 40, proofRetryMs: 5 })
+
+  it('the proof answer cut by the time limit while its body is read: asked again, the request goes through', async () => {
+    await seed()
+    const net = new FakeNet()
+    net.addServer(P[0], { token: 'tok-A', deviceId: 'dev-A' }).route('GET /ext/state', state)
+    const res = await client(stallProofBody(net)).request('GET /ext/state')
+    expect(res.ok, JSON.stringify(res)).toBe(true)
+    expect(net.requests({ path: '/health', port: P[0] }).filter((r) => r.query.nonce)).toHaveLength(2)
+    expect((await stored())?.status?.state).not.toBe('unauthorized')
+  })
+
+  it('our server answers once without the proof (its database was busy): asked again, then the token goes', async () => {
+    await seed()
+    const net = new FakeNet()
+    const s = net.addServer(P[0], { token: 'tok-A', deviceId: 'dev-A', proves: false }).route('GET /ext/state', state)
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await net.fetch(input, init)
+      if (isProof(new URL(String(input)))) s.opts.proves = true // the next answer carries it
+      return res
+    }) as typeof fetch
+    const res = await client(fetchImpl).request('GET /ext/state')
+    expect(res.ok, JSON.stringify(res)).toBe(true)
+    expect(withToken(net, 'tok-A')).toHaveLength(1)
+  })
+
+  it('a device revoked in Hermes (never a proof): still unauthorized/server_unverified, after one more ask; no token sent', async () => {
+    await seed()
+    const net = new FakeNet()
+    net.addServer(P[0], { token: 'tok-A', deviceId: 'dev-A', proves: false }).route('GET /ext/state', state)
+    const res = await client(net.fetch).request('GET /ext/state')
+    expect(res.ok).toBe(false)
+    if (!res.ok) expect(res.error).toMatchObject({ code: 'unauthorized', reason: 'server_unverified' })
+    expect(net.requests({ path: '/health', port: P[0] }).filter((r) => r.query.nonce)).toHaveLength(2)
+    expect(withToken(net, 'tok-A')).toEqual([])
+    expect((await stored())?.status?.state).toBe('unauthorized')
+  })
+
+  it('an impostor (wrong proof) is not asked twice', async () => {
+    await seed()
+    const net = new FakeNet()
+    net.addServer(P[0], { token: 'tok-A', deviceId: 'dev-A', impostor: true }).route('GET /ext/state', state)
+    const res = await client(net.fetch).request('GET /ext/state')
+    expect(res.ok).toBe(false)
+    if (!res.ok) expect(res.error.reason).toBe('server_unverified')
+    expect(net.requests({ path: '/health', port: P[0] }).filter((r) => r.query.nonce)).toHaveLength(1)
+    expect(withToken(net, 'tok-A')).toEqual([])
+  })
+
+  it('requests that start together share one proof', async () => {
+    await seed()
+    const net = new FakeNet()
+    net.addServer(P[0], { token: 'tok-A', deviceId: 'dev-A' }).route('GET /ext/state', state)
+    const c = client(net.fetch)
+    const all = await Promise.all([1, 2, 3, 4, 5].map(() => c.request('GET /ext/state')))
+    expect(all.every((r) => r.ok)).toBe(true)
+    expect(net.requests({ path: '/health', port: P[0] }).filter((r) => r.query.nonce)).toHaveLength(1)
+  })
+
+  it('a server that never answers in time is still a timeout (no token, no "pair again")', async () => {
+    await seed()
+    const net = new FakeNet()
+    net.addServer(P[0], { token: 'tok-A', deviceId: 'dev-A' }).route('GET /ext/state', state)
+    const res = await client(stallProofBody(net, 99)).request('GET /ext/state')
+    expect(res.ok).toBe(false)
+    if (!res.ok) expect(res.error.code).toBe('timeout')
+    expect(withToken(net, 'tok-A')).toEqual([])
+    expect((await stored())?.status?.state).not.toBe('unauthorized')
   })
 })
 

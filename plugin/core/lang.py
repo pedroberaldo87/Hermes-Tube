@@ -6,22 +6,24 @@ Languages: ``en`` and ``pt-BR``. Decision order (``resolve``):
 2. in ``auto``, **what the surface reports** on this call (``hint``): the ``ui_locale`` the
    Desktop sends, the language of the typed subcommand (``/tube triage`` → ``en``), etc.;
 3. **the Hermes language of the profile** (``display.language`` in ``config.yaml``; the same value
-   the Desktop app writes and follows), read through the public ``hermes_cli.config`` API — or
-   with ``yaml`` directly when Hermes is not importable (routine scripts);
+   the Desktop app writes and follows). Hermes publishes no backend seam for it at v0.23.1
+   (``ctx`` only registers language packs; ``agent.i18n`` is not in the plugin API), so it is a
+   read-only ``hermes_cli.config.load_config_readonly()`` when the given profile is the one
+   Hermes resolves for this call (``get_hermes_home()``), feature-detected. Otherwise (a thread
+   under another profile, routine scripts, no Hermes) the profile's own ``config.yaml`` is read
+   with the plugin's ``_yaml``. The plugin never sets core's ``HERMES_HOME`` override;
 4. no useful information (none of the above, or a language the plugin does not have, such as
    ``es``): **English**.
 
-Without a profile (tests, ``TUBE_DB_PATH``, ``settings`` without ``home``) step 3 reads nothing:
+Without a profile (tests, a detached database, ``settings`` without ``home``) step 3 reads nothing:
 it never touches a real profile. No network and no thread; the file is read on every call (the
 Desktop writes it without reloading the plugin).
 """
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -91,18 +93,17 @@ def explicit(settings: Any) -> str | None:
         return None
 
 
-@contextlib.contextmanager
-def _home_scope(home: Path) -> Iterator[None]:
+def _is_calling_profile(home: Path) -> bool:
+    """Is *home* the profile Hermes resolves for a call made now? ``False`` outside Hermes."""
     try:
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from hermes_constants import get_hermes_home
     except ImportError:
-        yield
-        return
-    token = set_hermes_home_override(str(home))
+        return False
     try:
-        yield
-    finally:
-        reset_hermes_home_override(token)
+        current = get_hermes_home()
+    except Exception:  # noqa: BLE001
+        return False
+    return os.path.realpath(os.fspath(current)) == os.path.realpath(os.fspath(home))
 
 
 def _display_language_yaml(home: Path) -> Any:
@@ -117,12 +118,13 @@ def _display_language_yaml(home: Path) -> Any:
 
 
 def _display_language(home: Path) -> Any:
+    if not _is_calling_profile(home):
+        return _display_language_yaml(home)
     try:
         from hermes_cli.config import load_config_readonly
     except ImportError:
         return _display_language_yaml(home)
-    with _home_scope(home):
-        config = load_config_readonly() or {}
+    config = load_config_readonly() or {}
     display = config.get("display") if isinstance(config, dict) else None
     return display.get("language") if isinstance(display, dict) else None
 

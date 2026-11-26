@@ -6,8 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { PLUGIN_ID } from '../../shared/ids'
 import { SECTION_KEYS, SectionFrame, SectionNav } from '../components'
 import { setPluginContext } from '../lib/ctx'
-import { EXTRAS_PAGE_READY } from '../lib/extras'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { currentSection } from '../lib/nav'
 import { CleanupPage } from '../pages/cleanup'
 import { HomePage } from '../pages/home'
@@ -36,12 +35,12 @@ beforeEach(() => {
 })
 
 describe('section selector', () => {
-  it('sections in order; Extras only when the page exists', () => {
-    expect(SECTION_KEYS).toEqual(['home', 'manage', 'cleanup', ...(EXTRAS_PAGE_READY ? ['extras'] : [])])
+  it('sections in order; no Extras section (V03-F11)', () => {
+    expect(SECTION_KEYS).toEqual(['home', 'manage', 'cleanup'])
     const view = render(<SectionNav current="home" />)
     expect(items(view.container).map((b) => b.getAttribute('data-section'))).toEqual([...SECTION_KEYS])
-    expect(items(view.container).map((b) => b.textContent)).toEqual(['Subscriptions', 'Manage', 'Cleanup', ...(EXTRAS_PAGE_READY ? ['Extras'] : [])])
-    if (!EXTRAS_PAGE_READY) expect(q(view.container, '[data-section="extras"]')).toBeNull()
+    expect(items(view.container).map((b) => b.textContent)).toEqual(['Subscriptions', 'Manage', 'Cleanup'])
+    expect(q(view.container, '[data-section="extras"]')).toBeNull()
   })
 
   it('named navigation, with the HermesTube brand and the current section marked (aria-current)', () => {
@@ -135,7 +134,7 @@ describe('the three pages carry the same selector, with their own section marked
       expect(nav).toHaveLength(1)
       const marked = items(view.container).filter((b) => b.getAttribute('aria-current') === 'page')
       expect(marked.map((b) => b.getAttribute('data-section'))).toEqual([section])
-      expect(q(view.container, '[data-section="extras"]') === null).toBe(!EXTRAS_PAGE_READY)
+      expect(q(view.container, '[data-section="extras"]')).toBeNull()
     })
   }
 })

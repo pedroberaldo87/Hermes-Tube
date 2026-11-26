@@ -3,11 +3,10 @@
 // theme variables, no network, container-based responsiveness — inside the query, `display` only hides). Could move to
 // `styles/watch.css` and be registered
 // in `styles/index.ts`.
-// Mounted once per document, when the screen appears (never in register), in its own <style>; the plugin's
-// unload (ctx.onDispose) removes it — owned by a token, like the kit's `mountStyles` (a reload does not drop the new one).
-import { maybePluginContext } from '../../lib/ctx'
-import { onShellReset } from '../../lib/lifecycle'
-import { CLASS_PREFIX, resolveCss } from '../../lib/style'
+// Mounted while the screen is on screen (never in register), in its own <style>, removed when it leaves or on unload
+// (useSheet).
+import { useSheet } from '../../components/sheet'
+import { CLASS_PREFIX } from '../../lib/style'
 
 export const WATCH_CSS = `
 
@@ -710,34 +709,5 @@ export const WATCH_CSS = `
 /** Attribute of the screen <style> (one per document). */
 export const WATCH_STYLE_ATTR = `data-${CLASS_PREFIX}watch-styles`
 
-let ownerCtx: unknown = null
-let tokenSeq = 0
-
-onShellReset(() => {
-  ownerCtx = null
-})
-
-/** Ensures the screen stylesheet in the document (idempotent). The plugin's dispose removes it. */
-export function ensureWatchStyles(doc: Document | undefined = globalThis.document): void {
-  if (!doc?.head) return
-  const found = [...doc.head.querySelectorAll<HTMLStyleElement>(`style[${WATCH_STYLE_ATTR}]`)]
-  for (const extra of found.slice(1)) extra.remove()
-  let el = found[0]
-  if (!el) {
-    el = doc.createElement('style')
-    el.setAttribute(WATCH_STYLE_ATTR, '')
-    doc.head.appendChild(el)
-  }
-  const css = resolveCss(WATCH_CSS)
-  if (el.textContent !== css) el.textContent = css
-  const ctx = maybePluginContext()
-  if (ctx && (ownerCtx !== ctx || el.getAttribute(WATCH_STYLE_ATTR) === '')) {
-    ownerCtx = ctx
-    const token = `${Date.now().toString(36)}-${++tokenSeq}`
-    el.setAttribute(WATCH_STYLE_ATTR, token)
-    const style = el
-    ctx.onDispose(() => {
-      if (style.isConnected && style.getAttribute(WATCH_STYLE_ATTR) === token) style.remove()
-    })
-  }
-}
+/** Mounts the screen sheet while the Watch screen is on screen (components/sheet.ts). */
+export const useWatchStyles = (): void => useSheet(WATCH_STYLE_ATTR, WATCH_CSS)

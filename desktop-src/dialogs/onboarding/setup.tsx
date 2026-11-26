@@ -1,44 +1,70 @@
 // "Set up the extension" — the first part of the pairing path. No Chromium browser lets a program install an extension
 // from outside its store without the person's gestures; Hermes does everything up to that point:
-//   - GET /extension/setup tells what the button offers (set up · update · already there · a folder that is not
+//   - GET /extension/setup tells what the button offers (set up · update, or update the files when the folder holds
+//     the same version but differs from the bundled extension · already there · a folder that is not
 //     ours · no bundled extension → the manual instructions, as before) and which Chromium browsers are installed
 //     on the computer where Hermes runs (Chrome, Edge, Brave, Chromium, Vivaldi, Opera, Arc). One → it is used; several
 //     → the person picks one here;
-//   - only a click sends POST /extension/setup (with at most the chosen browser's key): the plugin backend copies the
-//     extension shipped inside the plugin to a fixed folder in the home folder and opens that browser's own Extensions
-//     page and the file manager — on the computer where Hermes runs;
-//   - then the screen lists the gestures the browser still needs, numbered, with their state and that browser's own
-//     button names: Developer mode, drag the folder (or "Load unpacked" + the path, with a copy button), type the code.
+//   - show first, then take the person to the browser (whose windows cover Hermes): the first click ("Set up the
+//     extension" / "Update the extension") only lists the gestures the browser will need, numbered, with that browser's
+//     own button names — Developer mode, drag the folder (or "Load unpacked" + the path), type the code; or Reload
+//     after an update. The gesture in progress shows a drawing of where to click on the Extensions page
+//     (components/ext-page-art.tsx), with "Done, next step" / "Previous step". Nothing is written or opened yet;
+//   - the second click sends POST /extension/setup (with at most the chosen browser's key): the plugin backend copies
+//     the extension shipped inside the plugin to a fixed folder in the home folder and opens that browser's own
+//     Extensions page and the file manager — on the computer where Hermes runs ("Open {browser} and the folder"); an
+//     update rewrites the files and opens only the page ("Update and open {browser}", `open_folder: false`);
+//   - the steps stay where they were, the gesture in progress keeps its drawing, and "Open the Extensions page" opens
+//     only the page again. Once the extension is loaded, its pairing screen says so (GET /status
+//     `ext_pairing_seen_at`, read every 2 s while waiting) and the steps move by themselves to "Type the code in the
+//     browser extension" (the pairing panel highlights the code). After an update, the Reload step shows
+//     the Reload button on the HermesTube card until a browser reports the new version; then "Extension updated" and
+//     an OK button (`onDone`).
 // The manual way (the written steps, the Extensions page address and the folder path, each with a copy button) is
 // always there, not only when something fails: a disclosure, closed by default (open when the button failed), that
 // does not repeat the folder path when it is already shown above it. A Flatpak or snap browser that cannot see the folder is told how to
-// fix it. When the browser could not be opened, it says so and explains the case of Hermes on another computer.
+// fix it. When the browser could not be opened, it says so.
 // Hermes inside WSL on Windows: the backend reports `platform: windows` with the Windows path and a `wsl` field; the
 // screen then says how the browser reaches Hermes, and what to do with interop off or the folder on the WSL disk.
+// After "Update the files" (or "Update the extension"), the Reload step is done only once a browser reports the version
+// and the build stamp Hermes put in the folder (`GET /devices` `ext_version` and `ext_build`, read every few seconds
+// while the step waits; the write answers the stamp in `build`): "Done" on the folder alone said nothing about the copy
+// the browser actually runs, and the same number alone does not tell other files apart. Only a browser that did not run
+// those files when they were written counts; when every one of them is disconnected meanwhile, the step ends without
+// saying "Extension updated" (the update strip's rule, lib/ext-update.ts `reloadEnd`).
+// An older plugin answers no stamp: then the version alone decides, and when no browser ran an older number (the folder
+// held other files of the same version) nothing can be observed: the Reload step stays on screen as the thing to do,
+// and the part never says "Extension updated".
+// A window connected to a Hermes that runs on another computer (a registered connection, `useGatewayPlace().remote`):
+// nothing is written or opened there; one short notice (`ThisComputerNotice`) says the extension works with the Hermes
+// of this computer. No button, no download, no link.
 // Last resort: "Ask Hermes to help" opens a new chat with a fixed request (in English) as a draft that the person reads
 // and sends; on a Desktop without that API, the same request can be copied. The parent hides this part once the browser
 // pairs (`connected`). Nothing here reads the app's markup or embeds a page.
 //
 // The button never depends on the GET: when the read fails (anything but an older backend without the route), the
 // button is still offered (the POST picks the browser by itself) and the read is retried on its own with a growing
-// wait. Once the folder exists, two plain buttons: "Open the Extensions page" (the same POST, which is idempotent and
-// opens the page again) and "Show the folder" (the app's file manager on this computer; without it, the POST again).
+// wait. Once the folder exists, two plain buttons: "Open the Extensions page" (the same POST, which is idempotent, with
+// `open_folder: false`) and "Show the folder" (the app's file manager on this computer; without it, the POST again).
 import { Button, Codicon, CopyButton, host } from '@hermes/plugin-sdk'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import type { ExtensionBrowser, ExtensionSetupResult, ExtensionSetupStatus } from '../../../shared/api-types'
-import { Banner, type Step, Stack, StepProgress, formatNumber, useLocale } from '../../components'
+import type { ExtensionBrowser, ExtensionSetupRequest, ExtensionSetupResult, ExtensionSetupStatus } from '../../../shared/api-types'
+import { Banner, EmptyView, ExtPageArt, type Step, type StepStatus, Stack, StepProgress, formatNumber, useLocale } from '../../components'
 import { maybePluginContext } from '../../lib/ctx'
+import { reloadEnd, runsWritten, writtenOf } from '../../lib/ext-update'
 import { useT } from '../../lib/i18n'
-import { invalidateRest, restCall, toApiError, useRest, useRetryOnError } from '../../lib/rest'
-import { useGatewayPlace } from '../../lib/status'
+import { invalidateRest, restCall, toApiError, useLastError, useRest, useRetryOnError } from '../../lib/rest'
+import { useExtensionSetupStatus, useGatewayPlace } from '../../lib/status'
 import { cx } from '../../lib/style'
-import { isSafeExternalUrl } from './model'
+import { LIVE_POLL_MS, isSafeExternalUrl } from './model'
+import { useWindowVisible } from './parts'
 import { DEFAULT_EXTENSIONS_URL, askHermes, buildHermesRequest, canAskHermes, flatpakAccessCommand } from './setup-request'
 
 /** Chrome's Extensions page (the default when no browser was found). */
 export const EXTENSIONS_URL = DEFAULT_EXTENSIONS_URL
 
-export type SetupPhase = 'loading' | 'manual' | 'offer' | 'update' | 'ready' | 'not_ours' | 'busy' | 'done' | 'error'
+/** `guide` / `update_guide`: after the first click, the steps shown before anything is written or opened. */
+export type SetupPhase = 'loading' | 'manual' | 'offer' | 'update' | 'guide' | 'update_guide' | 'ready' | 'not_ours' | 'busy' | 'done' | 'error'
 
 type SetupError = 'not_ours' | 'generic'
 type AskState = 'idle' | 'busy' | 'sent' | 'failed'
@@ -48,9 +74,31 @@ export interface ExtensionSetupProps {
   connected: boolean
   /** Preview/tests only: starts as if the POST had already answered with this. */
   seedResult?: ExtensionSetupResult
+  /** Preview only: the browser gesture in progress after a first setup (default: Developer mode). */
+  seedGesture?: Gesture
+  /** Preview only: starts after the first click (the steps shown, nothing written yet). */
+  seedShown?: boolean
+  /** OK after "Extension updated" (the dialog closes). */
+  onDone?: () => void
+  /** The code step is the one in progress after the browser opened (the pairing panel highlights the code). */
+  onCodeStep?: (on: boolean) => void
 }
 
+/** The browser gestures after a first setup, in order; the one in progress shows where to click. */
+export const GESTURES = ['dev', 'drag', 'code'] as const
+export type Gesture = (typeof GESTURES)[number]
+
 const BROWSER_TEXT_KEYS = new Set(['chrome', 'chromium', 'edge', 'brave', 'vivaldi', 'opera', 'arc'])
+
+/**
+ * `ext_pairing_seen_at` (UTC s) is a new hello from the extension's pairing screen: newer than the value known at the
+ * second click; known "never" then → any hello; not known then → not older than the click (`atMs`, this clock).
+ */
+export function helloAfter(seen: number | null | undefined, base: number | null | undefined, atMs: number): boolean {
+  if (typeof seen !== 'number') return false
+  if (typeof base === 'number') return seen > base
+  return base === null || seen >= Math.floor(atMs / 1000)
+}
 
 /** The read failed because this backend predates the route (contract `not_found`): the manual instructions. */
 function isOlderBackend(error: unknown): boolean {
@@ -58,17 +106,30 @@ function isOlderBackend(error: unknown): boolean {
   return api.code === 'not_found' && !(error as { transport?: boolean } | null)?.transport
 }
 
-export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
+/** The window talks to a Hermes on another computer: the extension works with the Hermes of this computer. */
+export function ThisComputerNotice() {
+  const t = useT('onboarding')
+  return (
+    <div data-part="ext-setup" data-phase="this-computer">
+      <Banner tone="info" icon="info" title={t('pair.setup.this_computer.title')}>
+        {t('pair.setup.this_computer.body')}
+      </Banner>
+    </div>
+  )
+}
+
+export function ExtensionSetup({ connected, seedResult, seedGesture, seedShown, onDone, onCodeStep }: ExtensionSetupProps) {
   const t = useT('onboarding')
   const tc = useT()
   const locale = useLocale()
-  const status = useRest('GET /extension/setup', {})
-  const olderBackend = status.isError && isOlderBackend(status.error)
-  const readFailed = status.isError && !olderBackend
-  useRetryOnError(status, readFailed && !connected)
-  // name of the computer Hermes runs on when the app talks to a remote Hermes; `null` when local
+  // the read goes only to a Hermes known to run on this computer (another computer's browsers are not this one's)
   const place = useGatewayPlace()
-  const remote = place.remote ? place.name : null
+  const status = useExtensionSetupStatus()
+  // kept while the read is retried (React Query drops the error of a read with no data while it runs again)
+  const statusError = useLastError(status)
+  const olderBackend = statusError !== null && isOlderBackend(statusError)
+  const readFailed = statusError !== null && !olderBackend
+  useRetryOnError(status, readFailed && !connected)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<ExtensionSetupResult | null>(seedResult ?? null)
   const [error, setError] = useState<SetupError | null>(null)
@@ -76,8 +137,57 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
   const [ask, setAsk] = useState<AskState>('idle')
   // "Or do it by hand": `null` until the person opens/closes it (then their choice sticks)
   const [manualToggled, setManualToggled] = useState<boolean | null>(null)
+  // the last click was a repair (same version, different files): the done step says the files were updated
+  const [repairRun, setRepairRun] = useState(false)
+  const [gesture, setGesture] = useState<Gesture>(seedGesture ?? 'dev')
+  // the first click happened: the steps are on screen, the second click writes and opens
+  const [shown, setShown] = useState(seedShown ?? false)
   const busyRef = useRef(false)
   const mounted = useRef(true)
+  // the Reload step after an update: which browsers still ran an older copy when the files were written (only one of
+  // them reporting the new version proves the Reload; when none of them is paired any more, the step ends without
+  // claiming anything, as the update strip does: `reloadEnd`)
+  const visible = useWindowVisible()
+  const awaitingReload = !connected && result?.action === 'updated'
+  const devices = useRest('GET /devices', {}, { enabled: awaitingReload, refetchInterval: awaitingReload && visible ? LIVE_POLL_MS : false })
+  const [reloadBase, setReloadBase] = useState<{ result: ExtensionSetupResult; ids: string[] } | null>(null)
+  const items = devices.data?.items ?? []
+  useEffect(() => {
+    if (!awaitingReload || !result || !devices.data || reloadBase?.result === result) return
+    const written = writtenOf(result)
+    setReloadBase({ result, ids: items.filter((d) => d.revoked_at == null && !runsWritten(d, written)).map((d) => d.id) })
+    // the baseline is taken once per result, from the list known when it arrives (the one read before the click while
+    // the pairing panel polls it: no browser can report the new version before the files are written)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [awaitingReload, result, devices.data, reloadBase])
+  const pending = reloadBase?.result === result ? reloadBase.ids : null
+  // no browser ran other files than the ones written (by its number, when an older plugin answers no stamp): what it
+  // reports cannot tell whether Reload was pressed, so the step stays as the thing to do and nothing here says "updated"
+  const end = !pending?.length || !result ? null : reloadEnd(pending, items, writtenOf(result))
+  const reloaded = end === 'updated'
+  useEffect(() => {
+    if (end !== 'gone') return
+    setResult(null)
+    setShown(false)
+  }, [end])
+
+  // after the second click of a first setup: once the extension's pairing screen says it is open (GET /status
+  // `ext_pairing_seen_at` past what was known at the click), the code step by itself; read every 2 s with the window
+  // visible until then. Without the field (an older backend) nothing changes.
+  const [clicked, setClicked] = useState<{ at: number; base: number | null | undefined; used?: number } | null>(null)
+  const watchHello = !connected && clicked !== null && result !== null && result.action !== 'updated' && gesture !== 'code'
+  const hello = useRest('GET /status', {}, { enabled: watchHello, refetchInterval: watchHello && visible ? LIVE_POLL_MS : false })
+  const seenAt = hello.data?.ext_pairing_seen_at
+  useEffect(() => {
+    if (!watchHello || !clicked || !helloAfter(seenAt, clicked.used ?? clicked.base, clicked.at)) return
+    // this hello is used once: going back to a step stays there until the extension's screen opens again
+    setClicked({ ...clicked, used: seenAt as number })
+    setGesture('code')
+  }, [watchHello, seenAt, clicked])
+  const codeStep = !connected && result !== null && result.action !== 'updated' && gesture === 'code'
+  useEffect(() => {
+    onCodeStep?.(codeStep)
+  }, [codeStep, onCodeStep])
 
   useEffect(() => {
     mounted.current = true
@@ -87,6 +197,9 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
   }, [])
 
   if (connected) return null
+  // which computer the window talks to is not known yet: nothing to click that could act on the wrong one
+  if (!place.known) return <div data-part="ext-setup" data-phase="loading" aria-busy={true} />
+  if (place.remote) return <ThisComputerNotice />
 
   const data: ExtensionSetupStatus | undefined = status.data
   // an older backend does not list browsers: treat it as "none known" (Chrome's address, generic names)
@@ -99,19 +212,35 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
   const load = t(`pair.setup.browsers.${textKey}.load`)
   const where = t(`pair.setup.browsers.${textKey}.where`)
   const url = browser?.extensions_url ?? EXTENSIONS_URL
+  // `update_available` covers a newer bundle and a folder whose files differ from the bundle (edited, missing, or another
+  // build of the same version); with the same version on both sides there is no new version, only the folder's files
+  // to update (the button does the same thing)
+  const repair = data?.state === 'update_available' && Boolean(data.installed_version) && data.installed_version === data.bundled_version
 
-  const run = () => {
+  const update = data?.state === 'update_available'
+
+  /**
+   * The POST. `pageOnly`: opens only the Extensions page (`open_folder: false`): an update (the browser already loads
+   * this folder) and "Open the Extensions page" again. Again after the setup, the steps on screen stay as they are
+   * (only what opened changes).
+   */
+  const run = (pageOnly = false) => {
     if (busyRef.current) return
     busyRef.current = true
-    setBusy(true)
+    const again = result !== null
+    if (!again) setBusy(true)
     setError(null)
-    const call = selected ? restCall('POST /extension/setup', { body: { browser: selected.key } }) : restCall('POST /extension/setup')
+    if (!again) setRepairRun(repair)
+    const key = result?.browser?.key ?? selected?.key
+    const body: ExtensionSetupRequest = pageOnly ? { open_folder: false } : {}
+    if (key) body.browser = key as ExtensionSetupRequest['browser']
+    const call = pageOnly || key ? restCall('POST /extension/setup', { body }) : restCall('POST /extension/setup')
     call.then(
       (out) => {
         busyRef.current = false
         if (!mounted.current) return
         setBusy(false)
-        setResult(out)
+        setResult((prev) => (again && prev ? { ...prev, opened: out.opened, open_problem: out.open_problem } : out))
         void invalidateRest('GET /extension/setup')
       },
       (err: unknown) => {
@@ -131,9 +260,9 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
     void status.refetch()
   }
 
-  /** "Show the folder": the app's file manager on this computer; on another computer (or without it), the POST. */
+  /** "Show the folder": the app's file manager on this computer; without it, the POST. */
   const showFolder = (folder: string) => {
-    const os = remote ? undefined : maybePluginContext()?.os
+    const os = maybePluginContext()?.os
     if (!folder || !os || typeof os.revealPath !== 'function') {
       run()
       return
@@ -159,16 +288,22 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
           : olderBackend
             ? 'manual'
             : readFailed && !data
-              ? 'offer'
+              ? shown
+                ? 'guide'
+                : 'offer'
               : !data
               ? 'loading'
               : data.state === 'unavailable'
                 ? 'manual'
                 : data.state === 'update_available'
-                  ? 'update'
+                  ? shown
+                    ? 'update_guide'
+                    : 'update'
                   : data.state === 'installed'
                     ? 'ready'
-                    : 'offer'
+                    : shown
+                      ? 'guide'
+                      : 'offer'
 
   const n = (i: number) => `${formatNumber(i, locale)}.`
   const path = result?.path ?? data?.path ?? ''
@@ -200,16 +335,10 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
     </span>
   )
 
-  const remoteNotice = remote ? (
-    <div data-part="ext-setup-remote">
-      <Banner tone="info" icon="remote" title={t('pair.setup.remote_title', { name: remote })}>
-        {t('pair.setup.remote_body')}
-      </Banner>
-    </div>
-  ) : null
-
   // ------------------------------------------------------------------ the browser
-  const showPicker = browsers.length > 1 && (phase === 'offer' || phase === 'update' || phase === 'ready' || phase === 'not_ours' || phase === 'error')
+  const showPicker =
+    browsers.length > 1 &&
+    (phase === 'offer' || phase === 'update' || phase === 'guide' || phase === 'update_guide' || phase === 'ready' || phase === 'not_ours' || phase === 'error')
   const picker = showPicker ? (
     <Stack direction="row" gap={2} align="center" wrap>
       <span className={cx('t-label')} id="ext-setup-browser-label">
@@ -240,7 +369,7 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
   ) : null
 
   const noBrowser =
-    Array.isArray(data?.browsers) && browsers.length === 0 && (phase === 'offer' || phase === 'update' || phase === 'ready') ? (
+    Array.isArray(data?.browsers) && browsers.length === 0 && (phase === 'offer' || phase === 'update' || phase === 'guide' || phase === 'update_guide' || phase === 'ready') ? (
       <p className={cx('t-label')} data-part="ext-setup-no-browser">
         {t('pair.setup.no_browser_found')}
       </p>
@@ -329,7 +458,7 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
   )
 
   // ------------------------------------------------------------------ last resort: Hermes helps
-  const requestText = buildHermesRequest({ platform, path, browser, folderReady, remote: Boolean(remote), ...(wsl ? { wsl } : {}) })
+  const requestText = buildHermesRequest({ platform, path, browser, folderReady, ...(wsl ? { wsl } : {}) })
   const canAsk = canAskHermes(host)
   const startAsk = () => {
     if (ask === 'busy') return
@@ -344,7 +473,7 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
   const askBox = (
     <div data-part="ext-setup-ask" className={cx('t-body obask')} title={askDesc}>
       <span className={cx('t-label')}>
-        <Codicon name="comment-discussion" size={12} /> {canAsk ? t('pair.setup.ask.title') : t('pair.setup.ask.copy_title')}
+        <Codicon name="comment-discussion" size={12} /> {t('pair.setup.ask.title')}
       </span>
       {!canAsk ? (
         <CopyButton text={requestText} label={t('pair.setup.ask.copy_label')} title={askDesc} />
@@ -377,6 +506,85 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
     </div>
   )
 
+  // ------------------------------------------------------------------ the steps (the same before and after the second click)
+  /** The second click: writes the folder and opens the Extensions page and the folder; an update opens only the page. */
+  const go = () => {
+    if (!update && !busyRef.current) setClicked({ at: Date.now(), base: hello.data?.ext_pairing_seen_at })
+    run(update)
+  }
+  /** "Open the Extensions page" (again): only the page. */
+  const reopen = () => run(true)
+  const posted = result !== null
+  // the gesture in progress: its drawing of where to click, and the buttons to move between the gestures (the browser
+  // tells nothing until the code is typed, so the person says when a gesture is done); it keeps its place across the
+  // second click
+  const at = GESTURES.indexOf(gesture)
+  const statusOf = (id: Gesture): StepStatus => {
+    const i = GESTURES.indexOf(id)
+    return i < at ? 'done' : i > at ? 'waiting' : posted ? 'running' : 'waiting'
+  }
+  const current = (id: Gesture, text: string, art: ReactNode) =>
+    id !== gesture ? (
+      text
+    ) : (
+      <span className={cx('obstep')} data-part="ext-setup-step-current">
+        <span>{text}</span>
+        <span className={cx('obstep-row')}>
+          {art}
+          <span className={cx('obstep-nav')}>
+            {at > 0 ? (
+              <Button variant="ghost" size="xs" data-part="ext-setup-step-back" onClick={() => setGesture(GESTURES[at - 1])}>
+                <Codicon name="arrow-left" size={12} />
+                {t('pair.setup.art.back')}
+              </Button>
+            ) : null}
+            {at < GESTURES.length - 1 ? (
+              <Button variant="outline" size="xs" data-part="ext-setup-step-next" onClick={() => setGesture(GESTURES[at + 1])}>
+                <Codicon name="check" size={12} />
+                {t('pair.setup.art.next')}
+              </Button>
+            ) : null}
+          </span>
+        </span>
+      </span>
+    )
+  /** Step 1: what the second click does (then: done, with the folder path). */
+  const first = (label: string, doneLabel: string): Step => ({
+    id: 'folder',
+    label: `${n(1)} ${posted ? doneLabel : label}`,
+    status: posted ? 'done' : busy ? 'running' : 'waiting',
+    detail: posted ? pathRow() : undefined
+  })
+  const version = result?.version ?? data?.bundled_version ?? ''
+  const updateSteps = (): Step[] => [
+    first(t('pair.setup.step_update', { version }), t(repairRun ? 'pair.setup.step_restored' : 'pair.setup.step_updated', { version })),
+    {
+      id: 'reload',
+      label: `${n(2)} ${t('pair.setup.step_reload', { browser: browserName })}`,
+      status: posted ? 'running' : 'waiting',
+      detail: (
+        <span className={cx('obstep')}>
+          <span>{t('pair.setup.step_reload_detail')}</span>
+          <span className={cx('obstep-row')}>
+            <ExtPageArt kind="reload" version={version} />
+          </span>
+        </span>
+      )
+    }
+  ]
+  // Edge keeps Developer mode in a side panel: the top-right drawing would point at the wrong place
+  const devArt = browser?.key === 'edge' ? null : <ExtPageArt kind="dev" dev={dev} load={load} />
+  const gestureSteps = (): Step[] => [
+    first(t('pair.setup.step_open', { browser: browserName }), t('pair.setup.step_folder')),
+    { id: 'dev', label: `${n(2)} ${t('pair.setup.step_dev', { dev })}`, status: statusOf('dev'), detail: current('dev', where, devArt) },
+    {
+      id: 'drag',
+      label: `${n(3)} ${t('pair.setup.step_drag')}`,
+      status: statusOf('drag'),
+      detail: current('drag', t('pair.setup.step_drag_detail', { load }), <ExtPageArt kind="load" dev={dev} load={load} />)
+    },
+    { id: 'code', label: `${n(4)} ${t('pair.setup.step_code')}`, status: statusOf('code'), detail: current('code', t('pair.setup.step_code_detail'), null) }
+  ]
   let body: ReactNode = null
   if (phase === 'loading') {
     body = null
@@ -407,40 +615,52 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
     )
   } else if (phase === 'error') {
     body = (
-      <Banner tone="error" title={t('pair.setup.error_title')} action={{ label: tc('retry'), onClick: run }}>
+      <Banner tone="error" title={t('pair.setup.error_title')} action={{ label: tc('retry'), onClick: go }}>
         {t('pair.setup.error_body')}
       </Banner>
     )
-  } else if (phase === 'offer' || phase === 'update' || phase === 'busy') {
-    const update = phase === 'update' || (phase === 'busy' && data?.state === 'update_available')
+  } else if (phase === 'offer' || phase === 'update' || phase === 'guide' || phase === 'update_guide' || phase === 'busy') {
+    // before the second click (and while it runs): what the button offers; after the first one, the steps too
+    const guide = phase === 'guide' || phase === 'update_guide' || (phase === 'busy' && shown)
     body = (
       <Stack gap={3}>
-        {remoteNotice}
         <div className={cx('t-body')}>
-          <strong className={cx('t-head')}>{update ? t('pair.setup.update_title') : t('pair.setup.title')}</strong>
-          <p className={cx('t-label')}>
-            {update ? t('pair.setup.update_desc', { version: data?.bundled_version ?? '' }) : t('pair.setup.desc', { browser: browserName })}
-          </p>
+          <strong className={cx('t-head')}>{update ? t(repair ? 'pair.setup.repair_title' : 'pair.setup.update_title') : t('pair.setup.title')}</strong>
+          {/* with the steps on screen, they say it (and the step must fit a laptop window without scrolling) */}
+          {guide ? null : (
+            <p className={cx('t-label')}>
+              {update
+                ? t(repair ? 'pair.setup.repair_desc' : 'pair.setup.update_desc', { version: data?.bundled_version ?? '' })
+                : t('pair.setup.desc', { browser: browserName })}
+            </p>
+          )}
         </div>
         {picker}
         {noBrowser}
         <Stack direction="row" gap={2} align="center" wrap>
-          <Button data-part="ext-setup-action" loading={busy} disabled={busy} onClick={run}>
-            <Codicon name={update ? 'sync' : 'extensions'} size={14} />
-            {busy ? t('pair.setup.busy') : update ? t('pair.setup.update_action') : t('pair.setup.action')}
-          </Button>
+          {guide ? (
+            <Button data-part="ext-setup-go" loading={busy} disabled={busy} onClick={go}>
+              <Codicon name={update ? 'sync' : 'extensions'} size={14} />
+              {busy ? t('pair.setup.busy') : t(update ? 'pair.setup.update_open' : 'pair.setup.open_action', { browser: browserName })}
+            </Button>
+          ) : (
+            <Button data-part="ext-setup-action" loading={busy} disabled={busy} onClick={() => setShown(true)}>
+              <Codicon name={update ? 'sync' : 'extensions'} size={14} />
+              {busy ? t('pair.setup.busy') : update ? t(repair ? 'pair.setup.repair_action' : 'pair.setup.update_action') : t('pair.setup.action')}
+            </Button>
+          )}
         </Stack>
         {readFailed && !data ? (
           <p className={cx('t-label')} role="status" data-part="ext-setup-read-failed">
             {t('pair.setup.read_failed')}
           </p>
         ) : null}
+        {guide ? <StepProgress steps={update ? updateSteps() : gestureSteps()} label={t('pair.setup.steps_label')} /> : null}
       </Stack>
     )
   } else if (phase === 'ready') {
     body = (
       <Stack gap={2}>
-        {remoteNotice}
         <Stack direction="row" gap={3} justify="between" align="center" wrap>
           <Stack gap={1}>
             <span className={cx('t-body')}>
@@ -449,7 +669,7 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
             {pathRow()}
           </Stack>
           <Stack direction="row" gap={2} align="center" wrap>
-            <Button variant="outline" size="sm" data-part="ext-setup-action" onClick={run}>
+            <Button variant="outline" size="sm" data-part="ext-setup-action" onClick={reopen}>
               <Codicon name="extensions" size={14} />
               {t('pair.setup.reopen')}
             </Button>
@@ -463,24 +683,24 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
         {noBrowser}
       </Stack>
     )
-  } else if (phase === 'done' && result) {
-    const updated = result.action === 'updated'
-    const steps: Step[] = updated
-      ? [
-          { id: 'folder', label: `${n(1)} ${t('pair.setup.step_updated', { version: result.version })}`, status: 'done', detail: pathRow() },
-          {
-            id: 'reload',
-            label: `${n(2)} ${t('pair.setup.step_reload', { browser: browserName })}`,
-            status: 'running',
-            detail: t('pair.setup.step_reload_detail')
+  } else if (phase === 'done' && result && result.action === 'updated' && reloaded) {
+    // the browser runs the new version: said once, and the dialog waits for OK (it never closes by itself)
+    body = (
+      <div data-part="ext-setup-updated">
+        <EmptyView
+          compact
+          icon="pass-filled"
+          title={t('pair.setup.updated_title')}
+          description={t(repairRun ? 'pair.setup.step_restored' : 'pair.setup.step_updated', { version: result.version })}
+          action={
+            <Button data-part="ext-setup-ok" onClick={() => onDone?.()}>
+              {t('pair.setup.ok')}
+            </Button>
           }
-        ]
-      : [
-          { id: 'folder', label: `${n(1)} ${t('pair.setup.step_folder')}`, status: 'done', detail: pathRow() },
-          { id: 'dev', label: `${n(2)} ${t('pair.setup.step_dev', { dev })}`, status: 'running', detail: where },
-          { id: 'drag', label: `${n(3)} ${t('pair.setup.step_drag')}`, status: 'waiting', detail: t('pair.setup.step_drag_detail', { load }) },
-          { id: 'code', label: `${n(4)} ${t('pair.setup.step_code')}`, status: 'waiting', detail: t('pair.setup.step_code_detail') }
-        ]
+        />
+      </div>
+    )
+  } else if (phase === 'done' && result) {
     const problem = result.open_problem && result.open_problem !== 'disabled' ? result.open_problem : 'failed'
     body = (
       <Stack gap={3}>
@@ -499,13 +719,12 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
                   {wsl && !wsl.interop && problem === 'unsupported' ? t('pair.setup.wsl.no_interop') : t(`pair.setup.problem.${problem}`, { browser: browserName })}
                 </span>
                 {urlRow}
-                <span>{t('pair.setup.other_computer')}</span>
               </Stack>
             </Banner>
           </div>
         )}
         <Stack direction="row" gap={2} align="center" wrap>
-          <Button variant="outline" size="sm" data-part="ext-setup-open-page" onClick={run}>
+          <Button variant="outline" size="sm" data-part="ext-setup-open-page" onClick={reopen}>
             <Codicon name="extensions" size={14} />
             {t('pair.setup.reopen')}
           </Button>
@@ -514,13 +733,14 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
             {t('pair.setup.show_folder')}
           </Button>
         </Stack>
-        <StepProgress steps={steps} label={t('pair.setup.steps_label')} />
+        <StepProgress steps={result.action === 'updated' ? updateSteps() : gestureSteps()} label={t('pair.setup.steps_label')} />
       </Stack>
     )
   }
 
   const withExtras = phase !== 'loading' && phase !== 'manual'
-  const showManual = withExtras && phase !== 'done'
+  // the steps on screen (before and after the second click) already are the way, step by step
+  const showManual = withExtras && phase !== 'done' && !(shown && (phase === 'guide' || phase === 'update_guide' || phase === 'busy'))
 
   return (
     <div data-part="ext-setup" data-phase={phase} aria-busy={phase === 'loading' || phase === 'busy' ? true : undefined}>
@@ -530,7 +750,8 @@ export function ExtensionSetup({ connected, seedResult }: ExtensionSetupProps) {
           {wslNotice}
           {sandboxNotice}
           {showManual ? manual : null}
-          {askBox}
+          {/* the request is about a first install: not along an update */}
+          {(shown && update && !result) || result?.action === 'updated' ? null : askBox}
         </Stack>
       ) : (
         body

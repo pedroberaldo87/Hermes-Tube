@@ -6,11 +6,13 @@ called in the agent job); exit ≠ 0 = alert. That is why:
 - everything that runs while the routine works has its stdout redirected to stderr (a library log
   never becomes a message); only the final text goes to stdout;
 - missing database → silence, without creating the file (the plugin was never opened in this
-  profile);
+  profile); an existing one is opened in the journal mode it already has (``open_existing_db``);
+- every stderr line goes through the same Telegram filter as the messages (``_err``);
 - database locked by another process (write transaction held beyond ``busy_timeout``) →
   silence + a warning on stderr, exit 0: the next run tries again and nothing is lost, because the
   "notified up to here" mark (``meta routine.<key>.mark``) is written **before** printing and
-  only if the write succeeded;
+  only if the write succeeded (an agent routine writes a pending mark instead, confirmed on its
+  next run: ``compose.settle_pending``);
 - ``Outcome.media`` files are printed as ``MEDIA:<absolute path>`` lines after the text, which the
   cron delivers as a native photo; no text → no delivery, so no MEDIA line either;
 - ``Outcome.cards`` (one message each: text + optional cover) are first tried through
@@ -31,6 +33,7 @@ model: routines have no ``ctx`` (they run outside the gateway), so they never ca
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
 import sys
 import time
@@ -43,7 +46,7 @@ from tube_pkg._id import PLUGIN_ID
 from tube_pkg.core import lang as lang_rule
 from tube_pkg.core import types as T
 from tube_pkg.routines import deliver
-from tube_pkg.routines.catalog import mark_key
+from tube_pkg.routines.catalog import mark_key, pending_key
 
 LOCK_PROBE_TIMEOUT_S = 3.0
 """Wait for the write lock before giving up on this run (macOS ``sqlite3`` sleeps in 1 s steps:
@@ -63,6 +66,8 @@ class Outcome:
     """Messages to try through ``hermes send`` first (see the module docstring). ``text`` must be
     their texts joined by an empty line (it gates marks and silence); ``media`` is ignored when
     there are cards."""
+    pending: Mapping[str, int] = field(default_factory=dict)
+    """Marks to confirm on the next run (agent routines: ``compose.settle_pending``)."""
 
 
 @dataclass
@@ -93,6 +98,20 @@ class RoutineEnv:
         except (TypeError, ValueError):
             return None
 
+    def pending(self, key: str | None = None) -> tuple[int, int] | None:
+        """``(mark, written_at)`` of the unconfirmed mark; ``None`` if there is none. A value
+        that does not parse is ignored (the next pending mark overwrites it)."""
+        row = self.db.query_one(
+            "SELECT value FROM meta WHERE key = ?", (pending_key(key or self.key),)
+        )
+        if not row or row["value"] is None:
+            return None
+        try:
+            data = json.loads(row["value"])
+            return int(data["mark"]), int(data["at"])
+        except (TypeError, ValueError, KeyError):
+            return None
+
     def t(self, pt: str, en: str) -> str:
         return lang_rule.pick(self.lang, pt, en)
 
@@ -101,6 +120,14 @@ Composer = Callable[[RoutineEnv], Outcome]
 
 
 def _err(text: str) -> None:
+    """One stderr line. On exit ≠ 0 the cron delivers stderr as the alert message, and a note can
+    carry third-party text (an exception message), so it gets the same Telegram filter."""
+    try:
+        from tube_pkg.routines.compose import telegram_safe
+
+        text = telegram_safe(text)
+    except Exception:  # noqa: BLE001 - the line still goes out, as it was
+        pass
     sys.stderr.write(f"[{PLUGIN_ID}] {text}\n")
     sys.stderr.flush()
 
@@ -133,12 +160,21 @@ def _stdout_to_stderr() -> Iterator[None]:
         yield
 
 
+def open_existing_db(db_path: Path) -> T.Db:
+    """The routine's connection to a database that already exists, in the journal mode it already
+    has: the plugin process opens it with the Hermes policy, which keeps ``DELETE`` on network
+    file systems, so a routine never switches it to WAL (``core/db.from_connection`` without
+    ``force_wal``)."""
+    from tube_pkg.core import db as dbmod
+
+    return dbmod.from_connection(dbmod.connect(dbmod.resolve_path(str(db_path))))
+
+
 def _open_env(key: str, home: Path, db_path: Path) -> RoutineEnv:
     from tube_pkg import wiring
     from tube_pkg.adapters.settings import build as build_settings
-    from tube_pkg.adapters.storage import open_db
 
-    db = open_db(path=str(db_path))
+    db = open_existing_db(db_path)
     try:
         settings = build_settings(home=home)
         graph = wiring.Graph(db=db, settings=settings, ctx=None)
@@ -177,16 +213,37 @@ def _media_lines(paths: tuple[str, ...]) -> list[str]:
     return lines
 
 
-def save_marks(db: T.Db, marks: Mapping[str, int]) -> None:
-    if not marks:
+_UPSERT_META = (
+    "INSERT INTO meta (key, value) VALUES (?, ?)"
+    " ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+)
+
+
+def save_marks(
+    db: T.Db,
+    marks: Mapping[str, int],
+    *,
+    pending: Mapping[str, int] | None = None,
+    now: int | None = None,
+) -> None:
+    """Write the marks (and the pending marks, stamped with *now*) in one transaction."""
+    if not marks and not pending:
         return
+    stamp = int(time.time()) if now is None else int(now)
     with db.transaction():
         for key, value in marks.items():
-            db.execute(
-                "INSERT INTO meta (key, value) VALUES (?, ?)"
-                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (mark_key(key), str(int(value))),
-            )
+            db.execute(_UPSERT_META, (mark_key(key), str(int(value))))
+        for key, value in (pending or {}).items():
+            data = json.dumps({"mark": int(value), "at": stamp})
+            db.execute(_UPSERT_META, (pending_key(key), data))
+
+
+def settle_marks(db: T.Db, key: str, value: int | None) -> None:
+    """Drop the pending mark of *key*; with *value*, make it the mark first (one transaction)."""
+    with db.transaction():
+        if value is not None:
+            db.execute(_UPSERT_META, (mark_key(key), str(int(value))))
+        db.execute("DELETE FROM meta WHERE key = ?", (pending_key(key),))
 
 
 def _deliver_cards(
@@ -231,7 +288,7 @@ def run(key: str, resolved: Any, *, warn: str | None = None) -> int:
                 for note in env.notes:
                     _err(f"routine {key}: {note}")
                 if outcome.text:
-                    save_marks(env.db, outcome.marks)
+                    save_marks(env.db, outcome.marks, pending=outcome.pending, now=env.now)
                     text = outcome.text.strip()
                     media = _media_lines(outcome.media)
                     cards = tuple(outcome.cards)
@@ -256,4 +313,49 @@ def run(key: str, resolved: Any, *, warn: str | None = None) -> int:
     return 0
 
 
-__all__ = ["Composer", "Outcome", "RoutineEnv", "is_lock_error", "run", "save_marks"]
+def run_maintenance(resolved: Any, *, warn: str | None = None) -> int:
+    """The daily maintenance (``core/maintenance.py``) on the profile of *resolved*. Silent on
+    stdout (nothing to deliver); a one-line summary on stderr; a failure → exit 1 (alert).
+    Missing database → nothing to do; database busy → retried on the next run (exit 0)."""
+    home = Path(resolved.home)
+    db_path = Path(resolved.db_path)
+    if warn:
+        _err(f"maintenance: {warn}")
+    if not db_path.is_file():
+        return 0
+    try:
+        with _stdout_to_stderr():
+            if not _write_lock_free(db_path):
+                _err("maintenance: database busy (locked by another process); retrying next run")
+                return 0
+            env = _open_env("maintenance", home, db_path)
+            try:
+                report = env.get("maintenance").run(now=env.now)
+            finally:
+                env.db.close()
+    except Exception as exc:  # noqa: BLE001 — becomes a readable cron alert
+        if is_lock_error(exc):
+            _err(f"maintenance: database busy ({exc}); will retry next run")
+            return 0
+        _err(f"maintenance failed: {type(exc).__name__}: {' '.join(str(exc).split())[:300]}")
+        return 1
+    _err(
+        "maintenance: "
+        f"{len(report.ex_to_ignored)} ex-subscriptions ignored, {report.jobs_purged} jobs,"
+        f" {report.search_jobs_purged} searches, {report.changes_pruned} history rows and"
+        f" {report.themes_expired} topic previews removed"
+    )
+    return 0
+
+
+__all__ = [
+    "Composer",
+    "Outcome",
+    "RoutineEnv",
+    "is_lock_error",
+    "open_existing_db",
+    "run",
+    "run_maintenance",
+    "save_marks",
+    "settle_marks",
+]

@@ -1,8 +1,10 @@
 // Entry point of the Desktop plugin: composes the screens and registers everything at
-// once: ONE page route (the single HermesTube tab: Subscriptions, Manage, Cleanup, Extras and Watch
+// once: ONE page route (the single HermesTube tab: Subscriptions, Manage, Cleanup and Watch
 // are sections inside it, switched by lib/nav — never another route, so the plugin never has more than one center
 // tab), ONE sidebar entry ("HermesTube" → the page), the pane (a tab next to Files), chip, ⌘K (including
 // "Connect a browser or add a channel", the fixed way into the Welcome dialog), chat directive, dialogs and locales.
+// No page of its own in Settings ▸ Plugins: one there would take the gear in Capabilities ▸ Plugins away from the
+// `config_schema` form (the mascot switch is an option of that form, `mascot_favorites`, read from `/status`).
 // The only file that knows every screen.
 //
 // register(ctx) does no network and starts no polling thread/timer: the /status and /extras poll lives in
@@ -22,15 +24,15 @@ import type { ComponentType } from 'react'
 import { CHAT_DIRECTIVE, DESKTOP_ROUTES, DIALOG_IDS, PALETTE_COMMANDS, PLUGIN_ID, STATUS_CHIP_ID } from '../shared/ids'
 import { ChatVideoCard, mascotLines } from './chat'
 import { CONNECT_COMMAND, type PaletteCommand, PluginGate, StatusChip, connectCommand, paletteCommands, paletteContribution } from './chrome'
-import { type SectionScreens, ShellPage } from './components'
-import { ListImportDialog } from './dialogs/list-import'
+import { type SectionScreens, ShellPage, TextsGate } from './components'
+import { HistoryDialog } from './dialogs/history'
 import { OnboardingDialog } from './dialogs/onboarding'
 import { OrganizeDialog } from './dialogs/organize'
 import { TabEditorDialog } from './dialogs/tab-editor'
 import { ThemeDialog } from './dialogs/theme'
 import { setPluginContext } from './lib/ctx'
 import { type DialogRegistry, openDialog, registerDialogs } from './lib/dialogs'
-import { registerLocales, tNow } from './lib/i18n'
+import { registerEmbeddedTexts, tNow } from './lib/i18n'
 import { setWatchRenderer } from './lib/player'
 import { resetShellState } from './lib/lifecycle'
 import { openSection, showSection } from './lib/nav'
@@ -38,11 +40,8 @@ import { ShellHost, configureShell } from './lib/shell'
 import { bindWindowVisibility } from './lib/status'
 import { mountStyles } from './lib/style'
 import { CleanupPage } from './pages/cleanup'
-import { ExtrasPage } from './pages/extras'
 import { HomePage } from './pages/home'
 import { ManagePage } from './pages/manage'
-import { CreateTabDialog } from './pages/manage/create-tab'
-import { HistoryDialog } from './pages/manage/history'
 import { SubscriptionsPane } from './panes'
 import { showPaneCommand, subscriptionsPane, takeDockMigration } from './panes/contribution'
 import { WatchPage } from './pages/watch'
@@ -50,15 +49,13 @@ import { WatchPage } from './pages/watch'
 /** Name shown in the plugin inventory (the provisional id changes before release; so may the final name). */
 export const PLUGIN_NAME = 'HermesTube'
 
-/** One component per dialog (the type requires every DIALOG_IDS entry). */
+/** One component per dialog (the type requires every DIALOG_IDS entry that has a screen). */
 export const DIALOGS: DialogRegistry = {
   onboarding: OnboardingDialog,
   'tab-editor': TabEditorDialog,
   organize: OrganizeDialog,
   theme: ThemeDialog,
-  'list-import': ListImportDialog,
-  history: HistoryDialog,
-  'create-tab': CreateTabDialog
+  history: HistoryDialog
 }
 
 /**
@@ -70,7 +67,6 @@ const SECTIONS: SectionScreens = {
   home: HomePage,
   manage: ManagePage,
   cleanup: CleanupPage,
-  extras: ExtrasPage,
   watch: WatchPage
 }
 
@@ -90,7 +86,6 @@ function SinglePage() {
 const SECTION_RUNS: Partial<Record<PaletteCommand['id'], () => void>> = {
   [PALETTE_COMMANDS.openHome]: () => openSection('home'),
   [PALETTE_COMMANDS.cleanup]: () => openSection('cleanup'),
-  [PALETTE_COMMANDS.openExtras]: () => openSection('extras'),
   [PALETTE_COMMANDS.organize]: () => {
     openSection('manage')
     openDialog(DIALOG_IDS.organize, {})
@@ -114,11 +109,14 @@ function SectionChip() {
 /** Icon of the single sidebar entry (the former Home icon). */
 const NAV_CODICON = 'play-circle'
 
-function withShell(Component: ComponentType) {
+/** A permanent surface: the shell engine and the screen, the screen only once the interface texts are there. */
+function withShell(Component: ComponentType, opts: { quiet?: boolean } = {}) {
   return () => (
     <>
       <ShellHost />
-      <Component />
+      <TextsGate quiet={opts.quiet}>
+        <Component />
+      </TextsGate>
     </>
   )
 }
@@ -163,14 +161,18 @@ function fixedContributions(ctx: PluginContext): PluginContribution[] {
       id: STATUS_CHIP_ID,
       area: STATUSBAR_AREAS.right,
       order: 130,
-      render: withShell(SectionChip)
+      render: withShell(SectionChip, { quiet: true })
     },
     {
       id: 'chat-video-card',
       area: TRANSCRIPT_DIRECTIVE_AREA,
       data: {
         name: CHAT_DIRECTIVE,
-        render: (props: TranscriptDirectiveProps) => <ChatVideoCard {...props} />
+        render: (props: TranscriptDirectiveProps) => (
+          <TextsGate quiet>
+            <ChatVideoCard {...props} />
+          </TextsGate>
+        )
       }
     }
   ]
@@ -180,7 +182,8 @@ export function registerShell(ctx: PluginContext): void {
   // the plugin's own stylesheet, one per document; removed on unload
   ctx.onDispose(mountStyles())
   setPluginContext(ctx)
-  registerLocales(ctx)
+  // only the few embedded strings: the full texts are asked for when the first surface mounts (no network here)
+  registerEmbeddedTexts(ctx)
   bindWindowVisibility(ctx)
   const disposeDialogs = registerDialogs(DIALOGS)
   configureShell({ mascotLines })

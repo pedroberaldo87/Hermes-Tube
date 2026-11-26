@@ -1,7 +1,7 @@
 // Manage table: role=grid (the table has its own keyboard), fixed header with sorting (aria-sort),
 // stable width (fixed columns + flexible name; right-aligned numbers in tabular figures), 38 px row and
 // ROW WINDOW: only the visible rows (+ slack) become DOM; spacers above/below hold the total height.
-// The scroller is the page body (`page-body`): the header sticks to its top.
+// The table is its own scroller (plan A11: never the page or the app around it): the header sticks to its top.
 // Keyboard (focus on the table, active row via aria-activedescendant): ↑/↓/Home/End/PgUp/PgDn move; Shift+↑/↓ extends the
 // selection; Space checks; ⌘/Ctrl+A checks the filtered ones; Esc clears; Enter opens the row's folder; F favorites.
 import { Checkbox, Codicon } from '@hermes/plugin-sdk'
@@ -84,33 +84,22 @@ interface ScrollBox {
   bodyTop: number
 }
 
-/**
- * The real scroller: the closest ancestor that scrolls (in the app, `page-body`); with none, the window (`null`) —
- * as in the preview, where the page grows with the content. Resolved on every measure (the page body only starts scrolling
- * once the data arrives).
- */
-function scrollerOf(el: HTMLElement | null): HTMLElement | null {
-  if (typeof document === 'undefined') return null
-  for (let n = el?.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
-    const oy = getComputedStyle(n).overflowY
-    if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && n.clientHeight > 0 && n.scrollHeight > n.clientHeight + 1) return n
-  }
-  return null
-}
-
 function windowHeight(): number {
   return typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 760
 }
 
-function measure(body: HTMLElement | null): ScrollBox {
-  if (!body) return { scrollTop: 0, viewport: windowHeight(), bodyTop: 0 }
-  const scroller = scrollerOf(body)
-  const rect = body.getBoundingClientRect()
-  if (scroller) {
-    return { scrollTop: scroller.scrollTop, viewport: scroller.clientHeight, bodyTop: rect.top - scroller.getBoundingClientRect().top + scroller.scrollTop }
+/**
+ * Geometry of the table's OWN scroller (the grid element, plan A11). Nothing above the table is read, measured or
+ * scrolled. Without a bounded height (the preview, where the page grows with the content) the first screen is enough.
+ */
+function measure(scroller: HTMLElement | null, body: HTMLElement | null): ScrollBox {
+  const h = windowHeight()
+  if (!scroller || !body) return { scrollTop: 0, viewport: h, bodyTop: 0 }
+  return {
+    scrollTop: scroller.scrollTop,
+    viewport: Math.min(scroller.clientHeight || h, h),
+    bodyTop: body.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
   }
-  const y = window.scrollY || document.documentElement.scrollTop || 0
-  return { scrollTop: y, viewport: windowHeight(), bodyTop: rect.top + y }
 }
 
 const raf: (fn: () => void) => void =
@@ -142,37 +131,30 @@ export function ManageTable(props: ManageTableProps) {
   const propsRef = useRef(props)
   propsRef.current = props
 
-  // scroll (from any scroller: the event is captured on the document) and size → window
+  // scroll (React `onScroll` on the table itself) and size (a ResizeObserver on it) → window
   const update = useCallback(() => {
     setBox((prev) => {
-      const next = measure(bodyRef.current)
+      const next = measure(gridRef.current, bodyRef.current)
       return prev.scrollTop === next.scrollTop && prev.viewport === next.viewport && prev.bodyTop === next.bodyTop ? prev : next
     })
   }, [])
-  useLayoutEffect(() => {
-    let pending = false
-    const onScroll = () => {
-      if (pending) return
-      pending = true
-      raf(() => {
-        pending = false
-        update()
-      })
-    }
-    update()
-    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    window.addEventListener('resize', onScroll)
-    let ro: ResizeObserver | null = null
-    if (typeof ResizeObserver !== 'undefined' && bodyRef.current) {
-      ro = new ResizeObserver(onScroll)
-      ro.observe(bodyRef.current)
-    }
-    return () => {
-      document.removeEventListener('scroll', onScroll, { capture: true })
-      window.removeEventListener('resize', onScroll)
-      ro?.disconnect()
-    }
+  const pending = useRef(false)
+  const onScroll = useCallback(() => {
+    if (pending.current) return
+    pending.current = true
+    raf(() => {
+      pending.current = false
+      update()
+    })
   }, [update])
+  useLayoutEffect(() => {
+    update()
+    const el = gridRef.current
+    if (typeof ResizeObserver === 'undefined' || !el) return undefined
+    const ro = new ResizeObserver(onScroll)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [update, onScroll])
   // the list changed size: the scroller and the body position may have changed
   useLayoutEffect(update, [rows.length, update])
 
@@ -186,18 +168,16 @@ export function ManageTable(props: ManageTableProps) {
 
   /** Brings row `i` into the visible area (discounting the fixed header). */
   const reveal = useCallback((i: number) => {
-    const body = bodyRef.current
-    if (!body) return
-    const scroller = scrollerOf(body)
-    const m = measure(body)
+    const grid = gridRef.current
+    const m = measure(grid, bodyRef.current)
+    if (!grid) return
     const top = m.bodyTop + i * ROW_H
     let next: number | null = null
     if (top - HEAD_H < m.scrollTop) next = Math.max(0, top - HEAD_H)
     else if (top + ROW_H > m.scrollTop + m.viewport) next = top + ROW_H - m.viewport
     if (next === null) return
-    if (scroller) scroller.scrollTop = next
-    else window.scrollTo?.({ top: next })
-    setBox(measure(body))
+    grid.scrollTop = next
+    setBox(measure(grid, bodyRef.current))
   }, [])
 
   const moveTo = (i: number, extend: boolean) => {
@@ -260,6 +240,7 @@ export function ManageTable(props: ManageTableProps) {
       data-part="manage-table"
       style={style}
       onKeyDown={onKeyDown}
+      onScroll={onScroll}
     >
       <div role="rowgroup">
         <div role="row" aria-rowindex={1} className={cx('mhead')} data-part="manage-head">

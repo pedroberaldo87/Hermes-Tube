@@ -18,7 +18,9 @@ Network: ``127.0.0.1`` only. Ports: random free blocks (never the real range 476
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import functools
 import http.client
 import importlib.util
 import json
@@ -41,6 +43,8 @@ from fakes import FakeDeviceAuth, FakeSettings
 import tube_pkg.core.types as T
 from tube_pkg._id import PLUGIN_ID
 from tube_pkg.core import db as core_db
+from tube_pkg.core import netaddresses
+from tube_pkg.core import secure_channel as sc
 from tube_pkg.ext import _mount, _server
 from tube_pkg.routines import _header
 
@@ -270,10 +274,22 @@ def _meta(db) -> dict[str, str]:
 # ==================== server: owner and port
 
 
-def test_contract_constants():
+def test_contract_constants(tdb):
+    """R3 lock: the server listens on 127.0.0.1 by default; 0.0.0.0 comes only from the choice the
+    person stored (``ext_bind = any``), and only with the sealed channel available."""
     assert _server.PORT_BASE == 47615
     assert _server.PORT_SPAN == 10
     assert _server.HOST == "127.0.0.1"
+    assert _server.LISTEN_ANY == "0.0.0.0"
+    assert _server.wanted_host(tdb) == "127.0.0.1"
+    for stored, host in (
+        ("loopback", "127.0.0.1"),
+        ("0.0.0.0", "127.0.0.1"),
+        ("everywhere", "127.0.0.1"),
+        ("any", "0.0.0.0"),
+    ):
+        _server._meta_set(tdb, {_server.META_EXT_BIND: stored})
+        assert _server.wanted_host(tdb) == host, stored
 
 
 def test_health_contract_shape_and_meta(gen, contract, running, tdb, data_dir):
@@ -337,12 +353,108 @@ def test_second_ensure_same_process_reuses(running, tdb, data_dir, devices, ext_
     assert _meta(tdb)["ext_instance"] == instance
 
 
-def test_binds_loopback_only(running, data_dir):
+def test_binds_loopback_by_default(running, data_dir, tdb):
+    """An installation that never asked for the network listens on loopback only (rule 3)."""
     srv = _server.local_server(data_dir)
     assert srv is not None
     assert srv.address[0] == "127.0.0.1"
-    src = (PLUGIN_SRC / "ext" / "_server.py").read_text(encoding="utf-8")
-    assert "0.0.0.0" not in src
+    assert _server._meta_get(tdb).get(_server.META_EXT_BIND) is None
+
+
+def _ensure(tdb, data_dir, devices, ext_ops, rec, base, **kw) -> int | None:
+    return _server.ensure_server(
+        db=tdb,
+        settings=FakeSettings(),
+        data_dir=data_dir,
+        handlers=stub_handlers(devices, ext_ops, rec),
+        port_base=base,
+        port_span=SPAN,
+        **kw,
+    )
+
+
+def test_the_wide_bind_needs_the_stored_choice_and_survives_stop_and_retire(
+    tdb, data_dir, devices, ext_ops, rec, base
+):
+    """`ext_bind: any` is what turns 0.0.0.0 on; it is a preference, not owner state, so a stop,
+    an unload/reload or an update keep it (A-06)."""
+    _server._meta_set(tdb, {_server.META_EXT_BIND: "any"})
+    assert _ensure(tdb, data_dir, devices, ext_ops, rec, base) == base
+    srv = _server.local_server(data_dir)
+    assert srv is not None and srv.address[0] == _server.LISTEN_ANY == "0.0.0.0"
+    assert _server._meta_get(tdb)[_server.META_EXT_HOST] == "0.0.0.0"
+    assert _server.META_EXT_BIND not in _server.META_KEYS
+    _server.retire(data_dir)
+    assert _server._meta_get(tdb).get(_server.META_EXT_BIND) == "any"
+    assert _server.META_EXT_HOST not in _server._meta_get(tdb)  # owner state goes with the owner
+    _server.mark_loaded(data_dir)
+    assert _ensure(tdb, data_dir, devices, ext_ops, rec, base) == base
+    srv = _server.local_server(data_dir)
+    assert srv is not None and srv.host == "0.0.0.0"
+    _server.stop_local(data_dir)
+    assert _server._meta_get(tdb).get(_server.META_EXT_BIND) == "any"
+
+
+def test_without_cryptography_no_channel_and_never_the_wide_bind(
+    monkeypatch, tdb, data_dir, devices, ext_ops, rec, base
+):
+    monkeypatch.setattr(sc, "AESGCM", None)
+    monkeypatch.setattr(sc, "HKDF", None)
+    assert _server.channel_ready() is False
+    _server._meta_set(tdb, {_server.META_EXT_BIND: "any"})
+    port = _ensure(tdb, data_dir, devices, ext_ops, rec, base)
+    srv = _server.local_server(data_dir)
+    assert srv is not None and srv.address[0] == "127.0.0.1"
+    assert "channel" not in req(port, "GET", "/health")[2]["data"]
+    assert req(port, "GET", "/ext/state", headers={"Origin": EXT, **bearer()})[0] == 200
+    _server.stop_local(data_dir)
+    _ensure(tdb, data_dir, devices, ext_ops, rec, base, host=_server.LISTEN_ANY)
+    srv = _server.local_server(data_dir)
+    assert srv is not None and srv.address[0] == "127.0.0.1"
+
+
+@pytest.fixture
+def wired_ext(monkeypatch, tdb, data_dir, devices, ext_ops, rec, base):
+    """``wiring`` pointed at this test's database, folder and port range."""
+    from tube_pkg import wiring
+
+    def ensure(*, role: str | None = None) -> int | None:
+        return _ensure(tdb, data_dir, devices, ext_ops, rec, base, role=role)
+
+    monkeypatch.setattr(wiring, "get_db", lambda: tdb)
+    monkeypatch.setattr(wiring, "data_dir", lambda: data_dir)
+    monkeypatch.setattr(wiring, "ensure_ext_server", ensure)
+    return wiring
+
+
+def test_set_ext_network_listens_on_the_local_network_and_back(wired_ext, data_dir, base):
+    env = wired_ext.set_ext_network("local_network")
+    assert (env["bind"], env["listening"], env["pending"], env["port"]) == (
+        "local_network",
+        "local_network",
+        False,
+        base,
+    )
+    srv = _server.local_server(data_dir)
+    assert srv is not None and srv.host == "0.0.0.0"
+    env = wired_ext.set_ext_network("loopback")
+    assert (env["bind"], env["listening"], env["pending"]) == ("loopback", "loopback", False)
+    srv = _server.local_server(data_dir)
+    assert srv is not None and srv.host == "127.0.0.1"
+
+
+def test_set_ext_network_without_cryptography_is_invalid(wired_ext, monkeypatch, tdb):
+    monkeypatch.setattr(sc, "AESGCM", None)
+    with pytest.raises(T.ValidationError) as caught:
+        wired_ext.set_ext_network("local_network")
+    assert caught.value.details.get("reason") == "needs_crypto"
+    assert _server._meta_get(tdb).get(_server.META_EXT_BIND) is None
+    assert wired_ext.ext_network()["reason"] in {"needs_crypto", "wsl"}
+    from tube_pkg.api import pair as api_pair
+
+    env = api_pair.post_ext_network({"bind": "local_network"}, {})
+    assert env["ok"] is False and env["error"]["code"] == "invalid"
+    assert env["error"]["reason"] == "needs_crypto"
 
 
 def test_fallback_to_next_port_when_preferred_taken(tdb, data_dir, devices, ext_ops, rec, base):
@@ -506,6 +618,7 @@ import importlib.util, json, os, sys, time
 spec = importlib.util.spec_from_file_location("_tube_boot_child", sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); m.ensure()
 import dataclasses
+import functools
 from tube_pkg.core import db as core_db
 from tube_pkg.ext import _mount, _server
 data_dir, base, start_at = sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
@@ -622,6 +735,68 @@ def test_dead_owner_in_meta_this_process_takes_over(tmp_path, devices, ext_ops, 
         db.close()
 
 
+CHILD_BIND = r"""
+import importlib.util, dataclasses, json, os, sys
+spec = importlib.util.spec_from_file_location("_tube_boot_child", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); m.ensure()
+from tube_pkg.core import db as core_db
+from tube_pkg.ext import _mount, _server
+data_dir, base = sys.argv[2], int(sys.argv[3])
+_server.GUARD_INTERVAL_S = 3600.0
+db = core_db.build(path=os.path.join(data_dir, "tube.db"))
+ok = lambda d, b, q: {"ok": True, "data": {}}
+fields = {f.name: ok for f in dataclasses.fields(_mount.ExtHandlers)}
+fields["authenticate"] = lambda a, o: None
+handlers = _mount.ExtHandlers(**fields)
+port = _server.ensure_server(db=db, settings=None, data_dir=data_dir, handlers=handlers,
+                             port_base=base, port_span=3)
+print(json.dumps({"port": port, "host": _server.local_server(data_dir).host}), flush=True)
+for line in sys.stdin:
+    if line.strip() != "fast":
+        break
+    _server.GUARD_INTERVAL_S = 0.1
+    print(json.dumps({"fast": True}), flush=True)
+"""
+
+
+def test_owner_in_another_process_moves_to_the_new_bind(wired_ext, tdb, data_dir, base):
+    """PR-20: the owner (another process) sees the stored choice differ from its own bind, stops,
+    and the next ensure starts the server on the new bind. Until then `/network` says pending."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", CHILD_BIND, str(PLUGIN_SRC / "_bootstrap.py"), str(data_dir)]
+        + [str(base)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert _read(child) == {"port": base, "host": "127.0.0.1"}
+        env = wired_ext.set_ext_network("local_network")
+        assert (env["bind"], env["listening"], env["pending"]) == (
+            "local_network",
+            "loopback",
+            True,
+        )
+        assert _server.local_server(data_dir) is None, "the owner is the other process"
+        child.stdin.write("fast\n")
+        child.stdin.flush()
+        assert _read(child) == {"fast": True}
+        assert _wait(lambda: _server._meta_get(tdb).get(_server.META_INSTANCE) is None)
+        assert wired_ext.ensure_ext_server(role="host") == base
+        srv = _server.local_server(data_dir)
+        assert srv is not None and srv.host == "0.0.0.0"
+        env = wired_ext.ext_network()
+        assert (env["listening"], env["pending"]) == ("local_network", False)
+    finally:
+        if child.poll() is None:
+            child.stdin.close()
+            try:
+                child.wait(5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+
+
 # ==================== transport security
 
 
@@ -632,6 +807,118 @@ def test_foreign_host_header_is_refused(running):
         assert payload["error"]["code"] == "host_forbidden"
         assert "access-control-allow-origin" not in hdrs
     assert req(running, "GET", "/health", host=f"localhost:{running}")[0] == 200
+
+
+def test_foreign_host_header_is_refused_on_the_wide_bind(
+    monkeypatch, tdb, data_dir, devices, ext_ops, rec, base
+):
+    """R3 lock on the local network: the machine's name and a public address are refused as
+    ``Host``; loopback and the served private address are answered."""
+    nics = [_nic("192.168.1.20"), _nic("203.0.113.4")]
+    monkeypatch.setattr(netaddresses, "in_wsl", lambda: False)
+    monkeypatch.setattr(netaddresses, "_interfaces", lambda: list(nics))
+    monkeypatch.setattr(socket, "gethostname", lambda: "Pedros-Mac.local")
+    port = _ensure(tdb, data_dir, devices, ext_ops, rec, base, host=_server.LISTEN_ANY)
+    srv = _server.local_server(data_dir)
+    assert srv is not None and srv.address[0] == "0.0.0.0"
+    for host in (f"pedros-mac.local:{port}", f"203.0.113.4:{port}", f"192.168.9.9:{port}"):
+        status, hdrs, payload = req(port, "GET", "/health", host=host, headers={"Origin": EXT})
+        assert status == 403, host
+        assert payload["error"]["code"] == "host_forbidden"
+        assert "access-control-allow-origin" not in hdrs
+    for host in (f"192.168.1.20:{port}", f"127.0.0.1:{port}"):
+        assert req(port, "GET", "/health", host=host, headers={"Origin": EXT})[0] == 200, host
+
+
+# ==================== local network admission (bind any)
+
+
+def _lan(monkeypatch, tdb, data_dir, ifaces) -> _server.ExtServer:
+    """An ``ExtServer`` on the wide bind (nothing is bound) over the interfaces *ifaces*."""
+    monkeypatch.setattr(netaddresses, "in_wsl", lambda: False)
+    monkeypatch.setattr(netaddresses, "_interfaces", lambda: list(ifaces))
+    return _server.ExtServer(
+        db=tdb, data_dir=data_dir, role="test", lock_fd=None, host=_server.LISTEN_ANY
+    )
+
+
+def _nic(address: str, prefix: int = 24, flags: int = netaddresses.IFF_UP):
+    return netaddresses.Interface("en0", address, prefix, flags)
+
+
+def test_peers_outside_the_local_network_are_refused(monkeypatch, tdb, data_dir):
+    p2p = netaddresses.IFF_UP | netaddresses.IFF_POINTOPOINT
+    srv = _lan(monkeypatch, tdb, data_dir, [_nic("192.168.1.20"), _nic("10.8.0.5", 8, p2p)])
+    httpd = type("H", (), {"ext": srv})()
+    verify = functools.partial(_server._HTTPServer.verify_request, httpd, None)
+    assert verify(("8.8.8.8", 50000)) is False
+    assert verify(("192.168.2.5", 50000)) is False  # private, another subnet
+    assert verify(("10.8.0.9", 50000)) is False  # behind a point-to-point interface
+    assert verify(("192.168.1.77", 50000)) is True
+    assert verify(("127.0.0.1", 50000)) is True
+
+
+def test_host_allowlist_is_loopback_and_served_addresses_refreshed_after_ttl(
+    monkeypatch, tdb, data_dir
+):
+    clock = [1000.0]
+    monkeypatch.setattr(_server, "_now", lambda: clock[0])
+    monkeypatch.setattr(socket, "gethostname", lambda: "Pedros-Mac.local")
+    nics = [_nic("192.168.1.20"), _nic("203.0.113.4")]
+    srv = _lan(monkeypatch, tdb, data_dir, nics)
+    port = 47615
+    assert srv._host_allowlist(port) == {
+        f"127.0.0.1:{port}",
+        f"localhost:{port}",
+        f"192.168.1.20:{port}",
+    }
+    nics[:] = [_nic("192.168.5.9")]  # the computer moved to another network
+    clock[0] += _server.HOSTS_TTL_S - 1
+    assert f"192.168.5.9:{port}" not in srv._host_allowlist(port)
+    assert not srv.admits("192.168.5.40")
+    clock[0] += 2
+    assert f"192.168.5.9:{port}" in srv._host_allowlist(port)
+    assert f"192.168.1.20:{port}" not in srv._host_allowlist(port)
+    assert srv.admits("192.168.5.40")
+    assert _server.HOSTS_TTL_S == 30
+
+
+def test_loopback_server_admits_only_loopback_and_reads_no_interface(monkeypatch, tdb, data_dir):
+    def boom():
+        raise AssertionError("a loopback server never reads the interfaces")
+
+    monkeypatch.setattr(netaddresses, "_interfaces", boom)
+    srv = _server.ExtServer(db=tdb, data_dir=data_dir, role="test", lock_fd=None)
+    assert srv.admits("127.0.0.1") and not srv.admits("192.168.1.77")
+    assert srv._host_allowlist(1) == {"127.0.0.1:1", "localhost:1"}
+
+
+RELAY_ADDED = (
+    ("Forwarded", "for=192.0.2.7;host=elsewhere.example"),
+    ("Via", "1.1 elsewhere.example"),
+    ("X-Real-IP", "192.0.2.7"),
+    ("X-Forwarded-For", "192.0.2.7"),
+    ("X-Forwarded-Host", "elsewhere.example"),
+    ("X-Forwarded-Proto", "https"),
+    ("x-forwarded-anything", "1"),
+)
+"""Headers a program that relays a request adds; the browser and the extension never send them."""
+
+
+@pytest.mark.parametrize(("name", "value"), RELAY_ADDED, ids=[n for n, _ in RELAY_ADDED])
+@pytest.mark.parametrize(("path", "auth"), [("/health", False), ("/ext/state", True)])
+def test_relayed_request_is_refused_like_a_foreign_host(running, rec, name, value, path, auth):
+    # a request relayed by another program shows the right Host and an extension Origin; the
+    # header it adds still refuses it, before any route, and a valid token does not rescue it
+    headers = {"Origin": EXT, name: value, **(bearer() if auth else {})}
+    status, hdrs, payload = req(running, "GET", path, headers=headers)
+    assert status == 403, name
+    assert payload["error"]["code"] == "host_forbidden"
+    assert "access-control-allow-origin" not in hdrs
+    assert hdrs.get("connection") == "close"
+    assert rec.calls == []
+    plain = {"Origin": EXT, **(bearer() if auth else {})}
+    assert req(running, "GET", path, headers=plain)[0] == 200
 
 
 @pytest.mark.parametrize(
@@ -670,11 +957,61 @@ def test_preflight_from_extension_origin(running):
     assert payload is None
     assert hdrs["access-control-allow-origin"] == EXT
     assert "Origin" in hdrs["vary"]
-    assert hdrs["access-control-allow-methods"] == "GET, POST, OPTIONS"
-    assert hdrs["access-control-allow-headers"] == "Authorization, Content-Type"
+    assert hdrs["access-control-allow-methods"] == "GET, POST, PATCH, OPTIONS"
+    assert hdrs["access-control-allow-headers"] == (
+        "Authorization, Content-Type, X-HTBox-Device, X-HTBox-Session, X-HTBox-Counter, "
+        "X-HTBox-Auth"
+    )
     assert hdrs["access-control-max-age"] == "600"
     assert hdrs["access-control-allow-private-network"] == "true"
     assert hdrs["access-control-allow-local-network"] == "true"
+
+
+def test_preflight_allows_every_channel_header(running):
+    from tube_pkg.ext import channel as channel_mod
+
+    status, hdrs, _ = req(
+        running,
+        "OPTIONS",
+        "/ext/state",
+        headers={
+            "Origin": EXT,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "x-htbox-auth",
+        },
+    )
+    assert status == 204
+    allowed = {h.strip().lower() for h in hdrs["access-control-allow-headers"].split(",")}
+    assert "x-htbox-auth" in allowed
+    names = [  # the sealed marker is a response header: exposed, not requested
+        v for k, v in vars(channel_mod).items() if k.endswith("_HEADER") and k != "SEALED_HEADER"
+    ]
+    assert names and all(name.lower() in allowed for name in names), names
+
+
+def test_responses_expose_the_sealed_header(running):
+    _, hdrs, _ = req(running, "GET", "/health", headers={"Origin": EXT})
+    assert hdrs["access-control-expose-headers"] == "X-HTBox-Sealed"
+    _, plain, _ = req(running, "GET", "/health")
+    assert "access-control-expose-headers" not in plain  # no extension Origin, no CORS
+
+
+def test_mounted_routes_see_the_tcp_peer(running, data_dir):
+    srv = _server.local_server(data_dir)
+    assert srv is not None
+    route, _ = srv.find("GET", "/ext/state")
+    seen: list[str] = []
+    inner = route.fn
+
+    def spy(request):
+        seen.append(request.peer)
+        return inner(request)
+
+    route.fn = spy
+    assert req(running, "GET", "/ext/state", headers={"Origin": EXT, **bearer()})[0] == 200
+    assert seen == ["127.0.0.1"]
+    fields = {f.name: f.default for f in dataclasses.fields(_server.Request)}
+    assert fields["peer"] == ""  # a Request built elsewhere counts as not loopback
 
 
 def test_preflight_without_pna_request_has_no_pna_header(running):
@@ -768,7 +1105,40 @@ def test_authenticator_crash_is_500_internal(tdb, data_dir, devices, ext_ops, re
     assert "secret" not in json.dumps(payload)
 
 
-# ==================== disabled plugin guard
+# ==================== disabled plugin guard (lifecycle, never config.yaml: plan A9)
+
+_CONFIG_READS: list[str] | None = None
+
+
+def _audit(event: str, args: tuple[Any, ...]) -> None:
+    reads = _CONFIG_READS
+    if reads is None or event != "open" or len(args) < 3:
+        return
+    path, mode, flags = args[0], args[1], args[2]
+    if not isinstance(path, (str, bytes, os.PathLike)):
+        return
+    if not os.fsdecode(path).endswith("config.yaml"):
+        return
+    if isinstance(mode, str):
+        reading = not any(c in mode for c in "wax+")
+    else:
+        reading = not (int(flags or 0) & (os.O_WRONLY | os.O_RDWR))
+    if reading:  # the test's own writes are not reads by the plugin
+        reads.append(os.fsdecode(path))
+
+
+sys.addaudithook(_audit)  # permanent hook, active only while ``_CONFIG_READS`` is a list
+
+
+@pytest.fixture
+def config_reads() -> Iterator[list[str]]:
+    """Every ``open`` of a ``config.yaml`` (builtins, ``io``, ``os``, ``Path``) during the test."""
+    global _CONFIG_READS
+    _CONFIG_READS = []
+    try:
+        yield _CONFIG_READS
+    finally:
+        _CONFIG_READS = None
 
 
 def _write_config(home: Path, enabled: list[str], disabled: list[str] | None = None) -> None:
@@ -776,12 +1146,8 @@ def _write_config(home: Path, enabled: list[str], disabled: list[str] | None = N
     (home / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
 
 
-def test_disabled_plugin_answers_503_and_stops(
-    home, tdb, data_dir, devices, ext_ops, rec, base, monkeypatch
-):
-    monkeypatch.setattr(_server, "GUARD_INTERVAL_S", 0.05)
-    _write_config(home, [PLUGIN_ID, "other"])
-    port = _server.ensure_server(
+def _start(tdb, data_dir, devices, ext_ops, rec, base) -> int | None:
+    return _server.ensure_server(
         db=tdb,
         settings=FakeSettings(),
         data_dir=data_dir,
@@ -789,8 +1155,41 @@ def test_disabled_plugin_answers_503_and_stops(
         port_base=base,
         port_span=SPAN,
     )
+
+
+def test_ext_server_stops_on_disable(
+    home, tdb, data_dir, devices, ext_ops, rec, base, monkeypatch, config_reads
+):
+    """Disabling = Hermes unloads the plugin and runs its ``on_unload`` callback
+    (``wiring.shutdown(home)``): the server stops, does not start again until the plugin is
+    registered again, and nothing ever reads the profile's ``config.yaml``."""
+    from tube_pkg import wiring
+
+    monkeypatch.setattr(_server, "GUARD_INTERVAL_S", 0.05)
+    _write_config(home, ["other"], [PLUGIN_ID])  # what core's config says is not the guard
+    port = _start(tdb, data_dir, devices, ext_ops, rec, base)
+    assert port is not None
     assert req(port, "GET", "/ext/state", headers=bearer())[0] == 200
-    _write_config(home, ["other"], [PLUGIN_ID])
+    time.sleep(0.3)  # several guard ticks
+    assert req(port, "GET", "/ext/state", headers=bearer())[0] == 200
+    wiring.shutdown(home)  # the on_unload callback of this profile
+    assert _wait(lambda: _refused(port))
+    assert _server.local_server(data_dir) is None
+    assert _start(tdb, data_dir, devices, ext_ops, rec, base) is None
+    _server.mark_loaded(data_dir)  # register(ctx) of this profile again
+    assert _start(tdb, data_dir, devices, ext_ops, rec, base) is not None
+    assert config_reads == []
+
+
+def test_disabled_plugin_answers_503_and_stops(
+    home, tdb, data_dir, devices, ext_ops, rec, base, monkeypatch, config_reads
+):
+    """The server belongs to another process (the plugin host): the gateway's ``on_unload``
+    leaves the marker, and the owner's guard answers 503 and shuts down."""
+    monkeypatch.setattr(_server, "GUARD_INTERVAL_S", 0.05)
+    port = _start(tdb, data_dir, devices, ext_ops, rec, base)
+    assert req(port, "GET", "/ext/state", headers=bearer())[0] == 200
+    _server.mark_unloaded(data_dir)  # written by the other process: no local stop
     seen: list[tuple[int, object]] = []
 
     def _disabled_or_gone() -> bool:
@@ -811,72 +1210,52 @@ def test_disabled_plugin_answers_503_and_stops(
             assert payload["error"]["code"] == "plugin_disabled"
     assert _wait(lambda: _refused(port))
     assert _wait(lambda: _server.local_server(data_dir) is None)
-    assert T.META_EXT_PORT not in _meta(tdb)
+    # `stop()` clears the meta after joining the thread it stops, so the marker can still be there a
+    # moment after `local_server()` answered `None`; the test wants it gone, not gone by then.
+    assert _wait(lambda: T.META_EXT_PORT not in _meta(tdb))
+    assert config_reads == []
 
 
 def test_disabled_plugin_stops_without_any_request(
     home, tdb, data_dir, devices, ext_ops, rec, base, monkeypatch
 ):
     monkeypatch.setattr(_server, "GUARD_INTERVAL_S", 0.05)
-    _write_config(home, [PLUGIN_ID])
-    port = _server.ensure_server(
-        db=tdb,
-        settings=FakeSettings(),
-        data_dir=data_dir,
-        handlers=stub_handlers(devices, ext_ops, rec),
-        port_base=base,
-        port_span=SPAN,
-    )
-    _write_config(home, [])  # enabled list without the plugin = disabled
+    port = _start(tdb, data_dir, devices, ext_ops, rec, base)
+    _server.mark_unloaded(data_dir)
     assert _wait(lambda: _server.local_server(data_dir) is None, timeout=5)
     assert _wait(lambda: _refused(port))
 
 
-def test_already_disabled_plugin_does_not_start(home, tdb, data_dir, devices, ext_ops, rec, base):
-    _write_config(home, ["other"], [PLUGIN_ID])
-    port = _server.ensure_server(
-        db=tdb,
-        settings=FakeSettings(),
-        data_dir=data_dir,
-        handlers=stub_handlers(devices, ext_ops, rec),
-        port_base=base,
-        port_span=SPAN,
-    )
-    assert port is None
+def test_already_unloaded_plugin_does_not_start(home, tdb, data_dir, devices, ext_ops, rec, base):
+    _server.mark_unloaded(data_dir)
+    assert _server.is_unloaded(data_dir) is True
+    assert _start(tdb, data_dir, devices, ext_ops, rec, base) is None
     assert _refused(base)
     assert _server.try_lock_free(data_dir) is True
 
 
-def test_unreadable_or_missing_config_does_not_block(running, home, monkeypatch):
+def test_core_config_does_not_drive_the_guard(running, home, monkeypatch, config_reads):
     monkeypatch.setattr(_server, "GUARD_INTERVAL_S", 0.0)
     assert req(running, "GET", "/health")[0] == 200
     (home / "config.yaml").write_text("plugins: [unterminated", encoding="utf-8")
     assert req(running, "GET", "/health")[0] == 200
+    _write_config(home, [], [PLUGIN_ID])
+    assert req(running, "GET", "/health")[0] == 200
+    assert config_reads == []
 
 
-@pytest.mark.parametrize(
-    ("cfg", "expected"),
-    [
-        (None, None),
-        ({}, None),
-        ({"plugins": {"enabled": ["__ID__"]}}, True),
-        ({"plugins": {"enabled": ["x"]}}, False),
-        ({"plugins": {"enabled": ["__ID__"], "disabled": ["__ID__"]}}, False),
-        ({"plugins": {"disabled": ["__ID__"]}}, False),
-        ({"plugins": {"disabled": []}}, None),
-    ],
-)
-def test_plugin_enabled_reader(tmp_path, cfg, expected):
-    if cfg is not None:
-        text = json.dumps(cfg).replace("__ID__", PLUGIN_ID)
-        (tmp_path / "config.yaml").write_text(text, encoding="utf-8")
-    assert _server.plugin_enabled(tmp_path) is expected
+def test_register_clears_the_unloaded_marker(tmp_path):
+    from tube_pkg import wiring
 
-
-def test_guard_only_applies_to_profile_layout(tmp_path):
-    assert _server.profile_home_of(tmp_path / "x") is None
-    d = tmp_path / "h" / "plugin-data" / PLUGIN_ID
-    assert _server.profile_home_of(d) == tmp_path / "h"
+    ddir = wiring.data_dir()
+    _server.mark_unloaded(ddir)
+    assert _server.is_unloaded(ddir) is True
+    wiring.bind_ctx(object())
+    try:
+        assert _server.is_unloaded(ddir) is False
+    finally:
+        wiring.shutdown()
+        _server.mark_loaded(ddir)
 
 
 # ==================== mounter
@@ -910,8 +1289,8 @@ def test_every_route_answers_through_the_mount(gen, running, ext_ops, rec):
         headers = {"Origin": EXT}
         if op.raw.get("security"):
             headers.update(bearer())
-        body = op.example_body if op.method == "POST" else None
-        if op.method == "POST" and body is None:
+        body = op.example_body if op.method != "GET" else None
+        if op.method != "GET" and body is None:
             body = {}
         status, _, payload = req(running, op.method, path, headers=headers, body=body)
         _validate_envelope(gen, op, payload)
@@ -1091,6 +1470,135 @@ def test_body_limit_default_fits_full_subscription_list():
     assert _server.MAX_BODY_BYTES >= 8 * 1024 * 1024
 
 
+# R3SYS (plan B11, U05-F1): route and Bearer from the headers, BEFORE any byte of the body
+
+
+def _headers_only(port: int, method: str, path: str, headers: dict[str, str]) -> bytes:
+    """Send only the request head (the body never comes) and return what the server answers
+    within 2 s (``b""`` when it answers nothing in that time)."""
+    lines = [f"{method} {path} HTTP/1.1", f"Host: 127.0.0.1:{port}"]
+    lines += [f"{k}: {v}" for k, v in headers.items()]
+    s = socket.create_connection(("127.0.0.1", port), timeout=2)
+    try:
+        s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        got = b""
+        deadline = time.monotonic() + 2
+        while b"\r\n\r\n" not in got and time.monotonic() < deadline:
+            try:
+                chunk = s.recv(65536)
+            except (TimeoutError, OSError):
+                break
+            if not chunk:
+                break
+            got += chunk
+        return got
+    finally:
+        s.close()
+
+
+@pytest.fixture
+def body_reads(monkeypatch) -> list[int]:
+    """Bytes of body the server read, per call of ``_Handler._read_body``."""
+    reads: list[int] = []
+    real = _server._Handler._read_body
+
+    def spy(self, *args, **kwargs):
+        out = real(self, *args, **kwargs)
+        reads.append(len(out[0]))
+        return out
+
+    monkeypatch.setattr(_server._Handler, "_read_body", spy)
+    return reads
+
+
+BIG = str(16 * 1024 * 1024)
+
+
+def test_bad_token_rejected_before_body(running, rec, body_reads):
+    started = time.monotonic()
+    for auth in ({"Authorization": "Bearer wrong"}, {}):
+        got = _headers_only(
+            running,
+            "POST",
+            "/ext/sync/subscriptions",
+            {**auth, "Content-Type": "application/json", "Content-Length": BIG},
+        )
+        assert got.startswith(b"HTTP/1.1 401"), got[:80]
+        assert b"connection: close" in got.lower()
+    # an unknown route and a pairing body over its own limit: refused from the head as well
+    got = _headers_only(running, "POST", "/nope", {"Content-Length": BIG})
+    assert got.startswith(b"HTTP/1.1 404"), got[:80]
+    got = _headers_only(running, "POST", "/pair/complete", {"Origin": EXT, "Content-Length": BIG})
+    assert got.startswith(b"HTTP/1.1 422"), got[:80]
+    assert time.monotonic() - started < 4
+    assert sum(body_reads) == 0
+    assert rec.calls == []
+
+
+def test_body_limit_is_per_route(running, rec):
+    """Pairing takes a few hundred bytes (16 KiB cap), the default route 1 MiB, and only the two
+    batch routes (the subscription list, a search page) the full ``MAX_BODY_BYTES``."""
+    limits = {(r.method, r.path): r.max_body for r in _mount.ROUTES}
+    assert limits[("POST", "/pair/complete")] == limits[("POST", "/pair/invite")] == 16 * 1024
+    assert limits[("POST", "/ext/sync/watch")] == _server.DEFAULT_BODY_BYTES == 1024 * 1024
+    big = {k for k, v in limits.items() if v is None}
+    assert big == {("POST", "/ext/sync/subscriptions"), ("POST", "/ext/search-jobs/{id}/result")}
+    raw = json.dumps({"events": [{"video_id": "x" * (2 * 1024 * 1024)}]}).encode()
+    status, hdrs, payload = req(running, "POST", "/ext/sync/watch", headers=bearer(), raw=raw)
+    assert status == 422 and payload["error"]["details"]["max_bytes"] == 1024 * 1024
+    assert rec.calls == []
+    status, _, _ = req(running, "POST", "/ext/sync/subscriptions", headers=bearer(), raw=raw)
+    assert status == 200
+
+
+def test_connection_cap(tdb, data_dir, devices, ext_ops, rec, base, monkeypatch):
+    monkeypatch.setattr(_server, "MAX_CONNECTIONS", 2, raising=False)
+    port = _start(tdb, data_dir, devices, ext_ops, rec, base)
+    held = [socket.create_connection(("127.0.0.1", port), timeout=2) for _ in range(2)]
+    try:
+        time.sleep(0.3)  # both accepted: each holds a handler, waiting for its request line
+        third = socket.create_connection(("127.0.0.1", port), timeout=2)
+        try:
+            got = third.recv(65536)
+        except TimeoutError:
+            got = b""
+        finally:
+            third.close()
+        assert got.startswith(b"HTTP/1.1 503"), got[:80]
+        assert b'"ext_endpoint_down"' in got
+        held.pop().close()  # one slot frees when its handler ends
+        assert _wait(lambda: _ok_health(port), timeout=5)
+    finally:
+        for s in held:
+            s.close()
+
+
+def test_busy_refusal_never_waits_on_a_client_that_does_not_read():
+    """V01-F9: past the cap the 503 is written by the accept loop itself. A client that never
+    reads (its window full) must not stall ``accept``: one non-blocking send, then close."""
+    a, b = socket.socketpair()
+    try:
+        a.setblocking(False)
+        with contextlib.suppress(BlockingIOError, InterruptedError):
+            while True:
+                a.send(b"x" * 65536)  # fill every buffer between the two ends
+        server = _server._HTTPServer.__new__(_server._HTTPServer)
+        started = time.monotonic()
+        server._refuse_busy(a)
+        assert time.monotonic() - started < 0.2
+        assert a.fileno() == -1, "the refused connection is closed"
+    finally:
+        a.close()
+        b.close()
+
+
+def _ok_health(port: int) -> bool:
+    try:
+        return req(port, "GET", "/health")[0] == 200
+    except (OSError, http.client.HTTPException):
+        return False
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [
@@ -1162,9 +1670,31 @@ def test_handlers_never_see_process_state():
                 if isinstance(node, ast.Name | ast.Attribute):
                     ident = node.id if isinstance(node, ast.Name) else node.attr
                     assert ident != "get_hermes_home", name
-                    # the only allowed use: role label (plugin host?) stored in meta
-                    if ident == "environ" and isinstance(fn, ast.FunctionDef):
-                        assert fn.name == "_detect_role", (name, fn.name)
+                    # R3SYS (plan C6, U05-F8): no process sniffing at all, not even for the role
+                    assert ident not in ("environ", "getenv"), (name, getattr(fn, "name", ""))
+
+
+def test_role_is_the_callers_word_never_sniffed(
+    tdb, data_dir, devices, ext_ops, rec, base, monkeypatch
+):
+    """R3SYS (plan C6, U05-F8): the owner role in ``meta`` is what the caller says (every real
+    caller passes one: ``wiring.ensure_ext_server(role=...)``), else the neutral ``process``. No
+    core env marker and no ``sys.modules`` lookup decide it: v0.23.1 publishes no signal for "this
+    is the plugin host" (``HERMES_PLUGIN_HOST_PROCESS`` lives in ``hermes_cli.plugin_isolation``,
+    outside ``plugin_api.json``)."""
+    import ast
+
+    tree = ast.parse((PLUGIN_SRC / "ext" / "_server.py").read_text(encoding="utf-8"))
+    docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}  # docstrings
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "modules":
+            assert not (isinstance(node.value, ast.Name) and node.value.id == "sys")
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+            assert "HERMES_PLUGIN_HOST_PROCESS" not in node.value
+    assert not hasattr(_server, "_detect_role")
+    monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
+    assert _start(tdb, data_dir, devices, ext_ops, rec, base) is not None
+    assert _meta(tdb)[_server.META_OWNER_ROLE] == "process"
 
 
 def test_no_network_or_thread_on_import(tmp_path):
@@ -1306,6 +1836,9 @@ def test_header_cli_exit_code(tmp_path):
     )
     assert bad.returncode != 0
     assert bad.stderr.strip()
+
+
+# The sealed channel through the real server: tests/test_channel_v2.py.
 
 
 def test_header_is_stdlib_only():

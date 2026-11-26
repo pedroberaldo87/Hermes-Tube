@@ -3,8 +3,11 @@
 Order of choice (the first one that exists wins):
 
 1. explicit ``path``;
-2. ``TUBE_DB_PATH`` — tests, ``scripts/dev`` and worktrees (never set in a real Hermes; winning
-   over Hermes keeps a test with Hermes on ``sys.path`` from writing to the real profile);
+2. a **detached** database (``detach(path)``): tests and development tools call it explicitly, in
+   code, before using the plugin. It wins over Hermes, so a test with Hermes on ``sys.path`` never
+   writes to the real profile. It is never read from the environment (plan B4): a variable in the
+   gateway's environment would apply to every profile the process serves. The value lives in a
+   small module outside ``tube_pkg`` (``_tube_pkg_detached``), so it survives a code reload;
 3. Hermes: ``plugins.plugin_storage.plugin_db(PLUGIN_ID, "tube.db")`` →
    ``<hermes home>/plugin-data/<id>/tube.db``, which follows the active profile and survives
    ``hermes plugins update/remove``. Chosen over ``plugin_data_dir(...) / "tube.db"`` because it
@@ -62,6 +65,37 @@ def hermes_db_path() -> str | None:
         return str(Path(mod.plugin_data_dir(PLUGIN_ID)) / DB_FILENAME)
     except ImportError:
         return None
+
+
+_DETACHED_HOLDER = "_tube_pkg_detached"
+"""Name of the ``sys.modules`` entry that keeps the detached path across ``tube_pkg``
+generations (a code reload replaces every ``tube_pkg.*`` module, not this one)."""
+
+
+def _holder() -> ModuleType:
+    holder = sys.modules.get(_DETACHED_HOLDER)
+    if holder is None:
+        fresh = ModuleType(_DETACHED_HOLDER)
+        fresh.path = None  # type: ignore[attr-defined]
+        holder = sys.modules.setdefault(_DETACHED_HOLDER, fresh)
+    return holder
+
+
+def detach(path: str | os.PathLike[str] | None) -> None:
+    """Run detached from Hermes against the database file *path* (tests, development tools), or
+    follow Hermes again with ``None``. Process-wide; only code calls it, never the environment.
+
+    Detached: ``open_db()`` opens *path*, ``wiring.data_dir()`` is its folder, ``Settings`` keep
+    defaults only (no profile is read or written), the routines installer writes nothing and the
+    extension setup uses a sandbox home next to the database without opening any program."""
+    holder = _holder()
+    holder.path = None if path is None else str(Path(os.fspath(path)).expanduser().resolve())  # type: ignore[attr-defined]
+
+
+def detached_db_path() -> str | None:
+    """The database path set by ``detach``, or ``None`` (follow the Hermes profile)."""
+    value = getattr(sys.modules.get(_DETACHED_HOLDER), "path", None)
+    return value if isinstance(value, str) and value else None
 
 
 _PRIVATE = 0o600
@@ -131,8 +165,9 @@ def open_db(*, path: str | None = None) -> Db:
 def _open(path: str | None) -> Db:
     if path is not None:
         return dbmod.build(path=path)
-    if os.environ.get(dbmod.ENV_DB_PATH, "").strip():
-        return dbmod.build()
+    detached = detached_db_path()
+    if detached is not None:
+        return dbmod.build(path=detached)
 
     mod = _hermes_storage()
     if mod is not None:
@@ -149,9 +184,9 @@ def _open(path: str | None) -> Db:
             return dbmod.build(path=fallback)
 
     raise RuntimeError(
-        f"could not find where to open the database: outside Hermes set {dbmod.ENV_DB_PATH} or pass"
-        " path=..."
+        "could not find where to open the database: outside Hermes pass path=... or call"
+        " adapters.storage.detach(path) first"
     )
 
 
-__all__ = ["DB_FILENAME", "hermes_db_path", "open_db"]
+__all__ = ["DB_FILENAME", "detach", "detached_db_path", "hermes_db_path", "open_db"]

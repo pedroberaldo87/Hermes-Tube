@@ -12,7 +12,8 @@ const IDS = [
   'docs-cleanup',
   'docs-topic-tab-preview',
   'docs-watching-tab',
-  'docs-topic-tab'
+  'docs-topic-tab',
+  'docs-connect'
 ]
 
 const read = (rel: string) => JSON.parse(readRepoFile(rel))

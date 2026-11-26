@@ -10,7 +10,7 @@
 //  - Several consecutive cards become a stack (chat sheet in `styles.ts`).
 // Does not import screens/dialogs. i18n namespace: `chat`.
 import { Button, Codicon } from '@hermes/plugin-sdk'
-import { type KeyboardEvent, useInsertionEffect } from 'react'
+import type { KeyboardEvent } from 'react'
 import type { FeedItem } from '../../shared/api-types'
 import { ChannelAvatarSkeleton, type QuickAction, QuickActions, Thumb, VideoCard } from '../components'
 import { SkBar, SkLines } from '../components/kit'
@@ -19,10 +19,10 @@ import { type Translate, errorText, useT } from '../lib/i18n'
 import { cx } from '../lib/style'
 import { type ChatAction, runChatAction, shortcutFor } from './actions'
 import { fallbackText, parseVideoDirective } from './directive'
-import { ensureChatStyles } from './styles'
+import { useChatStyles } from './styles'
 import { applyLayer, retryFailedChatVideos, useChatLayer, useChatVideo } from './videos'
 
-export { mascotLines, MascotSettings, isMascotEnabled, setMascotEnabled } from './mascot'
+export { mascotLines } from './mascot'
 
 export interface ChatVideoCardProps {
   /** Directive attributes — model output, UNTRUSTED. */
@@ -43,7 +43,7 @@ export function ChatVideoCard({ attrs, source }: ChatVideoCardProps) {
 }
 
 function ChatVideo({ id }: { id: string }) {
-  useInsertionEffect(() => ensureChatStyles(), [])
+  useChatStyles()
   const t = useT('chat')
   const tc = useT()
   const entry = useChatVideo(id)

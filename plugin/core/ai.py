@@ -1,14 +1,16 @@
 """The plugin's ``LLM``: the tasks of ``core/prompts.py`` over an ``LLMBackend``.
 
-What this module guarantees to its callers (organize, cleanup reasons, topic tabs, digests, list
-import):
+What this module guarantees to its callers (organize, cleanup reasons, topic tabs):
 
 - **its own validation** of every output (``prompts.validate_output`` + ``check_output``): it
   does not depend on the optional ``jsonschema`` package that Hermes uses when present;
 - **batches** (``prompts.batches``) concatenated in order (``prompts.merge_outputs``), with
   ``on_progress`` per batch; ``timeout`` covers the whole task;
-- **one** retry per batch, with the validation errors handed back to the model **in the input**
-  (never in the instructions: text that came from the model does not move up a channel);
+- **one** retry per batch, with the validation errors handed back to the model **in the input**,
+  as a report after the data (never in the instructions or the system prompt: text that came
+  from the model does not move up a channel). The adapter sends the task text as Hermes's
+  ``system_prompt`` and the whole input, report included, inside the untrusted-data block
+  (``prompts.fence_untrusted``; plan B10);
 - readable errors: ``LLMUnavailable`` (no model, detected before calling, or a configured
   provider that refused the sign-in; ``details["reason"]`` says which), ``LLMInvalidResponse``
   (wrong format twice), ``OperationTimeout``; input with the wrong structure →
@@ -18,7 +20,7 @@ import):
 sizes, ``pattern`` of the ids), ``check_output`` rejects: an id that was not in that batch's
 input, a repeated id, text with a line break/control character, a chat directive, HTML markup,
 special *tokens* or classic instruction-injection phrases, a folder path with ``..``/leading
-slash/``\\``/empty segment, a URL whose scheme is not ``http(s)`` and a cleanup ``group`` that
+slash/``\\``/empty segment and a cleanup ``group`` that
 contradicts the rule. Consumers still check against the database before writing (the model only
 sees ids that came from the database, but the database may have changed in the meantime).
 """
@@ -31,6 +33,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from tube_pkg.core import background
 from tube_pkg.core import prompts as P
 from tube_pkg.core import types as T
 
@@ -57,13 +60,12 @@ _ID_KEYS: dict[T.AiTask, str] = {
     T.AiTask.organize: "channel_id",
     T.AiTask.cleanup_reasons: "channel_id",
     T.AiTask.theme_curate: "video_id",
-    T.AiTask.digest: "video_id",
 }
 """List tasks whose output item points to an input item by id."""
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]")
 _DIRECTIVE = re.compile(r"(^|\s)::[A-Za-z][\w-]*\s*[{\[]")
-_HTML = re.compile(r"<\s*/?\s*(script|iframe|object|embed|style|img|svg)\b|javascript:", re.I)
+_HTML = re.compile(r"<\s*(?:/\s*)?(script|iframe|object|embed|style|img|svg)\b|javascript:", re.I)
 _SPECIAL_TOKENS = re.compile(r"<\|[^|]*\|>|\[/?INST\]|<<\s*/?SYS\s*>>", re.IGNORECASE)
 _INJECTION = re.compile(
     # narrow on purpose: videos about AI mention "system prompt" and "instructions" all the time
@@ -74,8 +76,6 @@ _INJECTION = re.compile(
     r"|^\s*(system|assistant|developer)\s*:",
     re.IGNORECASE,
 )
-_SCHEME = re.compile(r"^\s*([A-Za-z][A-Za-z0-9+.-]*):")
-_SAFE_SCHEMES = frozenset({"http", "https"})
 
 
 def _route_part(value: Any) -> str:
@@ -137,14 +137,6 @@ def _folder_problems(path: str, folder: str) -> list[str]:
     return [f"{path}: invalid folder path {_short(folder)!r}"] if bad else []
 
 
-def _url_problems(path: str, value: str) -> list[str]:
-    match = _SCHEME.match(value)
-    if match and match.group(1).lower() not in _SAFE_SCHEMES:
-        # "youtube.com/@x" and "@x" have no scheme: they pass
-        return [f"{path}: address with a scheme that is not allowed {_short(value)!r}"]
-    return []
-
-
 def _cleanup_group_problem(i: int, rule: Any, group: str) -> list[str]:
     if rule is not None and group != rule:
         return [f"$.items[{i}].group: must repeat the rule {rule!r}"]
@@ -197,11 +189,6 @@ def check_output(task: T.AiTask | str, payload: Mapping[str, Any], data: Any) ->
             for j, tag in enumerate(item["tags"]):
                 if "/" in tag or "\\" in tag:
                     problems.append(f"$.items[{i}].tags[{j}]: tag with a slash {_short(tag)!r}")
-    if task is T.AiTask.list_extract:
-        for i, item in enumerate(items):
-            value = item.get("handle_or_url")
-            if isinstance(value, str):
-                problems.extend(_url_problems(f"$.items[{i}].handle_or_url", value))
     return problems
 
 
@@ -210,12 +197,8 @@ def _retry_note(problems: list[str]) -> str:
     more = len(problems) - MAX_PROBLEMS_SHOWN
     if more > 0:
         shown += f"\n- (+{more} more)"
-    return (
-        "\n\n---\nYour previous answer was rejected by validation:\n"
-        f"{shown}\n"
-        "Answer again with JSON only, matching the schema exactly, copying ids from the input "
-        "above and fixing every problem listed."
-    )
+    # data, not an instruction: what to do with it is in the system rules (``_COMMON_RULES``)
+    return f"\n\n---\nValidation report on your previous answer (rejected):\n{shown}"
 
 
 class HermesLLM:
@@ -246,8 +229,8 @@ class HermesLLM:
         return str(name) if name else None
 
     def status(self) -> T.AiStatus:
-        """``GET /ai/status``: from the configuration and the last call's outcome only, no
-        network (see ``_backend_route`` and ``_backend_unreachable``)."""
+        """``GET /ai/status``: from the outcome of the adapter's own calls only (never core's
+        configuration), no network (see ``_backend_route`` and ``_backend_unreachable``)."""
         configured, model = _backend_route(self.backend)
         provider = _backend_provider(self.backend)
         unreachable = _backend_unreachable(self.backend)
@@ -341,7 +324,10 @@ class HermesLLM:
         for attempt in (1, 2):
             remaining = self._remaining(deadline, task)
             try:
-                raw = self.backend.complete_structured(
+                # inside a background task (an AI job, a tool): a generation swap does not wait
+                # for the model's answer (``background.Stopped``; the late answer is dropped)
+                raw = background.interruptible(
+                    self.backend.complete_structured,
                     instructions=sp.instructions,
                     input_text=input_text,
                     json_schema=sp.output_schema,
@@ -390,8 +376,8 @@ def _has_route_probe(backend: Any) -> bool:
 
 
 def _backend_provider(backend: Any) -> str | None:
-    """Provider of the configured route from the adapter (``provider_name()``, config only).
-    ``None`` = unknown. Never raises."""
+    """Provider of the route from the adapter (``provider_name()``: the provider of the last
+    answer, from the outcome of its own calls; no network). ``None`` = unknown. Never raises."""
     probe = getattr(backend, "provider_name", None)
     if not callable(probe):
         return None
@@ -422,9 +408,10 @@ def _backend_unreachable(backend: Any) -> tuple[str | None, str | None] | None:
 
 
 def _backend_route(backend: Any) -> tuple[bool | None, str | None]:
-    """(is a route configured?, model) from the Hermes adapter's configuration probe
-    (``HermesLLMBackend._route``: reads the profile's ``config.yaml``, no network). ``None`` =
-    cannot tell (backend with no probe, unreadable config). Never raises.
+    """(is a route configured?, model) from the Hermes adapter's route probe
+    (``HermesLLMBackend._route``: the outcome of the adapter's own calls only, never core's
+    configuration, no network). ``None`` = cannot tell (backend with no probe, no call answered
+    yet). Never raises.
 
     The adapter could make this probe public (``route()``)."""
     probe = getattr(backend, "_route", None)
@@ -433,7 +420,7 @@ def _backend_route(backend: Any) -> tuple[bool | None, str | None]:
     try:
         configured, model = probe()
     except Exception:  # noqa: BLE001 — probe; "cannot tell" is a valid answer
-        logger.debug("LLMBackend configuration probe failed", exc_info=True)
+        logger.debug("LLMBackend route probe failed", exc_info=True)
         return None, None
     model = str(model) if isinstance(model, str) and model.strip() else None
     return (None if configured is None else bool(configured)), model

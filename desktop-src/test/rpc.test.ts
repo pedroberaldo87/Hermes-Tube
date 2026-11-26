@@ -105,7 +105,7 @@ describe('callRpc without plugin-rpc-v1', () => {
 
   it('runtime.describe missing (-32601, standalone backend) → unavailable', async () => {
     backend({})
-    const out = await callRpc('lists.import', { url: 'https://example.com/post' })
+    const out = await callRpc('organize.run', {})
     expect(out).toEqual({ kind: 'unavailable', messageKey: 'open_desktop_backend' })
     expect(sdkMock.requests.map((r) => r.method)).toEqual(['runtime.describe'])
   })
@@ -139,8 +139,8 @@ describe('callRpc without plugin-rpc-v1', () => {
 // Seen in the real app: the window was on an additional profile (here `work`; REST ok) and the socket on the `default`
 // gateway, where the plugin does not exist → -32601 → "This needs Hermes' AI". The RPC must go to the chosen profile's gateway.
 describe('callRpc when the window socket is on another profile', () => {
-  const MAX: MockProfileRoute = { connectionId: 'c-max', mode: 'remote', profile: 'work', targetProfile: 'work' }
-  const AIR: MockProfileRoute = { connectionId: 'c-air', mode: 'local', primary: true, profile: 'default', targetProfile: 'default' }
+  const OFFICE: MockProfileRoute = { connectionId: 'c-office', mode: 'remote', profile: 'work', targetProfile: 'work' }
+  const LAPTOP: MockProfileRoute = { connectionId: 'c-laptop', mode: 'local', primary: true, profile: 'default', targetProfile: 'default' }
   const ok = { ok: true, data: { job: JOB } }
 
   beforeEach(() => {
@@ -150,20 +150,20 @@ describe('callRpc when the window socket is on another profile', () => {
   })
 
   it('-32601 on the socket → sends through the chosen profile route (host.profileRoutes descriptor)', async () => {
-    sdkMock.profileRoutes = [AIR, MAX]
+    sdkMock.profileRoutes = [LAPTOP, OFFICE]
     sdkMock.profileRequestHandler = (route) => {
-      if (route !== MAX) throw rpcError(RPC_UNAVAILABLE_CODE)
+      if (route !== OFFICE) throw rpcError(RPC_UNAVAILABLE_CODE)
       return ok
     }
     const out = await callRpc('theme.create', { query: 'agentes de IA' })
     expect(out).toEqual({ kind: 'ok', data: { job: JOB } })
     expect(sdkMock.profileRequests).toEqual([
-      { route: MAX, method: rpcMethod('theme.create'), params: { query: 'agentes de IA' } }
+      { route: OFFICE, method: rpcMethod('theme.create'), params: { query: 'agentes de IA' } }
     ])
   })
 
   it('remembers the route: the next call goes straight through it, skipping the socket', async () => {
-    sdkMock.profileRoutes = [MAX]
+    sdkMock.profileRoutes = [OFFICE]
     sdkMock.profileRequestHandler = () => ok
     await callRpc('theme.create', { query: 'a' })
     const before = sdkMock.requests.length
@@ -183,18 +183,18 @@ describe('callRpc when the window socket is on another profile', () => {
   })
 
   it('a route with a routing error (no code) is skipped; the next one answers', async () => {
-    const stale: MockProfileRoute = { ...MAX, connectionId: 'c-stale' }
-    sdkMock.profileRoutes = [stale, MAX]
+    const stale: MockProfileRoute = { ...OFFICE, connectionId: 'c-stale' }
+    sdkMock.profileRoutes = [stale, OFFICE]
     sdkMock.profileRequestHandler = (route) => {
       if (route === stale) throw new Error('Profile "work" no longer exists')
       return ok
     }
     expect((await callRpc('theme.create', { query: 'a' })).kind).toBe('ok')
-    expect(sdkMock.profileRequests.map((r) => r.route)).toEqual([stale, MAX])
+    expect(sdkMock.profileRequests.map((r) => r.route)).toEqual([stale, OFFICE])
   })
 
   it('no route has the plugin → unavailable (the usual message), and nothing is remembered', async () => {
-    sdkMock.profileRoutes = [MAX]
+    sdkMock.profileRoutes = [OFFICE]
     const out = await callRpc('organize.run', { channel_ids: null })
     expect(out).toEqual({ kind: 'unavailable', messageKey: MESSAGE_KEYS.openDesktopBackend })
     const before = sdkMock.requests.length
@@ -203,7 +203,7 @@ describe('callRpc when the window socket is on another profile', () => {
   })
 
   it('a contract error coming through the route arrives as an error, not as unavailable', async () => {
-    sdkMock.profileRoutes = [MAX]
+    sdkMock.profileRoutes = [OFFICE]
     sdkMock.profileRequestHandler = () => ({ ok: false, error: { code: 'ai_unavailable', message: 'no model' } })
     expect(await callRpc('theme.create', { query: 'a' })).toEqual({
       kind: 'error',
@@ -212,7 +212,7 @@ describe('callRpc when the window socket is on another profile', () => {
   })
 
   it('a timeout on the right route becomes code=timeout', async () => {
-    sdkMock.profileRoutes = [MAX]
+    sdkMock.profileRoutes = [OFFICE]
     sdkMock.profileRequestHandler = () => {
       throw new Error('Request timed out after 30000ms')
     }
@@ -221,7 +221,7 @@ describe('callRpc when the window socket is on another profile', () => {
   })
 
   it('switching profile forgets the remembered route', async () => {
-    sdkMock.profileRoutes = [MAX]
+    sdkMock.profileRoutes = [OFFICE]
     sdkMock.profileRequestHandler = () => ok
     await callRpc('theme.create', { query: 'a' })
     host.state.profile.set('default')
@@ -232,7 +232,7 @@ describe('callRpc when the window socket is on another profile', () => {
   })
 
   it('pair.start with no RPC on any route still falls back to REST', async () => {
-    sdkMock.profileRoutes = [MAX]
+    sdkMock.profileRoutes = [OFFICE]
     sdkMock.restHandler = () => ({ ok: true, data: { code: '123456', expires_at: 1 } })
     const out = await callRpc('pair.start', {})
     expect(out.kind).toBe('ok')
@@ -253,7 +253,6 @@ describe('callRpc when the socket serves a different profile with the plugin', (
     'organize.accept',
     'organize.reject',
     'theme.save',
-    'lists.to_tab',
     'cleanup.scan',
     'organize.run',
     'theme.create',

@@ -1149,7 +1149,6 @@ CONFORMANCE = (
     "test_organizer_accept_and_undo",
     "test_refresher_cycle_kick_and_mark_read",
     "test_sync_ingest_partial_never_marks_absent",
-    "test_list_importer_flow",
     "test_demo_load_clear_and_undo_never_touch_real_data",
     "test_import_mytube_and_json_roundtrip",
     "test_maintenance_run",

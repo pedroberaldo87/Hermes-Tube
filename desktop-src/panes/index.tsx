@@ -5,7 +5,9 @@
 //   tree     All · Watch later · nested folders (recursive counter) · channels with avatar · No folder
 //            click/Enter → Home (matching tab); arrows/Home/End/←/→ from the kit; Shift+F10/menu/⋯ → menu
 //            drag channel → folder (PATCH /channels/{id}) and folder → folder (PATCH /folders/{id}), optimistic + undo
-//   menu     open in Home · mark as read (POST /read) · ⭐ · mute · move to… · new tab · YouTube
+//   menu     open in Home · mark as read (POST /read) · ⭐ (channel and folder) · mute · move to… · new tab · YouTube
+//   ⭐ filter "Only favorites" in the head: ⭐ folders with their content + ⭐ channels (remembered locally)
+//   live     what the browser changes shows up within 10 s while the window is visible (lib/live)
 //   states   skeleton with the tree's geometry · empty with a path to the welcome · error with retry
 //            (reason: profile without the plugin / no connection)
 // Fits 220 to 480 px (page container; labels with ellipsis). All text through useT('panes').
@@ -35,6 +37,7 @@ import { useT } from '../lib/i18n'
 import { openSection } from '../lib/nav'
 import { invalidateRest, useRest } from '../lib/rest'
 import { safeChannelUrl } from '../lib/safe-url'
+import { useLibraryLive } from '../lib/live'
 import { useStatus } from '../lib/status'
 import { cx } from '../lib/style'
 import { applyOverlay, readAdjusted, usePaneActions } from './actions'
@@ -45,6 +48,7 @@ import {
   channelsIn,
   dragData,
   failureKind,
+  favoritesOnly,
   filterTree,
   folderCounts,
   homeTabFor,
@@ -55,7 +59,7 @@ import {
   readScopeOf
 } from './model'
 import { type MoveSubject, MoveDialog } from './MoveDialog'
-import { HOME_TAB_KEY, PANE_KEYS, isStringList, isText, readPref, writePref } from './prefs'
+import { HOME_TAB_KEY, PANE_KEYS, isBool, isStringList, isText, readPref, writePref } from './prefs'
 
 /** Folders, channels and counters refresh on their own at this pace; the leader's /status brings it forward. */
 const REFRESH_MS = 60_000
@@ -69,6 +73,8 @@ export interface PaneViewProps {
   initialExpanded?: string[]
   /** Search already typed (preview). */
   initialQuery?: string
+  /** "Only favorites" at start (preview); without it, the remembered choice. */
+  initialOnlyFavorites?: boolean
 }
 
 export function SubscriptionsPane() {
@@ -94,7 +100,7 @@ function presetFor(ref: NodeRef, name: string): TabPreset | null {
   return null
 }
 
-export function PaneView({ initialExpanded, initialQuery = '' }: PaneViewProps) {
+export function PaneView({ initialExpanded, initialQuery = '', initialOnlyFavorites }: PaneViewProps) {
   const t = useT('panes')
   const tc = useT()
   const profile = useValue(host.state?.profile ?? NO_PROFILE_ATOM) || 'default'
@@ -104,7 +110,8 @@ export function PaneView({ initialExpanded, initialQuery = '' }: PaneViewProps) 
   const tabs = useRest('GET /tabs', {}, { staleTime: REFRESH_MS })
   const status = useStatus()
   const st = status.data as StatusResponse | undefined
-  const { overlay, moveChannel, moveFolder, setFlag, markRead } = usePaneActions(t, tc)
+  const { overlay, moveChannel, moveFolder, setFlag, setFolderFavorite, markRead } = usePaneActions(t, tc)
+  useLibraryLive()
 
   // the counters follow the leader's /status (a new video arrived, a cycle finished)
   const pulse = st ? `${st.new_total}:${st.last_rss_at}:${st.refresh_running}` : null
@@ -140,6 +147,7 @@ export function PaneView({ initialExpanded, initialQuery = '' }: PaneViewProps) 
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(initialExpanded ?? readPref<string[]>(PANE_KEYS.expanded, [], isStringList)))
   const [selected, setSelected] = useState<string | null>(() => readPref<string | null>(PANE_KEYS.selected, null, isText))
   const [query, setQuery] = useState(initialQuery)
+  const [onlyFav, setOnlyFav] = useState<boolean>(() => initialOnlyFavorites ?? readPref<boolean>(PANE_KEYS.onlyFavorites, false, isBool))
   const [menuFor, setMenuFor] = useState<NodeRef | null>(null)
   const [moving, setMoving] = useState<MoveSubject | null>(null)
   const told = useRef(new Set<string>())
@@ -156,7 +164,16 @@ export function PaneView({ initialExpanded, initialQuery = '' }: PaneViewProps) 
     })
   }, [])
 
-  const filtered = useMemo(() => (view && query.trim() ? filterTree(view.tree, query) : null), [view, query])
+  const showOnlyFav = useCallback((next: boolean) => {
+    setOnlyFav(next)
+    writePref(PANE_KEYS.onlyFavorites, next)
+  }, [])
+
+  // "Only favorites" first, the search inside what it kept
+  const favView = useMemo(() => (view && onlyFav ? favoritesOnly(view.tree) : null), [view, onlyFav])
+  const filtered = useMemo(() => (view && query.trim() ? filterTree(favView?.tree ?? view.tree, query) : null), [view, favView, query])
+  // with "Only favorites", a folder kept only as the path to a ⭐ channel counts what it shows
+  const shownByFolder = useMemo(() => (favView && counts ? folderCounts(favView.tree, counts) : byFolder), [favView, counts, byFolder])
 
   // ------------------------------------------------------------------ names
   const nameOf = useCallback(
@@ -289,6 +306,9 @@ export function PaneView({ initialExpanded, initialQuery = '' }: PaneViewProps) 
         item('open_home', 'home', t('menu.open_home'), () => select(ref)),
         item('mark_read', 'check-all', t('menu.mark_read'), () => doMarkRead(ref)),
         <ContextMenuSeparator key="s1" />,
+        f.favorite
+          ? item('unfavorite', 'star-empty', t('menu.unfavorite'), () => setFolderFavorite(f, false, t('toast.favorite_off', { name: f.name })))
+          : item('favorite', 'star-full', t('menu.favorite'), () => setFolderFavorite(f, true, t('toast.favorite_on', { name: f.name }))),
         item('new_tab', 'add', t('menu.new_tab'), () => preset && openDialog(DIALOG_IDS.tabEditor, { preset })),
         item('move', 'folder-active', t('menu.move'), () => setMoving({ kind: 'folder', id: f.id, name: f.name, current: f.parent_id ?? null }))
       ]
@@ -377,16 +397,27 @@ export function PaneView({ initialExpanded, initialQuery = '' }: PaneViewProps) 
   const folderItem = (n: FolderNode, level: number): ReactNode => {
     const ref: NodeRef = { kind: 'folder', id: n.folder.id }
     const key = nodeKey(ref)
-    const open = isOpen(key)
+    // with "Only favorites", a folder that is only the path to a ⭐ channel stays open (it holds nothing else)
+    const open = isOpen(key) || (!!favView && n.folder.favorite !== true)
     const hasContent = n.children.length > 0 || n.channels.length > 0
     return (
       <TreeItem
         key={key}
         id={key}
         level={level}
-        label={n.folder.name}
+        label={
+          n.folder.favorite ? (
+            <>
+              {n.folder.name}{' '}
+              <Codicon name="star-full" size={11} />
+              <span className={cx('sr')}>{t('row.favorite')}</span>
+            </>
+          ) : (
+            n.folder.name
+          )
+        }
         icon={open && hasContent ? 'folder-opened' : 'folder'}
-        count={byFolder?.get(n.folder.id) || null}
+        count={shownByFolder?.get(n.folder.id) || null}
         expanded={hasContent ? open : undefined}
         onToggle={hasContent ? () => toggle(key) : undefined}
         selected={selected === key}
@@ -441,6 +472,20 @@ export function PaneView({ initialExpanded, initialQuery = '' }: PaneViewProps) 
         }
       />
     )
+  } else if (favView && !favView.matches) {
+    body = (
+      <EmptyView
+        compact
+        icon="star-empty"
+        title={t('favorites_empty.title')}
+        description={t('favorites_empty.description')}
+        action={
+          <Button variant="outline" size="sm" onClick={() => showOnlyFav(false)}>
+            {t('favorites_empty.action')}
+          </Button>
+        }
+      />
+    )
   } else if (filtered && !filtered.matches) {
     body = (
       <EmptyView
@@ -456,7 +501,7 @@ export function PaneView({ initialExpanded, initialQuery = '' }: PaneViewProps) 
       />
     )
   } else {
-    const tree = filtered?.tree ?? view.tree
+    const tree = filtered?.tree ?? favView?.tree ?? view.tree
     const grouped = view.tree.roots.length > 0
     const unfiledCount = counts ? sum(tree.unfiled.map((c) => c.id), counts) : null
     const unfiledOpen = isOpen('unfiled')
@@ -545,6 +590,20 @@ export function PaneView({ initialExpanded, initialQuery = '' }: PaneViewProps) 
           <span className={cx('pane-head-count num')} data-part="pane-head-count" aria-label={tc('kit.tree.new_count', { count: fmt(allCount) })}>
             {fmt(allCount)}
           </span>
+        ) : null}
+        {hasContent ? (
+          <Tip label={t('filter.only_favorites')}>
+            <button
+              type="button"
+              className={cx('pane-head-fav')}
+              data-part="pane-only-favorites"
+              aria-label={t('filter.only_favorites')}
+              aria-pressed={onlyFav}
+              onClick={() => showOnlyFav(!onlyFav)}
+            >
+              <Codicon name={onlyFav ? 'star-full' : 'star-empty'} size={13} />
+            </button>
+          </Tip>
         ) : null}
         {/* The way back to the page in the center: the pane can be the only HermesTube surface on screen. */}
         <Tip label={tc('pane.open_page_tip')}>

@@ -21,6 +21,7 @@ import {
 } from '../src/lib/pake'
 
 const PORT = 47616
+const AUTHORITY = `127.0.0.1:${PORT}`
 const fp = async (v: bigint) => (await sha256Hex(toHex(v))).slice(0, 16)
 
 describe('group and vectors shared with the server', () => {
@@ -39,34 +40,38 @@ describe('group and vectors shared with the server', () => {
     const b = 0x7654321n
     const start = await clientStart('482913', a)
     expect(await fp(start.x)).toBe('ecfcb15587aa5d5d')
-    const srv = await serverRound('482913', start.xHex, PORT, b)
+    const srv = await serverRound('482913', start.xHex, AUTHORITY, b)
     expect(srv).not.toBeNull()
     expect(await fp(BigInt(`0x${srv!.yHex}`))).toBe('91b5d9eb3a51733c')
     expect(srv!.confirm.slice(0, 16)).toBe('1e2ed59761ffcc92')
     expect((await confirmOf(srv!.key, 'client')).slice(0, 16)).toBe('53ee2422b94d6c44')
-    const key = await clientFinish('482913', start, srv!.yHex, srv!.confirm, PORT)
+    const key = await clientFinish('482913', start, srv!.yHex, srv!.confirm, AUTHORITY)
     expect(key).not.toBeNull()
-    expect(await sessionKey(PORT, start.x, BigInt(`0x${srv!.yHex}`), 1n)).not.toEqual(key)
+    expect(await sessionKey(AUTHORITY, start.x, BigInt(`0x${srv!.yHex}`), 1n)).not.toEqual(key)
   })
 
-  it('/health proof vector matches the Python side', async () => {
-    expect((await serverProof('tok_test', 'ab'.repeat(16), PORT)).slice(0, 16)).toBe('2cf5ecdbc3f73a6a')
+  // the shared vector of the proof lives in channel.test.ts (contract/vectors/channel-v2.json)
+  it('/health proof covers the channel session: stripped or swapped, it no longer matches', async () => {
+    const nonce = 'ab'.repeat(16)
+    const withChannel = await serverProof('tok_test', nonce, PORT, 'cd'.repeat(32))
+    expect(await serverProof('tok_test', nonce, PORT)).not.toBe(withChannel)
+    expect(await serverProof('tok_test', nonce, PORT, 'ce'.repeat(32))).not.toBe(withChannel)
   })
 })
 
 describe('what an impostor can and cannot do', () => {
   it('a server that does not know the code cannot produce the confirmation', async () => {
     const start = await clientStart('111111')
-    const srv = await serverRound('222222', start.xHex, PORT)
-    expect(await clientFinish('111111', start, srv!.yHex, srv!.confirm, PORT)).toBeNull()
+    const srv = await serverRound('222222', start.xHex, AUTHORITY)
+    expect(await clientFinish('111111', start, srv!.yHex, srv!.confirm, AUTHORITY)).toBeNull()
   })
 
   it('relaying to the real server on another port does not confirm', async () => {
     const start = await clientStart('111111')
-    const srv = await serverRound('111111', start.xHex, PORT + 2)
-    expect(await clientFinish('111111', start, srv!.yHex, srv!.confirm, PORT)).toBeNull()
-    const ok = await serverRound('111111', start.xHex, PORT)
-    expect(await clientFinish('111111', start, ok!.yHex, ok!.confirm, PORT)).not.toBeNull()
+    const srv = await serverRound('111111', start.xHex, `127.0.0.1:${PORT + 2}`)
+    expect(await clientFinish('111111', start, srv!.yHex, srv!.confirm, AUTHORITY)).toBeNull()
+    const ok = await serverRound('111111', start.xHex, AUTHORITY)
+    expect(await clientFinish('111111', start, ok!.yHex, ok!.confirm, AUTHORITY)).not.toBeNull()
   })
 
   it('the fast subgroup test (Legendre symbol) agrees with v^q mod p', async () => {
@@ -86,8 +91,8 @@ describe('what an impostor can and cannot do', () => {
   it('a round is fast enough for a click (< 2 s)', async () => {
     const t = Date.now()
     const start = await clientStart('123456')
-    const srv = await serverRound('123456', start.xHex, PORT)
-    await clientFinish('123456', start, srv!.yHex, srv!.confirm, PORT)
+    const srv = await serverRound('123456', start.xHex, AUTHORITY)
+    await clientFinish('123456', start, srv!.yHex, srv!.confirm, AUTHORITY)
     expect(Date.now() - t).toBeLessThan(2000)
   })
 })

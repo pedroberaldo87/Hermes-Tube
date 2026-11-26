@@ -4,7 +4,7 @@ Single source for ``RoutinesInstaller`` (shims + jobs) and for the scripts (mark
 untrusted data). No network, no threads, no Hermes.
 
 - ``no_agent``: the script **is** the job; empty stdout = silence; exit ≠ 0 = cron alert.
-- ``agent`` (only ``resumo-pasta``): an agent job with a pre-check ``script`` — with nothing new
+- ``agent`` (only ``folder-digest``): an agent job with a pre-check ``script`` — with nothing new
   the script prints nothing and Hermes does not even call the model (``_build_job_prompt``
   returns ``None``); with news, the stdout (titles + descriptions, delimited as untrusted data)
   goes into the prompt. The plugin does **not** pin a model: the user picks one with
@@ -25,20 +25,22 @@ from tube_pkg.core.lang import PT, normalize
 @dataclass(frozen=True, slots=True)
 class RoutineSpec:
     key: str
-    """Fixed identifier (job name and ``/tube rotinas`` argument); never translated."""
+    """Fixed English identifier (job name, shim name, marks and ``/tube routines`` argument);
+    never translated. 0.1.0 used Portuguese keys (``T.LEGACY_ROUTINE_KEYS``)."""
     kind: T.RoutineKind
     schedule: str
     """Cron expression (read in the profile time zone)."""
-    when: str
-    """Schedule as short text, pt-BR (installer question)."""
-    description: str
-    """What it does, pt-BR."""
     script: str
-    """File in ``plugin/routines/`` that the shim runs."""
+    """File in ``plugin/routines/`` that the shim runs (0.1.0 file names, kept: shims installed by
+    0.1.0 run them by name)."""
     title: str = ""
-    """Short name, pt-BR."""
+    """Short name, pt-BR (``title_en`` in English)."""
     title_en: str = ""
+    when: str = ""
+    """Schedule as short text, pt-BR (installer question)."""
     when_en: str = ""
+    description: str = ""
+    """What it does, pt-BR."""
     description_en: str = ""
 
     def text(self, lang: str) -> tuple[str, str, str]:
@@ -57,63 +59,63 @@ class MaintenanceSpec:
 
 ROUTINES: tuple[RoutineSpec, ...] = (
     RoutineSpec(
-        "bom-dia",
+        "morning-digest",
         T.RoutineKind.no_agent,
         "0 8 * * *",
-        "08:00",
-        "Novos dos ⭐ + contagem por aba",
-        "bom_dia.py",
+        script="bom_dia.py",
         title="Bom dia",
         title_en="Morning digest",
+        when="08:00",
         when_en="08:00",
+        description="Novos dos ⭐ + contagem por aba",
         description_en="New videos from ⭐ channels + count per tab",
     ),
     RoutineSpec(
-        "favoritos",
+        "favorites-alert",
         T.RoutineKind.no_agent,
         "*/30 * * * *",
-        "a cada 30 min",
-        "Só quando há vídeo novo de ⭐",
-        "favoritos.py",
+        script="favoritos.py",
         title="Favoritos",
         title_en="Favorites alert",
+        when="a cada 30 min",
         when_en="every 30 min",
+        description="Só quando há vídeo novo de ⭐",
         description_en="Only when a ⭐ channel posts a new video",
     ),
     RoutineSpec(
-        "resumo-pasta",
+        "folder-digest",
         T.RoutineKind.agent,
         "0 19 * * *",
-        "19:00",
-        "Resumo dos vídeos novos, por pasta (usa o modelo só se houver novidade)",
-        "resumo_pasta.py",
+        script="resumo_pasta.py",
         title="Resumo por pasta",
         title_en="Folder summary",
+        when="19:00",
         when_en="19:00",
+        description="Resumo dos vídeos novos, por pasta (usa o modelo só se houver novidade)",
         description_en="Summary of new videos by folder (uses the model only when there is news)",
     ),
     RoutineSpec(
-        "faxina-mensal",
+        "cleanup-monthly",
         T.RoutineKind.no_agent,
         "0 10 1 * *",
-        "dia 1, 10:00",
-        "Lista da faxina + convite para /tube faxina (não cancela nada)",
-        "faxina_mensal.py",
+        script="faxina_mensal.py",
         title="Faxina do mês",
         title_en="Monthly cleanup",
+        when="dia 1, 10:00",
         when_en="day 1, 10:00",
-        description_en="Cleanup list + invitation to /tube cleanup (cancels nothing)",
+        description="Lista da faxina + onde aprovar (não cancela nada)",
+        description_en="Cleanup list + where to approve it (cancels nothing)",
     ),
     RoutineSpec(
-        "pasta-novos",
+        "new-without-folder",
         T.RoutineKind.no_agent,
         "0 9 * * *",
-        "09:00",
-        "Canais recém-adicionados sem pasta + convite para organizar",
-        "pasta_novos.py",
+        script="pasta_novos.py",
         title="Canais novos sem pasta",
         title_en="New channels without a folder",
+        when="09:00",
         when_en="09:00",
+        description="Canais recém-adicionados sem pasta + convite para organizar",
         description_en="Recently added channels without a folder + invitation to organize",
     ),
 )
@@ -140,15 +142,38 @@ DIGEST_PROMPT = (
     "tables, no markdown, at most 25 lines. Do not use tools. If the list is empty, answer "
     "[SILENT]."
 )
-"""Prompt of the ``resumo-pasta`` agent job (the script comes before it, as ``## Script Output``).
+"""Prompt of the ``folder-digest`` agent job (the script comes before it, as ``## Script Output``).
 Fixed at install time; the language comes from the first line of the script output
 (``REPLY_LANGUAGE``), resolved on every run — changing the language needs no reinstall."""
 
 REPLY_LANGUAGE = "Reply language: {name}"
-"""First line of the ``resumo-pasta`` output (plugin text, outside the untrusted-data markers)."""
+"""First line of the ``folder-digest`` output (plugin text, outside the untrusted-data markers)."""
 
 MARK_PREFIX = "routine."
 """Routine ``meta`` keys: ``routine.<key>.mark`` = how far it already notified (timestamp)."""
+
+
+LEGACY_KEYS: dict[str, str] = dict(T.LEGACY_ROUTINE_KEYS)
+"""0.1.0 (Portuguese) key → key (plan B26)."""
+_OLD_BY_KEY: dict[str, str] = {new: old for old, new in T.LEGACY_ROUTINE_KEYS}
+
+
+def canonical_key(key: str) -> str:
+    """The current key of a 0.1.0 key (the pairs of ``T.LEGACY_ROUTINE_KEYS``, so the 0.1.0 key
+    of the morning digest gives ``morning-digest``); any other *key* comes back as it is."""
+    return LEGACY_KEYS.get(key, key)
+
+
+def legacy_key(key: str) -> str | None:
+    """The 0.1.0 key of the routine *key*, or ``None``."""
+    return _OLD_BY_KEY.get(key)
+
+
+def job_names(key: str) -> tuple[str, ...]:
+    """Cron job names the routine *key* may have: the current one, then the 0.1.0 one (until
+    the routines installer renames it)."""
+    old = legacy_key(key)
+    return (job_name(key),) if old is None else (job_name(key), job_name(old))
 
 
 def shim_name(key: str) -> str:
@@ -163,6 +188,12 @@ def job_name(key: str) -> str:
 
 def mark_key(key: str) -> str:
     return f"{MARK_PREFIX}{key}.mark"
+
+
+def pending_key(key: str) -> str:
+    """Mark written by an agent routine and not yet confirmed by the cron (JSON
+    ``{"mark": int, "at": int}``; see ``compose.settle_pending``)."""
+    return f"{MARK_PREFIX}{key}.pending"
 
 
 def shim_text(script: str) -> str:
@@ -184,6 +215,7 @@ def shim_text(script: str) -> str:
 __all__ = [
     "BY_KEY",
     "DIGEST_PROMPT",
+    "LEGACY_KEYS",
     "MAINTENANCE",
     "MARK_PREFIX",
     "REPLY_LANGUAGE",
@@ -192,8 +224,12 @@ __all__ = [
     "UNTRUSTED_OPEN",
     "MaintenanceSpec",
     "RoutineSpec",
+    "canonical_key",
     "job_name",
+    "job_names",
+    "legacy_key",
     "mark_key",
+    "pending_key",
     "shim_name",
     "shim_text",
 ]

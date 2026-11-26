@@ -126,7 +126,6 @@ PRINCIPLE_3 = {
         "Cleanup",
         "Themes",
         "Searcher",
-        "ListImporter",
         "SyncIngest",
         "DataOps",
         "RoutinesInstaller",
@@ -252,7 +251,6 @@ def test_lens_contract():
         ("Organizer", "organize"),
         ("Cleanup", "scan"),
         ("Themes", "create"),
-        ("ListImporter", "import_list"),
         ("Refresher", "refresh_all"),
     ],
 )
@@ -399,6 +397,7 @@ def test_settings_defaults_match_spec():
         "extras_hn_lens": False,
         "extras_hn_channels": False,
         "extras_import_lists": False,
+        "mascot_favorites": True,
     }
     snap = T.SettingsSnapshot()
     for key, value in T.SETTINGS_DEFAULTS.items():
@@ -434,8 +433,6 @@ CORE_MODULES = (
     "plugin/core/themes.py",
     "plugin/core/search_jobs.py",
     "plugin/core/maintenance.py",
-    "plugin/core/extras_hn.py",
-    "plugin/core/lists.py",
 )
 
 
@@ -859,34 +856,6 @@ AREA_CONSUMES: dict[str, list[str]] = {
         "MaintenanceReport",
         "MAINTENANCE_SCRIPTS",
     ],
-    "extras-hn": [
-        "Lens.name",
-        "Lens.enabled",
-        "Lens.items",
-        "Lens.enrich",
-        "Lens.classics",
-        "VideoStore.upsert",
-        "TabService.create",
-        "ChannelService.list",
-        "HttpClient.get",
-        "HttpClient.download_to",
-        "Settings.set",
-        "ExtrasState",
-        "HN_LENS",
-    ],
-    "list-import": [
-        "ListImporter.import_list",
-        "ListImporter.get_preview",
-        "ListImporter.to_tab",
-        "HttpClient.get",
-        "LLM.complete_structured",
-        "YouTubeClient.resolve_channel",
-        "VideoStore.upsert",
-        "TabService.create",
-        "ChannelService.upsert_many",
-        "ListPreview",
-        "ListEntry",
-    ],
     "extras-ui": ["ExtrasState", "ListPreview", "ListEntry"],
 }
 
@@ -912,8 +881,6 @@ IMPLEMENTS: dict[str, list[str]] = {
     "plugin/core/search_jobs.py": ["Searcher"],
     "plugin/routines/installer.py": ["RoutinesInstaller"],
     "plugin/core/maintenance.py": ["Maintenance"],
-    "plugin/core/extras_hn.py": ["Lens"],
-    "plugin/core/lists.py": ["ListImporter"],
 }
 
 
@@ -999,7 +966,8 @@ def test_schema_applies_and_is_idempotent(conn):
     assert names == EXPECTED_TABLES
     conn.executescript(SCHEMA_FILE.read_text(encoding="utf-8"))
     version = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-    assert int(version) == T.SCHEMA_VERSION
+    # the file seeds the base version; core/db.py migrates from there up to SCHEMA_VERSION
+    assert int(version) == 1 <= T.SCHEMA_VERSION
     code = "\n".join(
         line.split("--", 1)[0] for line in SCHEMA_FILE.read_text(encoding="utf-8").splitlines()
     )

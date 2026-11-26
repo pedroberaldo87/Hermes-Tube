@@ -1016,8 +1016,11 @@ def test_ext_handlers_and_same_feed_everywhere(api: SimpleNamespace) -> None:
         ext_feed.get_feed(device, None, {}, feed=api.engine)
     body = {"video_ids": [api.V["kurzgesagt-new"]], "state": "later"}
     env = ext_feed.post_videos_state(device, body, {}, video_state=api.world.video_state)
-    assert check_op("extPostVideosState", env) == {"changed": 1}
-    assert api.world.changelog.list()[0].actor is T.Actor.user
+    assert check_op("extPostVideosState", env)["changed"] == 1
+    # a browser write: the history says the browser did it (the device id and the undo rules
+    # are covered on the real history in the browser's undo tests)
+    rec = api.world.changelog.get(env["data"]["change_id"])
+    assert rec.actor is T.Actor.extension
     env = ext_feed.post_read(device, {"kind": "all"}, {}, refresher=api.world.refresher)
     assert check_op("extPostRead", env)["changed"] > 0
     assert api.engine.new_counts().total == 0

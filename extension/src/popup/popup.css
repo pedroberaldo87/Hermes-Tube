@@ -689,3 +689,75 @@ ol {
     opacity: 0.35;
   }
 }
+
+/* ------------------------------------------------------------------ "On YouTube" (bar settings) */
+.choices {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.choices legend {
+  padding: 0;
+  margin-bottom: var(--s1);
+}
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 28px;
+  cursor: pointer;
+}
+.choice input {
+  margin: 0;
+  accent-color: var(--fg1);
+}
+.choice input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.choice-check {
+  margin-top: var(--s2);
+}
+.choice-hint {
+  margin-left: 24px;
+}
+.bar-shortcut .link {
+  display: inline;
+}
+
+/* ------------------------------------------------------------------ notices (update, invitation) */
+
+.notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0 var(--s3, 12px) var(--s2);
+  padding: var(--s2) var(--s3, 12px);
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.notice p {
+  margin: 0;
+}
+
+.notice .btn {
+  align-self: flex-start;
+}
+
+.pane-stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.update-page .status {
+  font-size: 13px;
+}
+
+.update-page .error {
+  color: var(--warn);
+  font-size: 13px;
+}

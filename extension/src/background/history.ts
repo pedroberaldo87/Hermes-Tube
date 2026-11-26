@@ -9,6 +9,9 @@
 //   dies with the request in flight, the next one resends the batch: the server is idempotent by `(video_id, watched_at)`.
 // - Network/timeout/401/not-paired failure: stops and keeps everything (retries on the next trigger; no loop).
 // - `invalid` (422) is a bug, not queue material: the batch leaves the outbox for `watch_rejected` (diagnostics) and is not resent.
+// - History starts at pairing (plan A13, decision D1): `sync.watch` is refused while the browser is not paired (nothing is
+//   stored), `pair.unpair` erases the outbox with the rest of `chrome.storage.local`, and an event watched before the
+//   current pairing's `paired_at` (an outbox an older version kept while unpaired) is dropped before a send, never uploaded.
 import type { Envelope, ErrorCode, ExtRouteKey, WatchEvent } from '../../../shared/api-types'
 import { STORAGE_KEYS } from '../../../shared/ext-messages'
 import type { BackgroundModule } from '../lib/background'
@@ -62,6 +65,14 @@ function validate(raw: unknown): WatchEvent | string {
   return { video_id: e.video_id, watched_at: e.watched_at, channel_id: e.channel_id ?? null }
 }
 
+/** `paired_at` (epoch ms) of the current pairing; null = not paired. Non-secret field of `STORAGE_KEYS.connection`. */
+async function pairedAt(): Promise<number | null> {
+  const got = await chrome.storage.local.get(STORAGE_KEYS.connection)
+  const c = got[STORAGE_KEYS.connection] as { paired_at?: unknown; device_id?: unknown } | undefined
+  if (!c || typeof c !== 'object' || typeof c.device_id !== 'string') return null
+  return typeof c.paired_at === 'number' && Number.isFinite(c.paired_at) ? c.paired_at : 0
+}
+
 async function read(): Promise<WatchEvent[]> {
   const got = await chrome.storage.local.get(STORAGE_KEYS.watchOutbox)
   const v = got[STORAGE_KEYS.watchOutbox]
@@ -93,8 +104,20 @@ export function createOutbox(opts: { client: ExtClient; now?: () => number }): O
     await chrome.storage.local.set({ [WATCH_REJECTED_KEY]: [...prev, { at: now(), events: batch, error }].slice(-REJECTED_CAP) })
   }
 
+  /** Drops the events watched before the current pairing (D1: history starts at pairing). */
+  async function dropBeforePairing(): Promise<void> {
+    const since = await pairedAt()
+    if (since === null) return
+    await locked(async () => {
+      const list = await read()
+      const kept = list.filter((e) => e.watched_at * 1000 >= since)
+      if (kept.length !== list.length) await write(kept)
+    })
+  }
+
   async function runFlush(): Promise<FlushResult> {
     const out: FlushResult = { sent: 0, batches: 0, stopped: null }
+    await dropBeforePairing()
     for (;;) {
       const batch = (await read()).slice(0, WATCH_BATCH_MAX)
       if (batch.length === 0) return out
@@ -118,6 +141,8 @@ export function createOutbox(opts: { client: ExtClient; now?: () => number }): O
     async enqueue(raw) {
       const ev = validate(raw)
       if (typeof ev === 'string') return fail('invalid', ev, { details: { field: 'event' } })
+      // D1: nothing is recorded while the browser is not paired
+      if ((await opts.client.status()).state === 'unpaired') return fail('unauthorized', 'not paired: watch history is not recorded', { reason: 'unpaired' })
       return locked(async () => {
         const list = await read()
         const k = keyOf(ev)
@@ -197,7 +222,9 @@ export const history: BackgroundModule = {
   register(ctx) {
     const box = createOutbox({ client: ctx.client, now: ctx.now })
     ctx.router.onEnvelope('sync.watch', async (p, sender) => {
-      const res = await box.enqueue(await withOwner(p, sender))
+      // D1 (V03-F6): while unpaired nothing runs in the page, not even the owner probe; `enqueue` then refuses
+      const unpaired = (await ctx.client.status()).state === 'unpaired'
+      const res = await box.enqueue(unpaired ? p : await withOwner(p, sender))
       if (res.ok && res.data.queued >= WATCH_FLUSH_AT) void box.flush()
       return res
     })

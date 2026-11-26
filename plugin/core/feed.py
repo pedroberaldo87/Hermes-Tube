@@ -69,12 +69,12 @@ import logging
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from tube_pkg.core import dedup, lang
+from tube_pkg.core import background, bounded, dedup, lang
 from tube_pkg.core import types as T
 
 log = logging.getLogger(__name__)
@@ -530,11 +530,17 @@ def _folder_ranks(snap: _Snapshot) -> dict[str, int]:
     seen: set[str] = set()
 
     def walk(parent: str | None) -> None:
-        for fid in snap.children.get(parent, ()):
+        # depth-first with an explicit stack: no recursion limit, however deep the tree
+        stack = [iter(snap.children.get(parent, ()))]
+        while stack:
+            fid = next(stack[-1], None)
+            if fid is None:
+                stack.pop()
+                continue
             if fid not in seen:
                 seen.add(fid)
                 order.append(fid)
-                walk(fid)
+                stack.append(iter(snap.children.get(fid, ())))
 
     walk(None)
     for fid in snap.folder_names:
@@ -634,8 +640,9 @@ class FeedEngine:
         self._pool: ThreadPoolExecutor | None = None
         self._inflight: dict[str, Future[int | None]] = {}
         self._known: OrderedDict[str, int] = OrderedDict()
-        self._dur_retry: dict[str, float] = {}
-        self._short_retry: dict[str, float] = {}
+        # R3DATA (plan B5): one entry per failing video in a weeks-long process; capped
+        self._dur_retry = bounded.RetryMap()
+        self._short_retry = bounded.RetryMap()
 
     # ------------------------------------------------------------------ Short on demand
 
@@ -681,9 +688,32 @@ class FeedEngine:
             rules = T.TabRules.from_dict(rules)
         return self._run(rules, limit, cursor, terms, order)
 
-    def new_counts(self) -> T.NewCounts:
+    def new_counts(
+        self,
+        *,
+        exclude_sources: Sequence[T.ChannelSource] = (),
+        exclude_channels: Collection[str] = (),
+    ) -> T.NewCounts:
+        """New-video counts per tab, folder (recursive) and channel. *exclude_sources*: leave out
+        the videos of channels with these sources; *exclude_channels*: leave out the videos of
+        these channel ids (the Telegram routines skip the demo channels this way)."""
         snap = self._snapshot()
-        everything = self._evaluate(snap, BUILTIN_TABS[T.BUILTIN_TAB_ALL_NEW])
+        skip = frozenset(T.ChannelSource(s) for s in exclude_sources)
+        left_out = frozenset(exclude_channels)
+
+        def keep(items: list[T.FeedItem]) -> list[T.FeedItem]:
+            if not skip and not left_out:
+                return items
+            out = []
+            for item in items:
+                if item.video.channel_id in left_out:
+                    continue
+                ch = snap.channels.get(item.video.channel_id)
+                if ch is None or ch.source not in skip:
+                    out.append(item)
+            return out
+
+        everything = keep(self._evaluate(snap, BUILTIN_TABS[T.BUILTIN_TAB_ALL_NEW]))
         by_channel: dict[str, int] = {}
         for item in everything:
             cid = item.video.channel_id
@@ -701,7 +731,7 @@ class FeedEngine:
         for tab_id, rules in self._all_tab_rules():
             only_new = replace(rules, filters=replace(rules.filters, only_new=True))
             try:
-                by_tab[tab_id] = len(self._evaluate(snap, only_new))
+                by_tab[tab_id] = len(keep(self._evaluate(snap, only_new)))
             except Exception:  # noqa: BLE001 — one bad tab does not bring down the counts
                 log.exception("count of tab %s failed", tab_id)
                 by_tab[tab_id] = 0
@@ -1413,11 +1443,20 @@ class FeedEngine:
         return out
 
     def _fetch_duration(self, video_id: str) -> int | None:
-        """Roda no pool: ``video_details`` → ``VideoStore.set_details``. Nunca levanta."""
+        """Runs in the pool: ``video_details`` → ``VideoStore.set_details``. Never raises.
+
+        A ``background`` task on the feed's database: a code reload does not wait for YouTube's
+        answer and nothing is written after it."""
+        with background.task("feed duration fetch", self.db):
+            return self._fetch_duration_task(video_id)
+
+    def _fetch_duration_task(self, video_id: str) -> int | None:
         try:
             try:
-                details = self.youtube.video_details(video_id)
+                details = background.interruptible(self.youtube.video_details, video_id)
                 duration = details.duration_s
+            except background.Stopped:
+                return None  # code reload: the next generation fetches it again
             except T.TubeError as exc:
                 log.info("video_details(%s) got no answer: %s", video_id, exc.message)
                 duration = None
@@ -1429,6 +1468,8 @@ class FeedEngine:
                     self._dur_retry[video_id] = time.monotonic() + self.details_retry_s
                 return None
             duration = int(duration)
+            if background.stopped():
+                return None  # stopped by a code reload meanwhile: nothing is written
             try:
                 self.video_store.set_details(video_id, duration, None)
             except Exception:  # noqa: BLE001 — stays in the in-memory cache

@@ -157,12 +157,16 @@ function useQueueDrag(list: RefObject<HTMLOListElement | null>, scroller: RefObj
     if (!listEl) return
     e.preventDefault()
     active.current?.()
+    // the grip captures the pointer: every move, the release and a cancel come to it, so the drag listens on the grip
+    // and never on the document (plan A12)
+    const grip = e.currentTarget
     try {
-      e.currentTarget.setPointerCapture?.(e.pointerId)
+      grip.setPointerCapture?.(e.pointerId)
     } catch {
-      // capture is a nicety (keeps the moves coming outside the window); document listeners do the work
+      // no capture (an old host): the moves over the grip still arrive
     }
-    const doc = listEl.ownerDocument
+    // Escape cancels from the dragged row, which takes the focus; the key is never stopped, so it still reaches the app
+    rowButtonOf(listEl, id)?.focus({ preventScroll: true })
     let y = e.clientY
     let drop: number | null = null
     let cancelFrame: (() => void) | null = null
@@ -223,24 +227,23 @@ function useQueueDrag(list: RefObject<HTMLOListElement | null>, scroller: RefObj
     const onUp = () => finish(true)
     const onCancel = () => finish(false)
     const onKey = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key !== 'Escape') return
-      ev.preventDefault()
-      ev.stopPropagation()
-      finish(false)
+      if (ev.key === 'Escape') finish(false)
     }
+    const on = [
+      ['pointermove', onMove],
+      ['pointerup', onUp],
+      ['pointercancel', onCancel],
+      ['lostpointercapture', onCancel]
+    ] as const
     const stop = () => {
-      doc.removeEventListener('pointermove', onMove)
-      doc.removeEventListener('pointerup', onUp)
-      doc.removeEventListener('pointercancel', onCancel)
-      doc.removeEventListener('keydown', onKey, true)
+      for (const [type, fn] of on) grip.removeEventListener(type, fn as EventListener)
+      listEl.removeEventListener('keydown', onKey)
       cancelFrame?.()
       cancelFrame = null
       if (active.current === stop) active.current = null
     }
-    doc.addEventListener('pointermove', onMove)
-    doc.addEventListener('pointerup', onUp)
-    doc.addEventListener('pointercancel', onCancel)
-    doc.addEventListener('keydown', onKey, true)
+    for (const [type, fn] of on) grip.addEventListener(type, fn as EventListener)
+    listEl.addEventListener('keydown', onKey)
     active.current = stop
     setView({ id, drop: null })
   }
@@ -259,8 +262,11 @@ export interface QueuePanelProps {
   now?: number
 }
 
-const rowButtonOf = (list: HTMLElement | null, id: string) =>
-  list?.querySelector<HTMLElement>(`[data-part="watch-next-item"][data-video="${id}"] [data-part="watch-next-row"]`) ?? null
+/** The row of a video id. Ids come from backend rows: escaped (CSS.escape), a quote never breaks the selector. */
+const rowSel = (id: string) =>
+  `[data-part="watch-next-item"][data-video="${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/["\\]/g, '\\$&')}"]`
+
+const rowButtonOf = (list: HTMLElement | null, id: string) => list?.querySelector<HTMLElement>(`${rowSel(id)} [data-part="watch-next-row"]`) ?? null
 
 export function QueuePanel({ queue, t, seq, now }: QueuePanelProps) {
   const overlay = useWatchOverlay()
@@ -292,7 +298,7 @@ export function QueuePanel({ queue, t, seq, now }: QueuePanelProps) {
     const sc = scrollRef.current
     const cur = queue.current
     if (!sc || !cur || sc.scrollHeight <= sc.clientHeight) return
-    const row = sc.querySelector<HTMLElement>(`[data-part="watch-next-item"][data-video="${cur}"]`)
+    const row = sc.querySelector<HTMLElement>(rowSel(cur))
     if (!row) return
     const top = row.offsetTop
     if (top < sc.scrollTop || top + row.offsetHeight > sc.scrollTop + sc.clientHeight) sc.scrollTop = Math.max(0, top - row.offsetHeight)

@@ -178,13 +178,13 @@ def test_routine_env_language_follows_rule(tmp_path: Path) -> None:
 
     db_path = tmp_path / "tube.db"
     open_db(path=str(db_path)).close()
-    env = runner._open_env("bom-dia", make_home(tmp_path / "a", None), db_path)
+    env = runner._open_env("morning-digest", make_home(tmp_path / "a", None), db_path)
     try:
         assert env.lang == "en"
         assert env.t("pt", "en") == "en"
     finally:
         env.db.close()
-    env = runner._open_env("bom-dia", make_home(tmp_path / "b", "pt-br"), db_path)
+    env = runner._open_env("morning-digest", make_home(tmp_path / "b", "pt-br"), db_path)
     try:
         assert env.lang == "pt-BR"
         assert env.t("pt", "en") == "pt"

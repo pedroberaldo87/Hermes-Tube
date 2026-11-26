@@ -12,7 +12,8 @@ import enTheme from '../locales/en/theme.json'
 import ptTheme from '../locales/pt-BR/theme.json'
 import { setPluginContext } from '../lib/ctx'
 import { $dialogStack } from '../lib/dialogs'
-import { interpolate, registerLocales } from '../lib/i18n'
+import { interpolate } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { HOME_TAB_KEY, PENDING_KEY, SETTINGS_PATH, ThemeDialog } from '../dialogs/theme'
 import { absorbProgress, createParams, stepStates, stripHints } from '../dialogs/theme/model'
 import { scenarios } from '../dialogs/theme/preview.scenarios'
@@ -650,18 +651,48 @@ describe('preview', () => {
     expect(primary(v.container)?.hasAttribute('disabled')).toBe(true)
   })
 
-  it('👎 removes the video at once, counts as a signal (reaction down) and has undo', async () => {
+  // plan B17 (R2DSK): this test used to lock in an immediate `POST /videos/state` on 👎. "Nothing is saved until you say
+  // so": the drop stays local, with undo, and the reaction is written only by Save
+  it('👎 removes the video at once on screen, writes nothing yet, and has undo', async () => {
     const { v } = await startJob()
     await finish()
     click(q(q(v.container, `[data-video="${vid(1)}"]`)!, '[data-action="down"]'))
     await flush(10)
     expect(cards(v.container)).not.toContain(vid(1))
-    expect(restTo('POST', '/videos/state').map((c) => c.body)).toEqual([{ video_ids: [vid(1)], reaction: 'down' }])
+    expect(restTo('POST', '/videos/state')).toEqual([])
     expect(lastNotification().message).toBe(en('toast.removed', { title: 'Video 1' }))
     act(() => lastNotification().action!.onClick())
     await flush(10)
     expect(cards(v.container)).toContain(vid(1))
-    expect(restTo('POST', '/videos/state').map((c) => c.body)[1]).toEqual({ video_ids: [vid(1)], reaction: null })
+    expect(restTo('POST', '/videos/state')).toEqual([])
+  })
+
+  it('discard_writes_nothing', async () => {
+    const onClose = vi.fn()
+    const { v } = await startJob('AI agents', { onClose })
+    await finish()
+    const before = calls.length
+    click(q(q(v.container, `[data-video="${vid(1)}"]`)!, '[data-action="down"]'))
+    click(q(q(v.container, `[data-video="${vid(2)}"]`)!, '[data-action="down"]'))
+    await flush(10)
+    click(q(v.container, '[data-part="theme-secondary"]'))
+    await flush(10)
+    expect(onClose).toHaveBeenCalled()
+    expect(restTo('POST', '/videos/state')).toEqual([])
+    expect(calls.slice(before).filter((c) => c.method !== 'GET')).toEqual([])
+    expect(rpcCalls('theme.save')).toEqual([])
+  })
+
+  it('Save writes the 👎 reactions after theme.save', async () => {
+    const { v } = await startJob()
+    await finish()
+    click(q(q(v.container, `[data-video="${vid(2)}"]`)!, '[data-action="down"]'))
+    await flush(10)
+    expect(restTo('POST', '/videos/state')).toEqual([])
+    click(primary(v.container))
+    await flush(15)
+    expect(rpcCalls('theme.save')).toHaveLength(1)
+    expect(restTo('POST', '/videos/state').map((c) => c.body)).toEqual([{ video_ids: [vid(2)], reaction: 'down' }])
   })
 
   it('👎 through the keyboard (D on the focused card)', async () => {
@@ -673,7 +704,7 @@ describe('preview', () => {
     expect(cards(v.container)).not.toContain(vid(1))
   })
 
-  it('a 👎 that fails brings the video back and notifies', async () => {
+  it('a 👎 reaction that fails to write after Save notifies (the tab is still saved)', async () => {
     routes['POST /videos/state'] = () => {
       throw apiError('invalid')
     }
@@ -681,8 +712,10 @@ describe('preview', () => {
     await finish()
     click(q(q(v.container, `[data-video="${vid(1)}"]`)!, '[data-action="down"]'))
     await flush(10)
-    expect(cards(v.container)).toContain(vid(1))
-    expect(lastNotification().message).toBe(en('toast.down_failed', { error: enC('errors.invalid') }))
+    click(primary(v.container))
+    await flush(15)
+    expect(rpcCalls('theme.save')).toHaveLength(1)
+    expect(sdkMock.notifications.map((n) => (n as { message: string }).message)).toContain(en('toast.down_failed', { error: enC('errors.invalid') }))
   })
 
   it('partial preview: strip marked as such, still possible to save', async () => {
@@ -966,6 +999,23 @@ describe('finishing touches', () => {
     act(() => lastNotification().action!.onClick())
     await flush(10)
     expect(q(v.container, `[data-video="${vid(1)}"] [data-part="why"]`)?.getAttribute('data-lines')).toBe('2')
+  })
+
+  it('the 2-line reason comes from the kit prop: nothing looks up the cards to patch them after render (C9)', async () => {
+    const lookups: string[] = []
+    const all = Element.prototype.querySelectorAll
+    const spy = vi.spyOn(Element.prototype, 'querySelectorAll').mockImplementation(function (this: Element, sel: string) {
+      if (sel.includes('data-part="why"')) lookups.push(sel)
+      return all.call(this, sel)
+    } as typeof Element.prototype.querySelectorAll)
+    try {
+      const { v } = await startJob()
+      await finish()
+      expect(qa(v.container, '[data-part="card"][data-video] [data-part="why"][data-lines="2"]')).toHaveLength(6)
+      expect(lookups.filter((s) => !s.includes('[data-lines="2"]'))).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('"Tab name" and the topic field are the SDK Input (app frame), with a linked label', async () => {

@@ -4,11 +4,12 @@
 // or jumps).
 //   move channel     PATCH /channels/{id} {folder_id}       favorite/mute        PATCH /channels/{id}
 //   move folder      PATCH /folders/{id} {parent_id}        mark as read         POST /read + undo through history
+//   ⭐ folder         PATCH /folders/{id} {favorite}
 import { host } from '@hermes/plugin-sdk'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { Channel, Folder, ReadScope } from '../../shared/api-types'
 import { type Translate, errorText } from '../lib/i18n'
-import { invalidateRest, restCall, toApiError } from '../lib/rest'
+import { invalidateRest, restCall, toApiError, updateRestData } from '../lib/rest'
 
 /** How long the toast with "Undo" stays. */
 export const UNDO_MS = 7000
@@ -21,7 +22,7 @@ interface Layer {
 }
 
 export interface Overlay {
-  /** `c:<id>:<field>` / `f:<id>:parent_id` → optimistic value. */
+  /** `c:<id>:<field>` / `f:<id>:parent_id` / `f:<id>:favorite` → optimistic value. */
   fields: Readonly<Record<string, Layer>>
   /** Mark as read in progress: channels zeroed (or everything). */
   readAll: boolean
@@ -30,6 +31,7 @@ export interface Overlay {
 
 const channelKey = (id: string, field: ChannelField) => `c:${id}:${field}`
 const folderKey = (id: string) => `f:${id}:parent_id`
+const folderFavKey = (id: string) => `f:${id}:favorite`
 
 /** Server data + optimistic layer. */
 export function applyOverlay(folders: readonly Folder[], channels: readonly Channel[], overlay: Overlay): { folders: Folder[]; channels: Channel[] } {
@@ -38,7 +40,10 @@ export function applyOverlay(folders: readonly Folder[], channels: readonly Chan
   const out = {
     folders: folders.map((x) => {
       const l = f[folderKey(x.id)]
-      return l ? { ...x, parent_id: l.value as string | null } : x
+      const fav = f[folderFavKey(x.id)]
+      let next = l ? { ...x, parent_id: l.value as string | null } : x
+      if (fav) next = { ...next, favorite: fav.value as boolean }
+      return next
     }),
     channels: channels.map((c) => {
       let next = c
@@ -79,6 +84,15 @@ export interface ChangeSpec<T> {
   after: T
   send: (value: T) => Promise<unknown>
   message: string
+  /** Puts what the server answered into the cache before the layer goes (a failed read afterwards keeps it). */
+  store?: (answer: unknown) => void
+}
+
+/** The folder a write returned, into the folder list on screen. */
+function storeFolder(answer: unknown): void {
+  const folder = answer as Folder | null
+  if (!folder || typeof folder.id !== 'string') return
+  updateRestData('GET /folders', (old) => ({ ...old, items: old.items.map((f) => (f.id === folder.id ? { ...f, ...folder } : f)) }))
 }
 
 export function usePaneActions(t: Translate, tc: Translate) {
@@ -112,7 +126,8 @@ export function usePaneActions(t: Translate, tc: Translate) {
     <T>(spec: ChangeSpec<T>) => {
       const tk = put(spec.key, spec.after)
       spec.send(spec.after).then(
-        async () => {
+        async (answer) => {
+          spec.store?.(answer)
           await refresh()
           settle(spec.key, tk)
           host.notify({
@@ -124,7 +139,8 @@ export function usePaneActions(t: Translate, tc: Translate) {
               onClick: () => {
                 const tu = put(spec.key, spec.before)
                 spec.send(spec.before).then(
-                  async () => {
+                  async (answer) => {
+                    spec.store?.(answer)
                     await refresh()
                     settle(spec.key, tu)
                   },
@@ -166,6 +182,7 @@ export function usePaneActions(t: Translate, tc: Translate) {
         before: f.parent_id,
         after: parentId,
         send: (v) => restCall('PATCH /folders/{id}', { path: { id: f.id }, body: { parent_id: v } }),
+        store: storeFolder,
         message
       }),
     [change]
@@ -178,6 +195,20 @@ export function usePaneActions(t: Translate, tc: Translate) {
         before: c[field],
         after: value,
         send: (v) => restCall('PATCH /channels/{id}', { path: { id: c.id }, body: { [field]: v } }),
+        message
+      }),
+    [change]
+  )
+
+  /** ⭐ on a folder (absent on an older plugin = not a favorite). */
+  const setFolderFavorite = useCallback(
+    (f: Folder, value: boolean, message: string) =>
+      change<boolean>({
+        key: folderFavKey(f.id),
+        before: f.favorite === true,
+        after: value,
+        send: (v) => restCall('PATCH /folders/{id}', { path: { id: f.id }, body: { favorite: v } }),
+        store: storeFolder,
         message
       }),
     [change]
@@ -244,5 +275,5 @@ export function usePaneActions(t: Translate, tc: Translate) {
     return { fields, readAll: all.includes('all'), read }
   }, [fields, reads])
 
-  return { overlay, moveChannel, moveFolder, setFlag, markRead }
+  return { overlay, moveChannel, moveFolder, setFlag, setFolderFavorite, markRead }
 }

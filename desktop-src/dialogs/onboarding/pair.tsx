@@ -1,6 +1,7 @@
 // Path 1 — connect the extension. First "Set up the extension" (setup.tsx: Hermes copies the bundled extension
-// and opens Chrome; the screen lists the gestures Chrome still needs). Then `callRpc('pair.start')` (falls back to POST /pair/start without RPC) →
-// big code with countdown and copy; numbered step by step; live wait (GET /devices every 2 s with the
+// and opens Chrome; the screen lists the gestures Chrome still needs). The extension connects by itself (its invitation);
+// the code is folded behind "Connect another way". `callRpc('pair.start')` (falls back to POST /pair/start without RPC) →
+// code with countdown and copy; numbered step by step; live wait (GET /devices every 2 s with the
 // window visible) until the new device shows up; then follows the first sync until the channels arrive (the
 // total grew) or the extension delivered a read (`ext_last_sync_at` in GET /status moved past the one known
 // when the code was generated — a re-pairing that brings no new channel) and closes by itself. Expired code → another with one click. The code only lives in screen state:
@@ -24,10 +25,13 @@ import {
 import { useT } from '../../lib/i18n'
 import { invalidateRest, useRest } from '../../lib/rest'
 import { callRpc } from '../../lib/rpc'
+import { useGatewayPlace } from '../../lib/status'
 import { cx } from '../../lib/style'
 import { LIVE_POLL_MS, type PairErrorKind, SYNC_PATIENCE_MS, findNewDevice, pairErrorKind } from './model'
+import { NetworkChoice } from './network'
 import { AutoClose, usePlural, useWindowVisible } from './parts'
-import { ExtensionSetup } from './setup'
+import { RemotePairSide } from './remote'
+import { ExtensionSetup, type Gesture } from './setup'
 
 export type PairPhase = 'starting' | 'waiting' | 'expired' | 'syncing' | 'done' | 'error'
 
@@ -53,6 +57,10 @@ export interface PairState {
   error?: PairErrorKind
   /** Preview/tests only: the setup part starts as if "Set up the extension" had already answered. */
   setup?: ExtensionSetupResult
+  /** Preview only: with `setup`, the browser gesture in progress. */
+  setupGesture?: Gesture
+  /** Preview only: the setup part after its first click (the steps shown, nothing written yet). */
+  setupShown?: boolean
 }
 
 /** `ext_last_sync_at` of the status: `undefined` when the backend does not send the field. */
@@ -81,9 +89,15 @@ export interface PairPanelProps {
   onPhase?: (phase: PairPhase) => void
   /** Shown under the setup part (the connected browsers); after everything once the browser paired. */
   aside?: ReactNode
+  /** The window talks to a Hermes on another computer: the way for another computer (./remote.tsx) instead of the
+   * setup part, and the code shown at once (no invitation reaches that browser). */
+  remote?: boolean
 }
 
-export function PairPanel({ seed, onFinish, onDirty, onPhase, aside }: PairPanelProps) {
+export function PairPanel({ seed, onFinish, onDirty, onPhase, aside, remote: remoteProp = false }: PairPanelProps) {
+  // also read here: a switch of gateway that re-renders only this panel still swaps the way
+  const place = useGatewayPlace()
+  const remote = remoteProp || (place.known && place.remote)
   const t = useT('onboarding')
   const tc = useT()
   const locale = useLocale()
@@ -91,6 +105,8 @@ export function PairPanel({ seed, onFinish, onDirty, onPhase, aside }: PairPanel
   const visible = useWindowVisible()
   const [state, setState] = useState<PairState>(seed ?? { phase: 'starting' })
   const [slow, setSlow] = useState(false)
+  // the setup part is on its code step (after the browser opened): the code is highlighted
+  const [codeTurn, setCodeTurn] = useState(false)
   const { phase } = state
   const waiting = phase === 'waiting' || phase === 'expired'
   const syncing = phase === 'syncing'
@@ -223,7 +239,7 @@ export function PairPanel({ seed, onFinish, onDirty, onPhase, aside }: PairPanel
       label: `${n(1)} ${t('pair.step_open')}`,
       status: connected ? 'done' : phase === 'waiting' ? 'running' : 'waiting',
       // connected: the device name is already in the success message just above (nothing repeated)
-      detail: connected ? undefined : t('pair.step_open_detail')
+      detail: connected ? undefined : remote ? t('pair.step_open_detail_remote') : t('pair.step_open_detail')
     },
     {
       id: 'read',
@@ -248,8 +264,19 @@ export function PairPanel({ seed, onFinish, onDirty, onPhase, aside }: PairPanel
     <div data-part="pair" data-phase={phase} data-columns={columns} className={cx('obpair')}>
       {connected ? null : (
         <div data-part="pair-side" className={cx('obpair-side')}>
-          {/* first the extension itself ("Set up the extension") */}
-          <ExtensionSetup connected={connected} seedResult={seed?.setup} />
+          {/* first the extension itself ("Set up the extension"; for another computer, the network and the download) */}
+          {remote ? (
+            <RemotePairSide />
+          ) : (
+            <ExtensionSetup
+              connected={connected}
+              seedResult={seed?.setup}
+              seedGesture={seed?.setupGesture}
+              seedShown={seed?.setupShown}
+              onDone={onFinish}
+              onCodeStep={setCodeTurn}
+            />
+          )}
           {aside}
         </div>
       )}
@@ -268,26 +295,60 @@ export function PairPanel({ seed, onFinish, onDirty, onPhase, aside }: PairPanel
 
         {phase === 'starting' ? <PairingCodeSkeleton /> : null}
 
-        {(phase === 'waiting' || phase === 'expired') && state.code && state.expiresAt !== undefined ? (
-          <Stack gap={3} align="center">
-            <PairingCode
-              key={`${state.code}:${state.expiresAt}`}
-              code={state.code}
-              expiresAt={state.expiresAt}
-              onRegenerate={start}
-              label={t('pair.code_label')}
-            />
-            <div className={cx('t-label')} role="status" aria-live="polite" data-part="pair-live">
-              {phase === 'waiting' ? (
-                <Stack direction="row" gap={2} align="center">
-                  <Codicon name="loading" size={12} spinning />
-                  <span>{t('pair.waiting')}</span>
-                </Stack>
-              ) : (
-                t('pair.expired_hint')
-              )}
+        {waiting ? (
+          <div className={cx('t-label')} role="status" aria-live="polite" data-part="pair-live">
+            <Stack direction="row" gap={2} align="center">
+              <Codicon name="loading" size={12} spinning />
+              <span>{t('pair.waiting')}</span>
+            </Stack>
+          </div>
+        ) : null}
+
+        {remote && (phase === 'waiting' || phase === 'expired') && state.code && state.expiresAt !== undefined ? (
+          <div data-part="pair-code" data-highlight="false" className={cx('obcode')}>
+            {/* no line of its own over the code: step 1 right under it says to type an address and this code */}
+            <Stack gap={3} align="center">
+              <PairingCode
+                key={`${state.code}:${state.expiresAt}`}
+                code={state.code}
+                expiresAt={state.expiresAt}
+                onRegenerate={start}
+                label={t('pair.code_label')}
+              />
+              {phase === 'expired' ? (
+                <p className={cx('t-label')} data-part="pair-expired">
+                  {t('pair.expired_hint')}
+                </p>
+              ) : null}
+            </Stack>
+          </div>
+        ) : null}
+
+        {!remote && (phase === 'waiting' || phase === 'expired') && state.code && state.expiresAt !== undefined ? (
+          <details data-part="pair-other-way" className={cx('t-body obmanual')}>
+            <summary data-part="pair-other-way-toggle" className={cx('t-label')}>
+              <Codicon name="chevron-right" size={12} className={cx('obmanual-caret')} />
+              <span>{t('pair.other_way')}</span>
+            </summary>
+            <div data-part="pair-code" data-highlight={codeTurn && phase === 'waiting' ? 'true' : 'false'} className={cx('obcode')}>
+              <Stack gap={3} align="center">
+                <p className={cx('t-label')}>{t('pair.other_way_desc')}</p>
+                <PairingCode
+                  key={`${state.code}:${state.expiresAt}`}
+                  code={state.code}
+                  expiresAt={state.expiresAt}
+                  onRegenerate={start}
+                  label={t('pair.code_label')}
+                />
+                {phase === 'expired' ? (
+                  <p className={cx('t-label')} data-part="pair-expired">
+                    {t('pair.expired_hint')}
+                  </p>
+                ) : null}
+                <NetworkChoice download />
+              </Stack>
             </div>
-          </Stack>
+          </details>
         ) : null}
 
         {connected ? (

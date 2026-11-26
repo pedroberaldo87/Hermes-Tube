@@ -26,7 +26,8 @@
     "ignored": {
       "title": "Not watched",
       "rule": "8 or more videos in the last 90 days, none of them watched.",
-      "needs_history": "Needs the watch history from the browser extension to find these."
+      "needs_history": "Needs the watch history from the browser extension to find these.",
+      "needs_history_paired": "A browser is paired, but no watch history has arrived yet. The extension records the videos you watch on YouTube from now on, and this group fills in as that history builds up."
     },
     "off_profile": {
       "title": "Off your profile",
@@ -64,12 +65,13 @@
     "effect_other": "The browser extension will cancel {count} subscriptions on YouTube, in your browser, one at a time.",
     "effect_resubscribe": "You can resubscribe for {days} days from Ex-subscriptions.",
     "effect_undo": "Until it runs, you can undo it in the queue.",
-    "effect_offline": "The extension is offline: it stays in the queue until your browser opens.",
+    "effect_offline": "The extension is offline: it stays in the queue until your browser is open and you click Run now.",
     "confirm_one": "Cancel {count} subscription",
     "confirm_other": "Cancel {count} subscriptions",
     "more": "+{count} more",
     "refused": "Approval refused: only a click here, in Hermes Desktop, approves a cancellation.",
     "failed": "Couldn't queue it: {error}",
+    "timeout": "Hermes took too long to answer. The request may have gone through: check the queue before trying again.",
     "show_all": "See all {count}",
     "show_less": "Show less",
     "list_label": "Channels to cancel"
@@ -95,8 +97,8 @@
       "resubscribe": "resubscribe"
     },
     "status": {
-      "approved": "approved · waiting for the extension",
-      "approved_offline": "approved · waits until your browser opens",
+      "approved": "approved · click Run now in the extension",
+      "approved_offline": "approved · open your browser and click Run now in the extension",
       "running": "in progress in your browser",
       "done": "done {when}",
       "failed": "failed: {reason}",
@@ -105,6 +107,22 @@
     "note": {
       "not_subscribed": "Already unsubscribed on YouTube; nothing was clicked.",
       "already_subscribed": "Already subscribed on YouTube; nothing was clicked."
+    },
+    "reason": {
+      "not_subscribed": "the channel was already unsubscribed on YouTube",
+      "already_subscribed": "the channel was already subscribed on YouTube",
+      "button_not_found": "the subscribe button didn't show up on the channel page",
+      "confirm_not_found": "YouTube's confirmation didn't show up",
+      "state_unchanged": "the button didn't change after the click; the next sync will check",
+      "wrong_channel": "the page that opened wasn't this channel; nothing was clicked",
+      "logged_out": "signed out of YouTube",
+      "challenge": "YouTube asked for a verification",
+      "timeout": "YouTube took too long to respond",
+      "stopped": "stopped by you before the click",
+      "interrupted": "the extension was interrupted midway; nothing is retried on its own",
+      "tab_closed": "the tab was closed before the end",
+      "invalid_item": "invalid item; nothing was done",
+      "page_error": "the YouTube page looked different than expected"
     }
   },
   "ex": {
@@ -159,5 +177,8 @@
     "keep_failed": "Couldn't remove the suggestion: {error}",
     "scan_done": "Scan finished",
     "scan_unavailable": "Scanning needs Hermes' AI from the Desktop backend."
+  },
+  "run_now": {
+    "effect": "Then click Run now in the HermesTube extension's popup: one click releases the current queue (up to 100 items, for 2 hours)."
   }
 }

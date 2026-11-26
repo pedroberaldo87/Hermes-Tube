@@ -3,6 +3,7 @@
 import { Button, useValue } from '@hermes/plugin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Stack, formatNumber, useLocale } from '../../components'
+import { maybePluginContext } from '../../lib/ctx'
 import { useT } from '../../lib/i18n'
 import { $windowVisible } from '../../lib/status'
 import { cx } from '../../lib/style'
@@ -43,8 +44,7 @@ export function AutoClose({ onDone }: { onDone: () => void }) {
 
   useEffect(() => {
     if (stayed) return undefined
-    const id = setInterval(() => setLeft((l) => Math.max(0, l - 1)), 1000)
-    return () => clearInterval(id)
+    return maybePluginContext()?.setInterval(() => setLeft((l) => Math.max(0, l - 1)), 1000)
   }, [stayed])
 
   useEffect(() => {

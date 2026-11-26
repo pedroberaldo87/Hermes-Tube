@@ -239,6 +239,15 @@
         "partial"
       ]
     },
+    "BarPosition": {
+      "description": "Where the HermesTube bar goes on youtube.com (`BrowserPrefs.bar_position`).",
+      "type": "string",
+      "enum": [
+        "left",
+        "right",
+        "off"
+      ]
+    },
     "Actor": {
       "type": "string",
       "enum": [
@@ -255,9 +264,7 @@
         "organize",
         "cleanup_reasons",
         "theme_expand",
-        "theme_curate",
-        "list_extract",
-        "digest"
+        "theme_curate"
       ]
     },
     "BatchOp": {
@@ -319,7 +326,8 @@
         "cleanup_resubscribe",
         "theme_save",
         "demo_load",
-        "data_import"
+        "data_import",
+        "playlist_add"
       ]
     },
     "Channel": {
@@ -628,6 +636,10 @@
         },
         "sort": {
           "type": "integer"
+        },
+        "favorite": {
+          "type": "boolean",
+          "description": "⭐ folder (schema 3). Always sent by this version; absent (older plugin) = `false`."
         }
       },
       "required": [
@@ -1422,6 +1434,14 @@
             "string",
             "null"
           ]
+        },
+        "favorite": {
+          "type": "boolean",
+          "description": "⭐ folder. Absent from an older plugin = `false`."
+        },
+        "sort": {
+          "type": "integer",
+          "description": "Order among the sibling folders (`Folder.sort`). Absent from an older plugin = keep the order of the list."
         }
       },
       "required": [
@@ -1601,6 +1621,46 @@
         "partial"
       ]
     },
+    "BrowserPrefs": {
+      "type": "object",
+      "description": "Preferences of the HermesTube bar and home in the browser. One record per profile, kept in `meta` (`META_BROWSER_PREFS`) and written by the Desktop (`PATCH /prefs/browser`) or by the extension (`PATCH /ext/prefs`). What only one browser should remember (block collapsed, dock open, folders open in the tree) stays in `chrome.storage.local`.",
+      "properties": {
+        "bar_position": {
+          "$ref": "#/$defs/BarPosition",
+          "description": "`left` = inside YouTube's left menu (default); `right` = own dock on the right edge; `off` = nothing is injected."
+        },
+        "only_favorites": {
+          "type": "boolean",
+          "description": "The bar shows only the ⭐ folders (with everything in them) and the Favorites tab."
+        },
+        "home_enabled": {
+          "type": "boolean",
+          "description": "The extension's own home page is on (next round; stored already)."
+        },
+        "home_replaces_youtube": {
+          "type": "boolean",
+          "description": "Opening youtube.com/ goes to the extension's home page (next round; stored already)."
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Server time of the last write; `null` = never written (defaults)."
+        }
+      },
+      "required": [
+        "bar_position",
+        "only_favorites",
+        "home_enabled",
+        "home_replaces_youtube",
+        "updated_at"
+      ]
+    },
     "ExtState": {
       "type": "object",
       "description": "Body of `GET /ext/state` (read by the extension every 30 s while paired).",
@@ -1666,6 +1726,21 @@
         },
         "server_time": {
           "$ref": "#/$defs/Timestamp"
+        },
+        "prefs": {
+          "$ref": "#/$defs/BrowserPrefs",
+          "description": "Browser preferences (the same ones as `GET /ext/prefs`). Absent from an older plugin = `BrowserPrefs()` defaults."
+        },
+        "favorites_new_total": {
+          "type": "integer",
+          "description": "New videos counted once each in the union of the channels inside the ⭐ folders (with their subfolders) and the ⭐ channels, by the same rules as `new_total`: the bar's top count with \"Only favorites\" on. Absent from an older plugin."
+        },
+        "extension_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Version of the extension shipped in this plugin (`N.N.N`): an extension that runs an older one offers to update itself. `null` without a bundled extension; absent from an older plugin."
         }
       },
       "required": [
@@ -2841,6 +2916,20 @@
             "null"
           ],
           "description": "`chrome-extension://<id>` pinned at pairing when the request carried `Origin`."
+        },
+        "ext_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Last extension version (`manifest.json` `version`, `N.N.N`) the browser reported in `GET /ext/state?v=`. `GET /devices` always sends it, `null` when the browser never told (an older extension does not send `v`)."
+        },
+        "ext_build": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Build stamp (64 lowercase hex: the hash of the built extension files its service worker was loaded from) the browser reported with its version in `GET /ext/state?b=`. `GET /devices` always sends it, `null` when the browser never told (an extension older than the stamp)."
         }
       },
       "required": [
@@ -3064,12 +3153,19 @@
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "description": "Always empty from the daily cron: refreshing a topic needs the extension's search."
         },
         "jobs_purged": {
           "type": "integer"
         },
         "search_jobs_purged": {
+          "type": "integer"
+        },
+        "changes_pruned": {
+          "type": "integer"
+        },
+        "themes_expired": {
           "type": "integer"
         }
       },
@@ -3077,7 +3173,9 @@
         "ex_to_ignored",
         "themes_refreshed",
         "jobs_purged",
-        "search_jobs_purged"
+        "search_jobs_purged",
+        "changes_pruned",
+        "themes_expired"
       ]
     },
     "SettingsSnapshot": {
@@ -3109,6 +3207,10 @@
         },
         "extras_import_lists": {
           "type": "boolean"
+        },
+        "mascot_favorites": {
+          "type": "boolean",
+          "description": "The mascot's note about new videos from ⭐ channels (passed on in `GET /status`)."
         }
       },
       "required": [
@@ -3120,7 +3222,8 @@
         "extras_honest_thumbnails",
         "extras_hn_lens",
         "extras_hn_channels",
-        "extras_import_lists"
+        "extras_import_lists",
+        "mascot_favorites"
       ]
     },
     "UndoData": {

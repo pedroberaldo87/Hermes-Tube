@@ -5,7 +5,9 @@
 // % Shorts and watched counts are illustrative (deterministic by index).
 import type { Channel, ChannelRow, Device, Folder, StatusResponse, Tag } from '../../../shared/api-types'
 import type { Scenario } from '../../components'
+import type { BackupFile } from './backup'
 import { ManagePage, ManageView } from './index'
+import { ImportDialog } from './MoreMenu'
 
 const WIDTHS = [420, 900, 1440]
 const NOW_S = Math.floor(Date.now() / 1000)
@@ -57,26 +59,26 @@ const SEEDS: Seed[] = [
   ['UCbu2SsF-Or3Rsn3NxqODImw', 'GameSpot', '@gamespot', '2q8-YlqtAs3pWHamRcooAOvt_M88afnTwo7DYwqvHV9OSGlf2pBa5h3QJGeHrBkBidUjaL0mpA=s176-c-k-c0x00ffffff-no-rj', 'games', false],
   // synthetic: a very long name (no photo: placeholder on purpose), followed without subscribing, muted, former subscription
   ['UCstanford_online_lectures_x', 'Stanford Online — Computer Science Lectures, Seminars and Courses', '@stanfordonline', null, 'ai', false],
-  ['UCfollowed_only_channel_xxxx', 'Física e Afins com a Professora Ana Beatriz', '@fisicaeafins', null, 'science', false],
-  ['UCmuted_reaction_channel_xxx', 'Reações ao Vivo (silenciado)', '@reacoesaovivo', null, null, false],
-  ['UCformer_subscription_xxxxxx', 'Canal Antigo de Unboxing', '@unboxingantigo', null, 'tech', false]
+  ['UCfollowed_only_channel_xxxx', 'Physics and Friends with Professor Ana Beatriz', '@fisicaeafins', null, 'science', false],
+  ['UCmuted_reaction_channel_xxx', 'Live Reactions (muted)', '@reacoesaovivo', null, null, false],
+  ['UCformer_subscription_xxxxxx', 'Old Unboxing Channel', '@unboxingantigo', null, 'tech', false]
 ]
 
 const FOLDERS: Folder[] = [
-  { id: 'f_tech', name: 'Tecnologia', parent_id: null, color: null, sort: 0 },
-  { id: 'f_ai', name: 'Inteligência artificial', parent_id: 'f_tech', color: null, sort: 0 },
-  { id: 'f_science', name: 'Ciência', parent_id: null, color: null, sort: 1 },
-  { id: 'f_cooking', name: 'Culinária', parent_id: null, color: null, sort: 2 },
-  { id: 'f_music', name: 'Música', parent_id: null, color: null, sort: 3 },
-  { id: 'f_news', name: 'Notícias', parent_id: null, color: null, sort: 4 },
+  { id: 'f_tech', name: 'Technology', parent_id: null, color: null, sort: 0 },
+  { id: 'f_ai', name: 'Artificial intelligence', parent_id: 'f_tech', color: null, sort: 0 },
+  { id: 'f_science', name: 'Science', parent_id: null, color: null, sort: 1 },
+  { id: 'f_cooking', name: 'Cooking', parent_id: null, color: null, sort: 2 },
+  { id: 'f_music', name: 'Music', parent_id: null, color: null, sort: 3 },
+  { id: 'f_news', name: 'News', parent_id: null, color: null, sort: 4 },
   { id: 'f_games', name: 'Games', parent_id: null, color: null, sort: 5 }
 ]
 
 const TAGS: Tag[] = [
   { id: 't_long', name: 'longform', color: null },
   { id: 't_review', name: 'review', color: null },
-  { id: 't_live', name: 'ao vivo', color: null },
-  { id: 't_weekend', name: 'fim de semana', color: null }
+  { id: 't_live', name: 'live', color: null },
+  { id: 't_weekend', name: 'weekend', color: null }
 ]
 
 /** Tags by position (deterministic). */
@@ -142,7 +144,23 @@ const BASE = {
   'GET /folders': { items: FOLDERS },
   'GET /tags': { items: TAGS },
   'GET /status': status(),
-  'GET /devices': { items: [PAIRED] }
+  'GET /devices': { items: [PAIRED] },
+  'GET /demo': { loaded: false },
+  // the live pulse (lib/live) and the "More" menu (history, backup)
+  'GET /changes': { items: [] },
+  'GET /export': { schema_version: 3, channels: [], folders: [], tags: [], tabs: [] },
+  'PATCH /folders/{id}': (req: { params: Record<string, string>; body: unknown }) => ({ ...FOLDERS.find((f) => f.id === req.params.id), ...(req.body as object) })
+}
+
+/** ⭐ folders: Science and Music lead the list, each keeping the order set inside its group. */
+const FAV_FOLDERS: Folder[] = FOLDERS.map((f) => (f.id === 'f_science' || f.id === 'f_music' ? { ...f, favorite: true } : f))
+
+/** A backup file as the import dialog receives it (already read and checked). */
+const BACKUP: BackupFile = {
+  name: 'hermestube-backup-2026-11-12.json',
+  size: 184_320,
+  data: { schema_version: 3 },
+  counts: { channels: 212, folders: 9, tags: 4, tabs: 6 }
 }
 
 /** 2000 rows: the 44 real ones (with photos) + synthetic ones without photos (placeholder on purpose), folders in rotation. */
@@ -152,7 +170,7 @@ const MANY: ChannelRow[] = Array.from({ length: 2000 }, (_, i) => {
   const n = String(i).padStart(4, '0')
   return {
     ...src,
-    channel: { ...src.channel, id: `UCsynthetic_${n}_xxxxxxxxx`, title: `${src.channel.title} ${n}`, thumb: null, handle: `@canal${n}`, folder_id: FOLDERS[i % FOLDERS.length].id }
+    channel: { ...src.channel, id: `UCsynthetic_${n}_xxxxxxxxx`, title: `${src.channel.title} ${n}`, thumb: null, handle: `@channel${n}`, folder_id: FOLDERS[i % FOLDERS.length].id }
   }
 })
 
@@ -242,6 +260,24 @@ export const scenarios: Scenario[] = [
     render: () => <ManagePage />
   },
   {
+    id: 'manage-ext-outdated',
+    title: 'Manage · the browser runs an older extension: the update strip above the tab (amber, solid button)',
+    widths: WIDTHS,
+    rest: {
+      ...BASE,
+      'GET /devices': { items: [{ ...PAIRED, name: 'Chrome — macOS', ext_version: '0.1.0' }] },
+      'GET /extension/setup': {
+        state: 'installed',
+        path: '/home-folder/someone/HermesTube Extension',
+        bundled_version: '0.2.0',
+        installed_version: '0.1.0',
+        platform: 'macos',
+        browsers: [{ key: 'chrome', name: 'Google Chrome', extensions_url: 'chrome://extensions/', sandbox: null, app_id: null, folder_visible: true }]
+      }
+    },
+    render: () => <ManagePage />
+  },
+  {
     id: 'manage-disconnected',
     title: 'Manage · extension disconnected (kit strip)',
     widths: WIDTHS,
@@ -253,6 +289,62 @@ export const scenarios: Scenario[] = [
     title: 'Manage · no browser ever paired (connect strip)',
     widths: WIDTHS,
     rest: { ...BASE, 'GET /status': status({ devices_online: 0 }), 'GET /devices': { items: [] } },
+    render: () => <ManagePage />
+  },
+  {
+    id: 'manage-demo',
+    title: 'Manage · demo loaded (notice with "Clear the demo")',
+    widths: WIDTHS,
+    rest: { ...BASE, 'GET /demo': { loaded: true }, 'POST /demo/clear': { channels: 38, folders: 5, tags: 0, tabs: 1, videos: 0, skipped: 0, warnings: [] } },
+    render: () => <ManagePage />
+  },
+  {
+    id: 'manage-favorite-folders',
+    title: 'Manage · ⭐ folders first among their siblings',
+    widths: WIDTHS,
+    rest: { ...BASE, 'GET /folders': { items: FAV_FOLDERS } },
+    render: () => <ManagePage />
+  },
+  {
+    id: 'manage-import-confirm',
+    title: 'Manage · import a backup: what happens, before anything is sent',
+    widths: [360, 900],
+    rest: BASE,
+    render: () => <ImportDialog backup={BACKUP} onClose={() => undefined} />
+  },
+  {
+    id: 'manage-import-done',
+    title: 'Manage · import a backup: what came in',
+    widths: [360, 900],
+    rest: BASE,
+    render: () => (
+      <ImportDialog
+        backup={BACKUP}
+        onClose={() => undefined}
+        initial={{ kind: 'done', report: { channels: 212, folders: 9, tags: 4, tabs: 6, videos: 1840, skipped: 3, warnings: ['2 tabs already existed and were kept'] } }}
+      />
+    )
+  },
+  {
+    id: 'manage-import-failed',
+    title: 'Manage · import a backup: refused, with the reason',
+    widths: [360, 900],
+    rest: BASE,
+    render: () => (
+      <ImportDialog backup={BACKUP} onClose={() => undefined} initial={{ kind: 'failed', message: "Couldn't import the backup: Some of the information is invalid." }} />
+    )
+  },
+  {
+    id: 'manage-demo-not-paired',
+    title: 'Manage · demo loaded and no browser paired (two notices stacked)',
+    widths: [300, 360, 900],
+    rest: {
+      ...BASE,
+      'GET /status': status({ devices_online: 0 }),
+      'GET /devices': { items: [] },
+      'GET /demo': { loaded: true },
+      'POST /demo/clear': { channels: 38, folders: 5, tags: 0, tabs: 1, videos: 0, skipped: 0, warnings: [] }
+    },
     render: () => <ManagePage />
   }
 ]

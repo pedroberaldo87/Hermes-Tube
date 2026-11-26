@@ -15,6 +15,8 @@ export interface SidebarData {
   tabs: TabEntry[]
   folders: FolderCount[]
   refreshing: boolean
+  /** distinct new videos in the favorite folders and channels, counted by Hermes (absent from an older plugin) */
+  favoritesTotal?: number
 }
 
 export interface FolderNode {
@@ -60,9 +62,62 @@ export function normalizeState(raw: ExtState | null | undefined): SidebarData {
     const r = f as Record<string, unknown>
     const id = str(r.folder_id)
     if (!id) continue
-    folders.push({ folder_id: id, name: str(r.name) ?? '', count: nonNeg(r.count), parent_id: str(r.parent_id) })
+    // `favorite` is absent from an older plugin: not a favorite (kept only when true)
+    const folder: FolderCount = { folder_id: id, name: str(r.name) ?? '', count: nonNeg(r.count), parent_id: str(r.parent_id) }
+    if (r.favorite === true) folder.favorite = true
+    folders.push(folder)
   }
-  return { total: nonNeg(s.new_total), tabs, folders, refreshing: s.refresh_running === true }
+  const data: SidebarData = { total: nonNeg(s.new_total), tabs, folders, refreshing: s.refresh_running === true }
+  // kept only when it is a real count (an older plugin does not send it; a broken value means the same)
+  const fav = s.favorites_new_total
+  if (typeof fav === 'number' && Number.isFinite(fav) && fav >= 0) data.favoritesTotal = Math.floor(fav)
+  return data
+}
+
+/** Fixed id of the built-in Favorites tab (channels marked with a star). */
+export const FAVORITES_TAB = 'favorites'
+
+export interface FavoritesView {
+  data: SidebarData
+  /** only favorites is on and there is no favorite folder to show */
+  empty: boolean
+}
+
+/**
+ * "Only favorites": the favorite folders with everything inside them, plus the Favorites tab; the rest leaves the bar.
+ * A favorite folder whose parent is not shown becomes a root. The header total is Hermes's own count of distinct new
+ * videos in the favorite folders and channels (`ExtState.favorites_new_total`), so a starred channel inside a starred
+ * folder counts once. A plugin that does not send it yet gets the bar's own sum: the Favorites tab plus the shown
+ * roots (a folder count already includes its subfolders), which counts such a channel twice. Never more than all new.
+ */
+export function favoritesView(data: SidebarData, on: boolean): FavoritesView {
+  if (!on) return { data, empty: false }
+  const byId = new Map(data.folders.map((f) => [f.folder_id, f]))
+  const shown = new Set<string>()
+  const insideFavorite = (f: FolderCount): boolean => {
+    const seen = new Set<string>()
+    for (let cur: FolderCount | undefined = f; cur && !seen.has(cur.folder_id); cur = cur.parent_id ? byId.get(cur.parent_id) : undefined) {
+      if (cur.favorite === true) return true
+      seen.add(cur.folder_id)
+    }
+    return false
+  }
+  for (const f of data.folders) if (insideFavorite(f)) shown.add(f.folder_id)
+  const folders = data.folders.filter((f) => shown.has(f.folder_id)).map((f) => (f.parent_id && shown.has(f.parent_id) ? f : { ...f, parent_id: null }))
+  const tabs = data.tabs.filter((tab) => tab.id === FAVORITES_TAB)
+  const sum = data.favoritesTotal ?? tabs.reduce((a, tab) => a + tab.count, 0) + buildFolderTree(folders).reduce((a, root) => a + root.count, 0)
+  return { data: { ...data, tabs, folders, total: Math.min(data.total, sum) }, empty: folders.length === 0 }
+}
+
+/** Built-in tabs (fixed ids): the database keeps a fixed name, the bar shows them in the current language, as the
+ *  Desktop does. Text keys of the `sidebar` namespace. */
+export const BUILTIN_TAB_KEYS: Readonly<Record<string, string>> = { 'all-new': 'tab_all_new', favorites: 'tab_favorites' }
+
+/** The data with the built-in tabs named in the current language (`tr` = the `sidebar` namespace). */
+export function withTabLabels(data: SidebarData, tr: (key: string) => string): SidebarData {
+  const keyOfTab = (id: string) => (Object.prototype.hasOwnProperty.call(BUILTIN_TAB_KEYS, id) ? BUILTIN_TAB_KEYS[id] : null)
+  if (!data.tabs.some((tab) => keyOfTab(tab.id))) return data
+  return { ...data, tabs: data.tabs.map((tab) => (keyOfTab(tab.id) ? { ...tab, name: tr(keyOfTab(tab.id)!) } : tab)) }
 }
 
 /** Tree by `parent_id`. Missing parent → root; cycle → broken at the root; repeated id → the first. */

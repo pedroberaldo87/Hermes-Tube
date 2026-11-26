@@ -279,7 +279,9 @@ def test_wiring_graph_builds_the_real_cleanup(wire: Any, rdb: Any) -> None:
 
 def test_module_hygiene() -> None:
     """No ``os.environ``, threads, ``from plugin.`` nor imports of another module's ``core/``."""
-    own = {"types", "prompts", "cleanup", "lang"}  # lang: the single language rule, stateless
+    # lang: the single language rule, stateless; background: the code-reload stop signal
+    # (standard library only), so a stopped scan is not taken for an AI failure
+    own = {"types", "prompts", "cleanup", "lang", "background"}
     for rel in ("core/cleanup.py", "rpc/cleanup.py", "api/cleanup.py", "ext/queue.py"):
         src = (PLUGIN_DIR / rel).read_text(encoding="utf-8")
         assert "os.environ" not in src and "threading" not in src, rel
@@ -1170,7 +1172,7 @@ def test_rest_handlers_are_marked_real() -> None:
 def test_rest_get_cleanup_view(wired: Any, seeded: Any) -> None:
     env = _common.call_rest(api_cleanup.get_cleanup, None, {})
     check_envelope("getCleanup", env)
-    assert env["data"] == {"scan": None, "channels": {}}
+    assert env["data"] == {"scan": None, "channels": {}, "ex_retention_days": 30}
     wired.cleanup.scan()
     env = _common.call_rest(api_cleanup.get_cleanup, None, {})
     check_envelope("getCleanup", env)
@@ -1536,10 +1538,7 @@ def test_surface_sweep_tools_commands_blueprints_never_approve(wired: Any, regis
         assert used <= tool_names, (
             f"blueprint uses something other than the tools: {used - tool_names}"
         )
-    blueprints = importlib.import_module("tube_pkg.blueprints")
-    for item in blueprints.BLUEPRINTS:
-        used = set(re.findall(r"\btube_[a-z_]+", item["prompt_template"]))
-        assert used and used <= tool_names
+    assert importlib.import_module("tube_pkg.blueprints").BLUEPRINTS == ()
 
 
 # ----------------------------------------------------------------- static scan (AST)

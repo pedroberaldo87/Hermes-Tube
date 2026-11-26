@@ -1,9 +1,9 @@
-"""Routine ``resumo-pasta``.
+"""Routine ``folder-digest`` (0.1.0 key: ``resumo-pasta``).
 
 🧠 19:00 daily: pre-check of the agent job — nothing new, empty stdout (Hermes does not
 even call the model); something new, titles + descriptions as untrusted data.
 
-Self-contained script of the cron job: the shim ``<profile>/scripts/<id>-resumo-pasta.py``
+Self-contained script of the cron job: the shim ``<profile>/scripts/<id>-folder-digest.py``
 runs this file with ``argv[1]`` = the shim path. Up to ``_header.bootstrap`` (loaded by path) it
 only uses the standard library; the rest is ``tube_pkg.routines.runner``.
 stdout = delivery; empty = silence; exit ≠ 0 = alert.
@@ -15,7 +15,7 @@ import runpy
 import sys
 from pathlib import Path
 
-KEY = "resumo-pasta"
+KEY = "folder-digest"
 
 
 def main(argv: list[str] | None = None) -> int:

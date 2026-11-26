@@ -13,11 +13,13 @@ import { createQueueModule } from '../src/background/queue'
 import { createBackground, type BackgroundModule } from '../src/lib/background'
 import { ExtClient, chromeConnectionStore } from '../src/lib/client'
 import { catalog, setLanguage } from '../src/lib/i18n'
-import { EXT_STATE_EXAMPLE } from '../src/lib/stubs'
-import { QUEUE_RELEASE_KEY, QUEUE_WAITING_KEY } from '../src/lib/queue-release'
-import { App } from '../src/popup/App'
+import { EXT_STATE_EXAMPLE } from './contract-examples'
+import { QUEUE_RELEASE_KEY, QUEUE_WAITING_KEY, type QueueRelease } from '../src/lib/queue-release'
+import { App, REPROBE_MS } from '../src/popup/App'
+import { queueView } from '../src/popup/queue-view'
 import { chromeFake, installChromeFake } from './setup-chrome'
 import { FakeNet, errorBody, type FakeServer } from './setup-net'
+import { rawConnection, storedPairing } from './stored-connection'
 
 const PORT = EXT_PORTS[1]
 const CODE = '481516'
@@ -93,7 +95,7 @@ function makeWorld(opts: { servers?: boolean; modules?: BackgroundModule[]; queu
   const pairing = createPairing({
     firstSyncDelayMs: 0,
     deviceName: () => 'Chrome — macOS',
-    clientFor: (ports) => new ExtClient({ fetch: net.fetch, store: chromeConnectionStore(), ports })
+    clientFor: (ports, host) => new ExtClient({ fetch: net.fetch, store: chromeConnectionStore(), ports, host })
   })
   const bg = createBackground({ client, modules: [pairing, syncModule(counter), ...(opts.modules ?? [])] })
   bg.start()
@@ -156,7 +158,7 @@ async function settle(): Promise<void> {
   }
 }
 
-async function waitFor(check: () => void, timeout = 2000): Promise<void> {
+async function waitFor(check: () => void, timeout = 6000): Promise<void> { // sealed reads run WebCrypto: a loaded machine needs seconds
   const until = Date.now() + timeout
   for (;;) {
     try {
@@ -226,7 +228,12 @@ function syncStatus(over: Partial<SyncStatus> & Record<string, unknown>): SyncSt
   } as SyncStatus
 }
 
+/** queue modules started by `queueWorld`, awaited in `afterEach` */
+const liveQueues: { idle(): Promise<void> }[] = []
+
 beforeEach(() => {
+  // a browser in Brazilian Portuguese: what the popup follows until Hermes reports a language
+  vi.spyOn(navigator, 'language', 'get').mockReturnValue('pt-BR')
   setLanguage('pt-BR')
   sent = []
   consoleLines = []
@@ -238,7 +245,10 @@ beforeEach(() => {
   w = makeWorld()
 })
 
-afterEach(() => {
+afterEach(async () => {
+  // a real queue module left running (its last write and its listing after a round) would land in the next
+  // test's fresh storage: let every one finish first
+  for (const mod of liveQueues.splice(0)) await mod.idle()
   for (const fn of cleanups.splice(0)) fn()
   flushChrome = true
   render(null, w.root)
@@ -260,6 +270,18 @@ function safeJson(v: unknown): string {
 // ------------------------------------------------------------------ not paired
 
 describe('not paired', () => {
+  it('a pairing a withdrawn build stored with an https address: the normal not-connected screen, address and token gone', async () => {
+    await seedConnected()
+    const conn = chromeFake().storage.get(STORAGE_KEYS.connection) as Record<string, unknown>
+    chromeFake().storage.set(STORAGE_KEYS.connection, { ...conn, port: 8443, base: 'https://hermes.example.net:8443' })
+    await mount()
+    await waitFor(() => expect(must('conn-state').dataset.state).toBe('unpaired'))
+    expect(q('code-input')).not.toBeNull()
+    expect(chromeFake().storage.has(STORAGE_KEYS.connection)).toBe(false)
+    expect(text()).not.toContain('hermes.example.net')
+    expect(w.net.log.filter((r) => r.headers.authorization || r.via)).toEqual([])
+  })
+
   it('one sentence about what it is, code field with focus, "where do I find the code?" and advanced', async () => {
     await mount()
     expect(must('conn-state').dataset.state).toBe('unpaired')
@@ -275,8 +297,8 @@ describe('not paired', () => {
     const where = must<HTMLDetailsElement>('where-code')
     expect(where.tagName).toBe('DETAILS')
     expect(where.textContent).toMatch(/Hermes Desktop/)
-    expect(where.textContent).toMatch(/página do plugin/)
-    expect(where.textContent).toMatch(/Conectar extensão/)
+    expect(where.textContent).toMatch(/HermesTube/)
+    expect(where.textContent).toMatch(/Parear agora/)
     // address only in advanced (closed)
     const adv = must<HTMLDetailsElement>('advanced')
     expect(adv.open).toBe(false)
@@ -336,7 +358,7 @@ describe('not paired', () => {
     ['expired', () => failWith('expired'), /expirou/],
     ['used', () => failWith('used'), /já foi usado/],
     ['locked', () => failWith('locked'), /bloqueado/],
-    ['no_active_code', () => (w.server.opts.pairingCode = undefined), /Conectar extensão/],
+    ['no_active_code', () => (w.server.opts.pairingCode = undefined), /Parear agora/],
     ['ext_endpoint_down', () => w.net.down(PORT), /Abra o Hermes e a página do plugin/],
     ['plugin_disabled', () => failWith('plugin_disabled'), /plugin está desligado/],
     ['origin_required', () => failWith('origin_required'), /recusou este navegador/]
@@ -380,7 +402,7 @@ describe('not paired', () => {
   })
 
   it('advanced: an invalid address warns and does not submit; a valid one becomes the port used', async () => {
-    const custom = 47700
+    const custom = EXT_PORTS[9]
     w.net.down(PORT)
     const other = w.net.addServer(custom, { pairingCode: CODE, issuedToken: TOKEN, deviceId: 'dev_2' })
     other.route('GET /ext/state', () => ({ body: { ok: true, data: EXT_STATE_EXAMPLE } }))
@@ -407,6 +429,47 @@ describe('not paired', () => {
     expect(w.net.requests({ path: '/pair/complete' })[0].port).toBe(custom)
   })
 
+  it('advanced: a port remembered from before is shown only when the extension may reach it', async () => {
+    chromeFake().storage.set(PAIR_PORT_KEY, 47700) // left by an earlier build, outside the range
+    await mount()
+    expect(must<HTMLInputElement>('address-input').value).toBe('')
+  })
+
+  it('advanced: a remembered port of the range is shown', async () => {
+    chromeFake().storage.set(PAIR_PORT_KEY, EXT_PORTS[9])
+    await mount()
+    await waitFor(() => expect(must<HTMLInputElement>('address-input').value).toBe(`http://127.0.0.1:${EXT_PORTS[9]}`))
+  })
+
+  it('advanced: an https address is not accepted (http only), and nothing is sent or asked', async () => {
+    await mount()
+    must<HTMLDetailsElement>('advanced').open = true
+    const addr = must<HTMLInputElement>('address-input')
+    await act(async () => {
+      addr.value = 'https://hermes.example.com'
+      addr.dispatchEvent(new InputEvent('input', { bubbles: true }))
+    })
+    await typeCode(CODE)
+    await waitFor(() => expect(must('address-error').textContent).toMatch(/127\.0\.0\.1/))
+    expect(sent.filter((m) => m.type === 'pair.submit')).toEqual([])
+    expect(w.net.requests({ path: '/pair/complete' })).toHaveLength(0)
+    expect(chromeFake().permissionRequests).toEqual([])
+  })
+
+  it('advanced: a loopback port outside EXT_PORTS (47630) is not accepted, and nothing is sent', async () => {
+    await mount()
+    must<HTMLDetailsElement>('advanced').open = true
+    const addr = must<HTMLInputElement>('address-input')
+    await act(async () => {
+      addr.value = 'http://127.0.0.1:47630'
+      addr.dispatchEvent(new InputEvent('input', { bubbles: true }))
+    })
+    await typeCode(CODE)
+    await waitFor(() => expect(must('address-error').textContent).toMatch(/127\.0\.0\.1/))
+    expect(sent.filter((m) => m.type === 'pair.submit')).toEqual([])
+    expect(w.net.requests({ path: '/pair/complete' })).toHaveLength(0)
+  })
+
   it('advanced empty: pair.submit without a port (automatic discovery)', async () => {
     await mount()
     await typeCode(CODE)
@@ -415,10 +478,30 @@ describe('not paired', () => {
     expect(chromeFake().storage.has(PAIR_PORT_KEY)).toBe(false)
   })
 
+  it('a pasted line with an address and a code: only the digits count, the address field stays as it was', async () => {
+    await mount()
+    await typeCode(`https://hermes.example.com ${CODE}`, 'insertFromPaste')
+    await waitFor(() => expect(must('conn-state').dataset.state).toBe('connected'))
+    expect(sent.filter((m) => m.type === 'pair.submit').map((m) => m.payload)).toEqual([{ code: CODE }])
+    expect(chromeFake().permissionRequests).toEqual([])
+    expect(w.net.log.every((r) => r.origin.startsWith('http://127.0.0.1:'))).toBe(true)
+  })
+
+  it('only the 6 digits pasted: automatic discovery, as before', async () => {
+    await mount()
+    await typeCode(`Code: ${CODE}`, 'insertFromPaste')
+    await waitFor(() => expect(must('conn-state').dataset.state).toBe('connected'))
+    expect(sent.filter((m) => m.type === 'pair.submit').map((m) => m.payload)).toEqual([{ code: CODE }])
+    expect(chromeFake().permissionRequests).toEqual([])
+  })
+
   it('in English with an English browser', async () => {
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('en-US')
     setLanguage('en')
     await mount()
     expect(text()).toContain('Connect this browser to Hermes')
+    // the header carries the product name, as on the icon and in the manifest (C-17)
+    expect(w.root.querySelector('header h1')?.textContent).toBe('HermesTube')
     failWith('invalid_code', { details: { remaining: 2 } })
     await typeCode(CODE)
     await waitFor(() => expect(must('pair-error').textContent).toMatch(/Wrong code\. 2 attempts left\./))
@@ -600,14 +683,114 @@ describe('problem', () => {
 
   it('token refused (unauthorized): "pair again" leads to the code, with no token stored', async () => {
     await seedConnected({}, { state: 'unauthorized', error: { code: 'unauthorized', message: 'invalid token' } })
-    w.server.opts.token = 'outro'
+    w.server.route('GET /ext/state', () => ({ status: 401, body: errorBody('unauthorized', 'invalid token') }))
     await mount()
     expect(must('conn-state').dataset.state).toBe('unauthorized')
     expect(must('problem').textContent).toMatch(/não reconhece mais este navegador/)
     await click('pair-again')
+    await click('pair-again-yes')
     await waitFor(() => expect(must('conn-state').dataset.state).toBe('unpaired'))
     expect(chromeFake().storage.has(STORAGE_KEYS.connection)).toBe(false)
     expect(document.activeElement).toBe(must('code-input'))
+  })
+
+  it('open while Hermes stops recognizing this browser (revoked, or another database): the next state read turns it into \"pair again\"', async () => {
+    await seedConnected()
+    await mount()
+    expect(must('conn-state').dataset.state).toBe('connected')
+    // revoked in Hermes: the server no longer proves it knows this token
+    w.server.opts.token = 'another'
+    await act(async () => {
+      await chromeFake().fire(ALARMS.state)
+    })
+    await waitFor(() => expect(must('conn-state').dataset.state).toBe('unauthorized'))
+    expect(q('pair-again')).not.toBeNull()
+  })
+
+  describe('shown or focused again: a fresh probe, at most once every few seconds', () => {
+    let clock = NOW
+    const probes = () => sent.filter((m) => m.type === 'conn.status' && (m.payload as { probe?: boolean } | undefined)?.probe === true).length
+    const setVisibility = (state: 'visible' | 'hidden') => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+    const shown = async (state: 'visible' | 'hidden' = 'visible') => {
+      setVisibility(state)
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await settle()
+    }
+    const focused = async () => {
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      await settle()
+    }
+
+    beforeEach(() => {
+      clock = NOW
+      setVisibility('visible')
+    })
+    afterEach(() => {
+      delete (document as unknown as Record<string, unknown>).visibilityState
+    })
+
+    it('disconnected in Hermes while open: shown again → "pair again" right away, without waiting for the alarm', async () => {
+      await seedConnected()
+      await mount(() => clock)
+      await waitFor(() => expect(probes()).toBe(1))
+      expect(must('conn-state').dataset.state).toBe('connected')
+      w.server.opts.token = 'another'
+      clock += REPROBE_MS
+      await shown('hidden')
+      expect(probes()).toBe(1)
+      await shown()
+      await waitFor(() => expect(must('conn-state').dataset.state).toBe('unauthorized'))
+      expect(probes()).toBe(2)
+    })
+
+    it('focus also probes again', async () => {
+      await seedConnected()
+      await mount(() => clock)
+      await waitFor(() => expect(probes()).toBe(1))
+      clock += REPROBE_MS
+      await focused()
+      await waitFor(() => expect(probes()).toBe(2))
+    })
+
+    it('right after opening, or several times in a row: a single probe', async () => {
+      await seedConnected()
+      await mount(() => clock)
+      await waitFor(() => expect(probes()).toBe(1))
+      // the opening probe already counts
+      await focused()
+      await shown()
+      expect(probes()).toBe(1)
+      clock += REPROBE_MS
+      await shown()
+      await focused()
+      await shown()
+      clock += REPROBE_MS - 1
+      await focused()
+      expect(probes()).toBe(2)
+      clock += 1
+      await focused()
+      expect(probes()).toBe(3)
+    })
+  })
+
+  it('first-load tab open while pairing finishes in the toolbar popup: the tab follows without a reload', async () => {
+    history.replaceState(null, '', '?welcome=1')
+    try {
+      await mount()
+      expect(must('conn-state').dataset.state).toBe('unpaired')
+      // the toolbar popup (another page) sends the code to the same background
+      const res = (await chrome.runtime.sendMessage({ type: 'pair.submit', payload: { code: CODE } })) as { ok: boolean }
+      expect(res.ok).toBe(true)
+      await waitFor(() => expect(must('conn-state').dataset.state).toBe('connected'))
+      // the first sync after pairing starts here, not in the next test's world
+      await waitFor(() => expect(w.syncCalls).toBe(1))
+    } finally {
+      history.replaceState(null, '', location.pathname)
+    }
   })
 
   it('not logged in to YouTube: explains and offers to open YouTube and sync again', async () => {
@@ -724,12 +907,24 @@ describe('unsubscribe queue: the card', () => {
     await mount()
     const card = must('queue-card')
     expect(card.dataset.state).toBe('running')
-    expect(card.textContent).toMatch(/Cancelando 2 de 5 · Canal Dois/)
+    expect(card.textContent).toMatch(/Cancelando a inscrição 2 de 5 · Canal Dois/)
     expect(card.textContent).not.toMatch(/TEXTO_DO_SW/)
     expect(must('queue-stop').textContent).toMatch(/Parar/)
     expect(q('queue-resume')).toBeNull()
     // progress is announced without stealing focus
     expect(must('queue-line').getAttribute('aria-live')).toBe('polite')
+  })
+
+  it('header in pt-BR keeps the product name; the English progress line says what is cancelled (C-17)', async () => {
+    await seedConnected({
+      [STORAGE_KEYS.queueRun]: progress({ state: 'running', index: 2, total: 5, channel_id: uc(2), channel_title: 'Canal Dois' })
+    })
+    await mount()
+    expect(w.root.querySelector('header h1')?.textContent).toBe('HermesTube')
+    setLanguage('en')
+    const run = progress({ state: 'running', index: 2, total: 5, channel_id: uc(2), channel_title: 'Canal Dois' })
+    const view = queueView({ run, ctl: null, ledger: null, pending: null, now: Date.now(), stopRequested: false, resuming: false })
+    expect(view?.line).toBe('Unsubscribing 2 of 5 · Canal Dois')
   })
 
   it('resubscribing: "Resubscribing 1 of 2 · <channel>"; without a title it uses the channel id', async () => {
@@ -740,7 +935,7 @@ describe('unsubscribe queue: the card', () => {
       await chrome.storage.local.set({ [STORAGE_KEYS.queueRun]: progress({ state: 'running', index: 1, total: 2, channel_id: uc(1), channel_title: null }) })
     })
     await settle()
-    expect(must('queue-card').textContent).toContain(`Cancelando 1 de 2 · ${uc(1)}`)
+    expect(must('queue-card').textContent).toContain(`Cancelando a inscrição 1 de 2 · ${uc(1)}`)
   })
 
   it('stopped: "Queue stopped · 3 remaining" + Resume (server count, newer than the round)', async () => {
@@ -857,7 +1052,7 @@ describe('unsubscribe queue: the card', () => {
   it('live: the card follows queue_run (storage.onChanged)', async () => {
     await seedConnected({ [STORAGE_KEYS.queueRun]: progress({ state: 'running', index: 1, total: 3, channel_title: 'A' }) })
     await mount()
-    expect(must('queue-card').textContent).toMatch(/Cancelando 1 de 3 · A/)
+    expect(must('queue-card').textContent).toMatch(/Cancelando a inscrição 1 de 3 · A/)
     const set = async (v: QueueProgress) => {
       await act(async () => {
         await chrome.storage.local.set({ [STORAGE_KEYS.queueRun]: v })
@@ -865,7 +1060,7 @@ describe('unsubscribe queue: the card', () => {
       await settle()
     }
     await set(progress({ state: 'running', index: 2, total: 3, channel_title: 'B', done: 1 }))
-    expect(must('queue-card').textContent).toMatch(/Cancelando 2 de 3 · B/)
+    expect(must('queue-card').textContent).toMatch(/Cancelando a inscrição 2 de 3 · B/)
     await set(progress({ state: 'idle', index: 3, total: 3, done: 3, updated_at: NOW }))
     expect(must('queue-card').textContent).toMatch(/3 canceladas/)
     await act(async () => {
@@ -931,7 +1126,7 @@ describe('unsubscribe queue: Stop and Resume', () => {
     const all = Object.values(src).join('\n')
     // messages the popup sends: only these (no queue.execute, nothing that approves)
     const types = new Set([...all.matchAll(/sendRequest\(\s*'([\w.]+)'/g)].map((m) => m[1]))
-    expect([...types].sort()).toEqual(['conn.status', 'pair.submit', 'pair.unpair', 'queue.resume', 'queue.stop', 'sync.now'])
+    expect([...types].sort()).toEqual(['conn.status', 'pair.invite', 'pair.submit', 'pair.unpair', 'prefs.get', 'prefs.set', 'queue.resume', 'queue.stop', 'sync.now', 'update.fetch', 'update.open'])
     expect(all).not.toMatch(/queue\.execute|\/ext\/queue|approve|requestQueueStop|resumeQueue|sendTabCommand|runtime\.sendMessage/)
     // no direct writes to storage (the background is the one that writes)
     expect(all).not.toMatch(/storage\.local\.(set|remove|clear)\b/)
@@ -947,7 +1142,9 @@ describe('unsubscribe queue: with the real executor', () => {
     const items = new Map(ids.map((n) => [`q_${n}`, { n, status: 'approved' as string }]))
     const seq: string[] = []
     const pending = () => opts.pending?.() ?? [...items.values()].filter((i) => i.status === 'approved').length
-    rebuild({ modules: [createQueueModule({ sleep: async () => undefined })] })
+    const mod = createQueueModule({ sleep: async () => undefined })
+    liveQueues.push(mod)
+    rebuild({ modules: [mod] })
     w.server.route('GET /ext/state', () => ({ body: { ok: true, data: { ...EXT_STATE_EXAMPLE, queue_pending: pending(), language: 'pt-BR' } } }))
     const queueItem = (id: string, n: number): QueueItem => ({
       id,
@@ -1043,7 +1240,7 @@ describe('unsubscribe queue: with the real executor', () => {
     expect(qw.executed).toEqual([])
     await click('queue-run-now')
     await waitFor(() => expect(qw.executed).toEqual(['q_1']))
-    await waitFor(() => expect(must('queue-card').textContent).toMatch(/Cancelando 1 de 3 · Canal 1/))
+    await waitFor(() => expect(must('queue-card').textContent).toMatch(/Cancelando a inscrição 1 de 3 · Canal 1/))
     await click('queue-stop')
     expect((chromeFake().storage.get(STORAGE_KEYS.queueCtl) as { by: string }).by).toBe('popup')
     release()
@@ -1103,11 +1300,16 @@ describe('unsubscribe queue: with the real executor', () => {
     await click('queue-run-now')
     await waitFor(() => expect(qw.executed).toEqual(['q_4', 'q_5']))
     everyExecFollowsItsGet(qw.seq)
-    expect(qw.seq.filter((s) => !s.startsWith('get:-'))).toEqual(['get:q_4', 'running:q_4', 'exec:q_4', 'done:q_4', 'get:q_5', 'running:q_5', 'exec:q_5', 'done:q_5'])
+    // the last `done` is one more sealed round trip after the exec: wait for it, not for one tick
+    await waitFor(() =>
+      expect(qw.seq.filter((s) => !s.startsWith('get:-'))).toEqual(['get:q_4', 'running:q_4', 'exec:q_4', 'done:q_4', 'get:q_5', 'running:q_5', 'exec:q_5', 'done:q_5'])
+    )
+    // and for the run's own last write: left in flight, it lands in the next test's fresh storage as a finished run
+    await waitFor(() => expect((chromeFake().storage.get(STORAGE_KEYS.queueRun) as { state?: string; done?: number } | undefined)).toMatchObject({ state: 'idle', done: 2 }))
   })
 })
 
-describe('unsubscribe queue: "Run now" before each round', () => {
+describe('unsubscribe queue: "Run now" releases the listed queue', () => {
   function waitingSeed(n: number, action: 'unsubscribe' | 'resubscribe' = 'unsubscribe') {
     return Array.from({ length: n }, (_, i) => ({ id: `q_${i + 1}`, channel_id: uc(i + 1), channel_title: `Canal ${i + 1}`, action }))
   }
@@ -1117,8 +1319,9 @@ describe('unsubscribe queue: "Run now" before each round', () => {
     await seedConnected()
     await chrome.storage.session.set({ [QUEUE_WAITING_KEY]: { items: waitingSeed(7), at: Date.now() } })
     await mount()
+    // the queue state arrives through a sealed read (WebCrypto): wait for it rather than for one settle
+    await waitFor(() => expect(must('queue-card').dataset.state).toBe('waiting'))
     const card = must('queue-card')
-    expect(card.dataset.state).toBe('waiting')
     expect(must('queue-line').textContent).toBe('7 cancelamentos aprovados estão esperando')
     const list = must('queue-waiting-list').textContent ?? ''
     expect(list).toContain('Canal 1')
@@ -1129,7 +1332,7 @@ describe('unsubscribe queue: "Run now" before each round', () => {
     expect(must('queue-not-now').textContent).toBe('Agora não')
   })
 
-  it('Run now writes exactly the listed ids to session storage and only asks for queue.resume', async () => {
+  it('Run now writes exactly the listed items to session storage and only asks for queue.resume', async () => {
     const calls: string[] = []
     rebuild({ modules: [queueRecorder(calls)], queuePending: 2 })
     await seedConnected()
@@ -1138,7 +1341,10 @@ describe('unsubscribe queue: "Run now" before each round', () => {
     await mount()
     sent = []
     await click('queue-run-now')
-    expect((chromeFake().session.get(QUEUE_RELEASE_KEY) as { ids: string[] }).ids).toEqual(['q_1', 'q_2'])
+    const released = (chromeFake().session.get(QUEUE_RELEASE_KEY) as QueueRelease).items
+    expect(released.map(({ id, channel_id, action }) => ({ id, channel_id, action }))).toEqual(
+      waitingSeed(2).map(({ id, channel_id, action }) => ({ id, channel_id, action }))
+    )
     expect(sent.map((m) => m.type)).toEqual(['queue.resume'])
     expect(calls).toEqual(['resume'])
     expect(writes()).toEqual([])
@@ -1233,7 +1439,7 @@ describe('texts', () => {
     await seedConnected({ [STORAGE_KEYS.queueRun]: progress({ state: 'running', index: 2, total: 5, channel_title: 'Two' }) })
     w.server.route('GET /ext/state', () => ({ body: { ok: true, data: { ...EXT_STATE_EXAMPLE, queue_pending: 0, language: 'en' } } }))
     await mount()
-    expect(must('queue-card').textContent).toMatch(/Cancelling 2 of 5 · Two/)
+    expect(must('queue-card').textContent).toMatch(/Unsubscribing 2 of 5 · Two/)
     expect(must('queue-stop').textContent).toMatch(/Stop/)
   })
 })
@@ -1243,7 +1449,8 @@ describe('token', () => {
     await mount()
     await typeCode(CODE)
     await waitFor(() => expect(must('conn-state').dataset.state).toBe('connected'))
-    expect(chromeFake().storage.get(STORAGE_KEYS.connection)).toMatchObject({ token: TOKEN })
+    expect((await storedPairing())?.token).toBe(TOKEN)
+    expect(rawConnection()).not.toHaveProperty('token')
     await click('sync-now')
     expect(document.documentElement.outerHTML).not.toContain(TOKEN)
     w.server.opts.token = 'revogado'
@@ -1253,7 +1460,96 @@ describe('token', () => {
     await waitFor(() => expect(must('conn-state').dataset.state).toBe('unauthorized'))
     expect(document.documentElement.outerHTML).not.toContain(TOKEN)
     await click('pair-again')
+    await click('pair-again-yes')
     await waitFor(() => expect(must('conn-state').dataset.state).toBe('unpaired'))
     // final scan in afterEach
+  })
+})
+
+// ------------------------------------------------------------------ Hermes on another computer (review-022 C-01, C-10, C-13)
+
+describe('Hermes on another computer of the local network', () => {
+  const LAN = '192.168.4.3'
+
+  async function typeAddress(value: string): Promise<void> {
+    must<HTMLDetailsElement>('advanced').open = true
+    const addr = must<HTMLInputElement>('address-input')
+    await act(async () => {
+      addr.value = value
+      addr.dispatchEvent(new InputEvent('input', { bubbles: true }))
+    })
+  }
+
+  it('"Connect another way" offers Hermes on another computer: address:port and the code pair at that address', async () => {
+    await mount()
+    expect(must('advanced').querySelector('summary')?.textContent).toBe('Conectar de outro jeito')
+    expect(must('advanced').textContent).toMatch(/Hermes em outro computador/)
+    await typeAddress(`${LAN}:${EXT_PORTS[1]}`)
+    await typeCode(CODE)
+    await waitFor(() => expect(sent.filter((m) => m.type === 'pair.submit')).toHaveLength(1))
+    expect(sent.filter((m) => m.type === 'pair.submit').map((m) => m.payload)).toEqual([{ code: CODE, host: LAN, port: EXT_PORTS[1] }])
+    // nobody answers at that address here: the message does not send the person to "this computer"
+    await waitFor(() => expect(must('pair-error').textContent).not.toBe(''))
+    expect(must('pair-error').textContent).not.toMatch(/neste computador/)
+    // nothing went to this computer's server, no permission was asked (the manifest does not change), no port kept
+    expect(w.net.requests({ path: '/pair/complete' })).toHaveLength(0)
+    expect(chromeFake().permissionRequests).toEqual([])
+    expect(chromeFake().storage.has(PAIR_PORT_KEY)).toBe(false)
+  })
+
+  for (const bad of ['203.0.113.9:47615', 'mac.local:47615', 'https://192.168.4.3:47616', '192.168.4.3:47630']) {
+    it(`refuses ${bad} (only a private IPv4 address or this computer, http, a port of the range): nothing sent`, async () => {
+      await mount()
+      await typeAddress(bad)
+      await typeCode(CODE)
+      await waitFor(() => expect(must('address-error').textContent).toMatch(/192\.168\.1\.20:47615/))
+      expect(sent.filter((m) => m.type === 'pair.submit')).toEqual([])
+      expect(w.net.log.filter((r) => r.path === '/pair/complete')).toEqual([])
+    })
+  }
+
+  it('Details shows the address of Hermes on the other computer', async () => {
+    await seedConnected()
+    const conn = chromeFake().storage.get(STORAGE_KEYS.connection) as Record<string, unknown>
+    chromeFake().storage.set(STORAGE_KEYS.connection, { ...conn, host: LAN })
+    await mount()
+    await waitFor(() => expect(text()).toContain(`${LAN}:${PORT}`))
+    expect(text()).not.toContain(`127.0.0.1:${PORT}`)
+  })
+
+  it('Details on this computer still shows 127.0.0.1:port', async () => {
+    await seedConnected()
+    await mount()
+    expect(text()).toContain(`127.0.0.1:${PORT}`)
+  })
+
+  it('a server that could not prove itself: its own text, Try again first, and Pair again asks before erasing', async () => {
+    const error = { code: 'unauthorized', message: 'unverified', reason: 'server_unverified' }
+    await seedConnected({}, { state: 'unauthorized', error })
+    w.server.opts.token = 'outro'
+    await mount()
+    expect(must('conn-state').dataset.state).toBe('unauthorized')
+    expect(must('problem').textContent).not.toMatch(/desfeito no Hermes/)
+    expect(must('problem').textContent).toMatch(/não provou que é o seu Hermes/)
+    expect(q('problem-retry')).not.toBeNull()
+    await click('pair-again')
+    expect(must('pair-again-confirm').getAttribute('role')).toBe('alertdialog')
+    expect(must('pair-again-confirm').textContent).toMatch(/Desconectar este navegador\?/)
+    expect(chromeFake().storage.has(STORAGE_KEYS.connection)).toBe(true)
+    await click('pair-again-cancel')
+    expect(q('pair-again-confirm')).toBeNull()
+    expect(chromeFake().storage.has(STORAGE_KEYS.connection)).toBe(true)
+    await click('pair-again')
+    await click('pair-again-yes')
+    await waitFor(() => expect(must('conn-state').dataset.state).toBe('unpaired'))
+    expect(chromeFake().storage.has(STORAGE_KEYS.connection)).toBe(false)
+  })
+
+  it('a pairing removed in Hermes (its token refused by a server that proved itself) keeps its text', async () => {
+    await seedConnected({}, { state: 'unauthorized', error: { code: 'unauthorized', message: 'invalid token' } })
+    w.server.route('GET /ext/state', () => ({ status: 401, body: errorBody('unauthorized', 'invalid token') }))
+    await mount()
+    expect(must('conn-state').dataset.state).toBe('unauthorized')
+    expect(must('problem').textContent).toMatch(/desfeito no Hermes/)
   })
 })

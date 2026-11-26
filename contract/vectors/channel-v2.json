@@ -1,0 +1,52 @@
+{
+  "spec": "contract/ext-protocol.md#sealed-channel-v2",
+  "token": "tok_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "ikm": "4ff3e367a1986ff11162777f323c7d138ca0dcdfd568c1f77202e606f8d22053",
+  "session": {
+    "server_secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "r": "00112233445566778899aabb",
+    "t_seconds": 42,
+    "value": "00112233445566778899aabb0000002abb5eb265972ebf3dfcccde7c506bd8d5"
+  },
+  "keys": {
+    "mac": "21d7ef928dc328f1a649b444cdde6c05331e3aa548158e4dc7ecd754df8f84a2",
+    "body_c2s": "36d477c06457110ccbb9ba6401348da268fb7a3f15cca2999f76229aa3ed7d03",
+    "body_s2c": "f09ce590e682ebccf725e4b3b912de8fb145f61f156c6d3cfa643d9ea403d373"
+  },
+  "request": {
+    "device": "dev_0123456789abcdef",
+    "method": "POST",
+    "target": "/ext/folders?q=a%20b%7C%C3%A7",
+    "counter": 7,
+    "plaintext": "{\"name\":\"Weekend\"}",
+    "aad": "v2\nPOST\n/ext/folders?q=a%20b%7C%C3%A7\ndev_0123456789abcdef\n00112233445566778899aabb0000002abb5eb265972ebf3dfcccde7c506bd8d5\n7",
+    "sealed_hex": "000000000000000000000007c0368623a8acc47265e19fd7b646dd9605cccdf448d7f2e46ff3f9d44f023c945742",
+    "tag_message": "v2\nPOST\n/ext/folders?q=a%20b%7C%C3%A7\ndev_0123456789abcdef\n00112233445566778899aabb0000002abb5eb265972ebf3dfcccde7c506bd8d5\n7\n46",
+    "tag": "16704c75858f13a9a237dcd7c438b0bbcea4be64e9383b56ea76520c5314db47"
+  },
+  "request_without_body": {
+    "method": "GET",
+    "target": "/ext/state?v=0.2.2&b=abc",
+    "counter": 8,
+    "tag_message": "v2\nGET\n/ext/state?v=0.2.2&b=abc\ndev_0123456789abcdef\n00112233445566778899aabb0000002abb5eb265972ebf3dfcccde7c506bd8d5\n8\n0",
+    "tag": "bc257fd51377052810ddaec894ea79fa07c093badbfb7b7b623800c2a9fc9986"
+  },
+  "response": {
+    "aad": "v2-resp\nPOST\n/ext/folders?q=a%20b%7C%C3%A7\ndev_0123456789abcdef\n00112233445566778899aabb0000002abb5eb265972ebf3dfcccde7c506bd8d5\n7",
+    "plaintext": "{\"ok\":true,\"data\":{\"id\":\"f1\"}}",
+    "sealed_hex": "000000000000000000000007d7e5210394bb18939260ca7faf8102ff1afff47f5cb18f9808c579a5969a9da4a0427b5c525a5ce2686cccf00570"
+  },
+  "proof": {
+    "client_nonce": "cccccccccccccccccccccccccccccccc",
+    "port": 47615,
+    "channel_nonce": "00112233445566778899aabb0000002abb5eb265972ebf3dfcccde7c506bd8d5",
+    "value": "890644b540dbc8619a16953a67fa0ad740cbb0dfdbe6cd0e3d032fb9601d0fda",
+    "value_without_channel": "d627a1f380a8544c48a8f6e6c69cc641a8ae902f8082513d605e19cb32ad30c8"
+  },
+  "sealed_token": {
+    "wrap_ikm": "7fe65da7b60f61341a3aa90694672ab258cf63950d684b38840878be09001cd5",
+    "iv": "0f0e0d0c0b0a090807060504",
+    "device": "dev_0123456789abcdef",
+    "value_b64": "Dw4NDAsKCQgHBgUERvpgfIL1w8G3QNnhJpFSEOVmjhhmV+DuFWGZLmD0eiHGWsg0HdinzXhPM/fJbFaabOH2GA=="
+  }
+}

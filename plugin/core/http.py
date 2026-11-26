@@ -17,15 +17,29 @@
   shared by the process (the only mutable global state of this module).
 - **Headers**: desktop browser ``User-Agent``, English ``Accept-Language`` (the parsers read texts
   such as "3 days ago"), ``gzip``; cookie ``SOCS=CAI`` only on ``YOUTUBE_COOKIE_HOSTS``.
-- Only ``http``/``https``. There is no closed host list (importing a list may fetch a page from any
-  public site); ``KNOWN_HOSTS`` documents the plugin's hosts for the catalog disclosure.
+- Only ``http``/``https``. The client keeps no closed host list (the address filter below is the
+  boundary); ``KNOWN_HOSTS`` documents the plugin's hosts for the catalog disclosure.
 - **Public addresses only** (anti-SSRF): ``UrllibTransport`` refuses to connect to loopback,
-  private, link-local (cloud metadata ``169.254.169.254``), carrier-grade NAT, multicast, reserved
-  and unspecified addresses, including IPv4 hidden in IPv6 (mapped, NAT64, 6to4). The check runs
-  on every hop (each redirect is a new request) and on the addresses actually dialled, so DNS
-  rebinding between check and connect does not get through. Behind a proxy the socket goes to the
-  proxy, so the target host is resolved and checked before the request is sent. Tests that talk
-  to a local server opt in with ``UrllibTransport(allow_private_networks=True)``.
+  private, link-local (cloud metadata ``169.254.169.254``), carrier-grade NAT, multicast, reserved,
+  site-local and unspecified addresses, including IPv4 hidden in IPv6 (mapped, translated,
+  compatible, NAT64, 6to4, Teredo). The check runs on every hop (each redirect is a new
+  request). On a direct connection it runs on the addresses actually dialled, so DNS rebinding
+  between check and connect does not get through.
+- Only direct requests are supported. Each hop checks the system policy before opening the URL.
+- **Fake-IP ranges**: some systems answer public names from a reserved block (usually
+  ``198.18.0.0/15``). Like Hermes core, that block is refused unless the operator declares it in
+  ``security.fake_ip_ranges`` (or when the operator allows private URLs, review B-09: core then
+  answers yes for any reserved address a declaration could excuse), or the caller passes
+  ``fake_ip_ranges=``. Hermes core is asked through the published ``tools.url_safety.is_safe_url``
+  on the literal address, so it follows the active profile and the plugin never parses the
+  config. Core is asked only when an answer falls outside the classes a declaration can never
+  excuse (loopback, RFC 1918, link-local, CGNAT, multicast, unspecified), which stay refused
+  whatever core says; an entry overlapping one of them is dropped.
+- **TLS trust**: ``ssl.create_default_context()``, never ``certifi``'s bundle (``_ssl_context``).
+  Inside the Hermes process core has installed ``truststore``, so that is the system store. In
+  the plugin host (``plugins.isolation: host``) core does not install it, so there it is
+  OpenSSL's default paths (on macOS ``/etc/ssl/cert.pem``, not the keychain), as for core's own
+  code in that process.
 - **Body limits**: ``max_bytes`` caps both the bytes on the wire and the decompressed body (no
   gzip bomb); the total deadline is checked after every socket read, so a server that drips one
   byte at a time cannot hold a request open past ``timeout``.
@@ -38,20 +52,17 @@ import email.utils
 import functools
 import http.client
 import ipaddress
-import os
+import logging
 import random
 import socket
 import ssl
-import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 import zlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from pathlib import Path
-from typing import BinaryIO
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
 from tube_pkg.core.types import Clock, HttpClient, HttpError, HttpResponse, Settings, SystemClock
@@ -74,13 +85,11 @@ KNOWN_HOSTS = (
     "youtube.com",
     "m.youtube.com",
     "i.ytimg.com",
-    "hackertube.org",
     "127.0.0.1",
     "localhost",
 )
 
 DEFAULT_TIMEOUT_S = 10.0
-DOWNLOAD_TIMEOUT_S = 120.0
 ATTEMPTS = 3
 """Attempts in total (1 + 2 retries)."""
 BACKOFF_BASE_S = 0.5
@@ -89,12 +98,13 @@ MAX_PER_HOST = 4
 MAX_REDIRECTS = 10
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 """Cap for ``get`` (YouTube pages are ~1–2 MB), on the wire and after decompression."""
-MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024
 
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _CHUNK = 64 * 1024
 _SENSITIVE_ON_CROSS_HOST = frozenset({"cookie", "authorization"})
+
+log = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------------------------------------
@@ -118,14 +128,34 @@ class AddressBlocked(TransportError):
     """The host resolves to a non-public address (loopback, private network...). **Not** retried."""
 
 
+class _NetworkPolicyBlocked(TransportError):
+    """Direct access is unavailable. Not retried."""
+
+
+UNREACHABLE_MESSAGE = (
+    "YouTube could not be reached from this computer: HermesTube only connects to it directly, "
+    "and this computer is set to send web requests another way."
+)
+"""Why no request goes out while ``direct_requests_available()`` is false (review B-10). It says
+what happens and never names a kind of network program (rule R1)."""
+
+
+def direct_requests_available() -> bool:
+    """``False`` when the system names another route for web requests (any key of
+    ``urllib.request.getproxies`` other than the exclusions list): HermesTube then makes no
+    request. Only the keys are read; an unreadable policy counts as unavailable."""
+    try:
+        return all(key == "no" for key in urllib.request.getproxies())
+    except Exception:  # noqa: BLE001 - an unreadable policy is not permission to connect
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class TransportRequest:
     method: str
     url: str
     headers: Mapping[str, str]
     timeout: float
-    sink: BinaryIO | None = None
-    """If given, a 2xx response body goes here (the response comes back with ``content=b""``)."""
     max_bytes: int | None = None
 
 
@@ -134,34 +164,161 @@ Transport = Callable[[TransportRequest], HttpResponse]
 
 # ------------------------------------------------------------------ address policy (anti-SSRF)
 
+_IP = ipaddress.IPv4Address | ipaddress.IPv6Address
+_Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
-_FAKE_IP = ipaddress.ip_network("198.18.0.0/15")
-"""Benchmarking range that "fake-IP" proxy tools (TUN mode) hand out for every public name; no
-local service lives there, so it is allowed or those users could not reach YouTube at all."""
+_IPV4_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")  # RFC 2765 ``::ffff:0:a.b.c.d``
+# deprecated ``::a.b.c.d`` (RFC 4291, "IPv4-Compatible IPv6 Address")
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+_V6_NOT_COMPATIBLE = ipaddress.ip_network("::/127")  # ``::`` and ``::1`` stay IPv6
+_UNDECLARABLE = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        # core's list (tools/url_safety.py at v0.23.1): unspecified, loopback, RFC 1918,
+        # link-local, CGNAT, and their IPv6 counterparts
+        "0.0.0.0/32",
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "100.64.0.0/10",
+        "::/128",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+        # plus site-local (deprecated, still routed inside some networks; ``ipaddress`` calls it
+        # global) and multicast, which this client never dials
+        "fec0::/10",
+        "224.0.0.0/4",
+        "ff00::/8",
+    )
+)
+"""Address classes a fake-IP declaration can never excuse."""
 
 
-def is_public_address(ip: str) -> bool:
-    """``True`` only for a globally routable unicast address (plus the fake-IP range).
+def _address(ip: str) -> _IP | None:
+    """The address *ip* stands for, with IPv4 carried inside IPv6 unwrapped; ``None`` if bad.
 
-    IPv4 carried inside IPv6 (``::ffff:a.b.c.d``, NAT64 ``64:ff9b::/96``, 6to4 ``2002::/16``) is
-    judged by the embedded IPv4. Anything that does not parse is not public.
-    """
+    Unwrapped forms (V01-F5): IPv4-mapped ``::ffff:0:0/96``, IPv4-translated
+    ``::ffff:0:0:0/96``, IPv4-compatible ``::/96`` (but not ``::`` or ``::1``), NAT64
+    ``64:ff9b::/96``, 6to4 ``2002::/16`` and Teredo ``2001::/32``. A Teredo address names two
+    IPv4 hosts (the server and the client): it stands for the server when that one is not
+    global, so it is public only when both are."""
     try:
-        addr: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(
-            str(ip).split("%", 1)[0]
-        )
+        addr: _IP = ipaddress.ip_address(str(ip).split("%", 1)[0])
     except ValueError:
+        return None
+    if not isinstance(addr, ipaddress.IPv6Address):
+        return addr
+    if addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    if addr in _NAT64 or addr in _IPV4_TRANSLATED:
+        return ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+    if addr in _IPV4_COMPATIBLE and addr not in _V6_NOT_COMPATIBLE:
+        return ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+    if addr.sixtofour is not None:
+        return addr.sixtofour
+    if addr.teredo is not None:
+        server, client = addr.teredo
+        return client if _global(server) else server
+    return addr
+
+
+def _global(addr: _IP) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.is_site_local:
         return False
-    if isinstance(addr, ipaddress.IPv6Address):
-        if addr.ipv4_mapped is not None:
-            addr = addr.ipv4_mapped
-        elif addr in _NAT64:
-            addr = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
-        elif addr.sixtofour is not None:
-            addr = addr.sixtofour
-    if isinstance(addr, ipaddress.IPv4Address) and addr in _FAKE_IP:
-        return True
     return bool(addr.is_global) and not addr.is_multicast
+
+
+def _undeclarable(addr: _IP) -> bool:
+    return any(addr.version == net.version and addr in net for net in _UNDECLARABLE)
+
+
+def is_public_address(ip: str, fake_ip_ranges: Iterable[_Network] = ()) -> bool:
+    """``True`` only for a globally routable unicast address, or one inside a declared fake-IP
+    block (*fake_ip_ranges*; empty by default, so ``198.18.0.0/15`` is not public).
+
+    IPv4 carried inside IPv6 (mapped, translated, compatible, NAT64 ``64:ff9b::/96``, 6to4
+    ``2002::/16``, Teredo; see ``_address``) is judged by the embedded IPv4. Anything that does
+    not parse is not public. A block can never excuse loopback, private, link-local, site-local,
+    CGNAT, multicast or unspecified addresses.
+    """
+    addr = _address(ip)
+    if addr is None:
+        return False
+    if _global(addr):
+        return True
+    if _undeclarable(addr):
+        return False
+    return any(addr.version == net.version and addr in net for net in fake_ip_ranges)
+
+
+def parse_fake_ip_ranges(entries: object) -> tuple[_Network, ...]:
+    """The usable blocks of a ``security.fake_ip_ranges``-style value (one string or a list).
+
+    Same rules as Hermes core: an entry that does not parse, or that overlaps a class no
+    declaration can excuse (``0.0.0.0/0`` and ``::/0`` included), is dropped.
+    """
+    if isinstance(entries, str | ipaddress.IPv4Network | ipaddress.IPv6Network):
+        entries = [entries]
+    if isinstance(entries, Mapping | bytes) or not isinstance(entries, Iterable):
+        return ()
+    networks: list[_Network] = []
+    for entry in entries:
+        try:
+            net = ipaddress.ip_network(str(entry).strip(), strict=False)
+        except ValueError:
+            log.debug("http: ignoring unparseable fake_ip_ranges entry %r", entry)
+            continue
+        if any(net.version == r.version and net.overlaps(r) for r in _UNDECLARABLE):
+            log.debug("http: ignoring fake_ip_ranges entry %r: it covers internal addresses", entry)
+            continue
+        networks.append(net)
+    return tuple(networks)
+
+
+def core_declares_fake_ip(ip: str) -> bool:
+    """``True`` when Hermes core would dial *ip*, asked through the published
+    ``tools.url_safety.is_safe_url`` on the literal address (no DNS, no config parsing here).
+
+    Core answers from the active profile's ``security.fake_ip_ranges``, or when the operator
+    allows private URLs (``security.allow_private_urls``: then any reserved address outside the
+    internal classes, ``240.0.0.0/4`` and the TEST-NETs included, is a yes). Only addresses that
+    are neither global nor internal ever reach this question (see ``_AddressPolicy.allows``).
+    ``False`` when Hermes is not importable: the secure default."""
+    try:
+        from tools.url_safety import is_safe_url
+    except Exception:  # noqa: BLE001 - outside Hermes nothing is declared
+        return False
+    host = f"[{ip}]" if ":" in ip else ip
+    try:
+        return bool(is_safe_url(f"http://{host}/"))
+    except Exception:  # noqa: BLE001 - fail closed
+        return False
+
+
+class _AddressPolicy:
+    """Decides which resolved addresses one transport may dial.
+
+    *fake_ip_ranges* ``None`` asks Hermes core (``core_declares_fake_ip``), and only for an
+    address a declaration could excuse; anything else is fixed by the caller.
+    """
+
+    def __init__(self, fake_ip_ranges: Iterable[object] | None = None) -> None:
+        self._fixed = None if fake_ip_ranges is None else parse_fake_ip_ranges(fake_ip_ranges)
+
+    def allows(self, ip: str) -> bool:
+        addr = _address(ip)
+        if addr is None:
+            return False
+        if _global(addr):
+            return True
+        if _undeclarable(addr):
+            return False
+        if self._fixed is not None:
+            return is_public_address(ip, self._fixed)
+        return core_declares_fake_ip(ip)
 
 
 def _blocked(host: str, ip: str) -> AddressBlocked:
@@ -173,8 +330,9 @@ def _resolve(host: str, port: int) -> list[tuple]:
     return socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
 
 
-def check_host(host: str, port: int) -> None:
-    """Raises ``AddressBlocked`` if *host* is, or resolves to, any non-public address.
+def check_host(host: str, port: int, *, allows: Callable[[str], bool] = is_public_address) -> None:
+    """Raises ``AddressBlocked`` if *host* is, or resolves to, any address *allows* refuses
+    (by default: any non-public address, with no fake-IP block declared).
 
     A name that does not resolve is left alone (the request fails on its own later)."""
     try:
@@ -183,20 +341,8 @@ def check_host(host: str, port: int) -> None:
         return
     for info in infos:
         ip = str(info[4][0])
-        if not is_public_address(ip):
+        if not allows(ip):
             raise _blocked(host, ip)
-
-
-def _proxy_hosts(proxies: Mapping[str, str]) -> frozenset[str]:
-    hosts = set()
-    for scheme, value in proxies.items():
-        if scheme == "no" or not value:
-            continue
-        with contextlib.suppress(ValueError):
-            h = urlsplit(value if "://" in value else f"http://{value}").hostname
-            if h:
-                hosts.add(h.lower())
-    return frozenset(hosts)
 
 
 _DEFAULT_TIMEOUT = getattr(socket, "_GLOBAL_DEFAULT_TIMEOUT", object())
@@ -207,20 +353,16 @@ def _connect_public(
     timeout=_DEFAULT_TIMEOUT,
     source_address=None,
     *,
-    proxy_hosts: frozenset[str] = frozenset(),
+    allows: Callable[[str], bool] = is_public_address,
 ):
     """``socket.create_connection`` that only dials public addresses.
 
     The resolved addresses are filtered **before** ``connect`` (no SYN to an internal host), and
-    the connection is made to the vetted IP itself, so a second DNS answer cannot swap it. The
-    configured proxy (often on loopback) is the one exception: the target behind it was checked by
-    ``UrllibTransport`` before the request.
+    the connection is made to the vetted IP itself, so a second DNS answer cannot swap it.
     """
     host, port = address[0], address[1]
-    if str(host).lower() in proxy_hosts:
-        return socket.create_connection(address, timeout, source_address)
     infos = _resolve(host, port)
-    allowed = [i for i in infos if is_public_address(str(i[4][0]))]
+    allowed = [i for i in infos if allows(str(i[4][0]))]
     if not allowed:
         raise _blocked(str(host), str(infos[0][4][0]) if infos else "?")
     last: OSError | None = None
@@ -240,32 +382,30 @@ def _connect_public(
     raise last
 
 
-def _public_connection(base: type, proxy_hosts: frozenset[str]) -> type:
-    connect = functools.partial(_connect_public, proxy_hosts=proxy_hosts)
-
+def _public_connection(base: type, allows: Callable[[str], bool]) -> type:
     class _Public(base):  # type: ignore[valid-type, misc]
         def __init__(self, *args, **kwargs) -> None:
             super().__init__(*args, **kwargs)
-            self._create_connection = connect
+            self._create_connection = functools.partial(_connect_public, allows=allows)
 
     _Public.__name__ = f"Public{base.__name__}"
     return _Public
 
 
 class _PublicHTTPHandler(urllib.request.HTTPHandler):
-    def __init__(self, proxy_hosts: frozenset[str]) -> None:
+    def __init__(self, allows: Callable[[str], bool]) -> None:
         super().__init__()
-        self._conn = _public_connection(http.client.HTTPConnection, proxy_hosts)
+        self._conn = _public_connection(http.client.HTTPConnection, allows)
 
     def http_open(self, req):
         return self.do_open(self._conn, req)
 
 
 class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, context: ssl.SSLContext, proxy_hosts: frozenset[str]) -> None:
+    def __init__(self, context: ssl.SSLContext, allows: Callable[[str], bool]) -> None:
         super().__init__(context=context)
         self._public_context = context
-        self._conn = _public_connection(http.client.HTTPSConnection, proxy_hosts)
+        self._conn = _public_connection(http.client.HTTPSConnection, allows)
 
     def https_open(self, req):
         return self.do_open(self._conn, req, context=self._public_context)
@@ -277,66 +417,62 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _ssl_context() -> ssl.SSLContext:
-    try:
-        import certifi  # optional: present in the Hermes environment
+    """Verifying TLS context: Python's default one, as Hermes core's own code gets (plan B25).
 
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:  # noqa: BLE001 - without certifi, use the system store
-        return ssl.create_default_context()
+    In the Hermes process core installs ``truststore`` into ``ssl.SSLContext`` at start
+    (``agent/ssl_verify.py``), so there a default context uses the OS verifier (a corporate root
+    installed by MDM works). The plugin host (``plugins.isolation: host``) never installs it at
+    v0.23.1 (``plugin_host_child.main``), and neither does a process outside Hermes, so there it
+    is OpenSSL's default paths. ``agent/ssl_verify`` is not in the published plugin API at
+    v0.23.1, so it is not imported, and no ``cafile`` (``certifi``) replaces it."""
+    return ssl.create_default_context()
 
 
 class UrllibTransport:
     """Default transport over ``urllib``: one request, no redirect following, no stored cookies,
     a total deadline of ``timeout`` to connect and read the body, public addresses only (unless
-    *allow_private_networks*)."""
+    *allow_private_networks*).
+
+    *fake_ip_ranges* (CIDR strings or networks) are the fake-IP blocks to accept; ``None`` follows
+    the operator's ``security.fake_ip_ranges`` (see the module docstring).
+    """
 
     def __init__(
-        self, ssl_context: ssl.SSLContext | None = None, *, allow_private_networks: bool = False
+        self,
+        ssl_context: ssl.SSLContext | None = None,
+        *,
+        allow_private_networks: bool = False,
+        fake_ip_ranges: Iterable[object] | None = None,
     ) -> None:
         context = ssl_context or _ssl_context()
-        self._allow_private = bool(allow_private_networks)
-        self._proxies = dict(urllib.request.getproxies())
-        handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler(self._proxies)]
-        if self._allow_private:
+        # Only the checked direct path is supported; do not let urllib select another handler.
+        handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({})]
+        if allow_private_networks:
             handlers.append(urllib.request.HTTPSHandler(context=context))
         else:
-            hosts = _proxy_hosts(self._proxies)
-            handlers += [_PublicHTTPHandler(hosts), _PublicHTTPSHandler(context, hosts)]
+            allows = _AddressPolicy(fake_ip_ranges).allows
+            handlers += [_PublicHTTPHandler(allows), _PublicHTTPSHandler(context, allows)]
         self._opener = urllib.request.build_opener(_NoRedirect(), *handlers)
 
-    def _proxied(self, url: str) -> bool:
-        parts = urlsplit(url)
-        if parts.scheme.lower() not in self._proxies:
-            return False
-        return not urllib.request.proxy_bypass(parts.hostname or "")
-
-    def _precheck(self, url: str) -> None:
-        """Behind a proxy the socket goes to the proxy, so the target host is resolved and checked
-        here, before the request leaves (without a proxy the connect-time filter does it)."""
-        if not self._proxied(url):
-            return
-        parts = urlsplit(url)
-        try:
-            port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
-        except ValueError:
-            return
-        check_host(parts.hostname or "", port)
+    def _open(self, req: TransportRequest):
+        # Inspect keys only. An exclusions list alone specifies no route. With any route
+        # configured, stop rather than interpreting its value or making a host exception.
+        if not direct_requests_available():
+            raise _NetworkPolicyBlocked(UNREACHABLE_MESSAGE)
+        request = urllib.request.Request(req.url, headers=dict(req.headers), method=req.method)
+        return self._opener.open(request, timeout=req.timeout)
 
     def __call__(self, req: TransportRequest) -> HttpResponse:
-        if not self._allow_private:
-            self._precheck(req.url)
         deadline = time.monotonic() + req.timeout
-        request = urllib.request.Request(req.url, headers=dict(req.headers), method=req.method)
         try:
             try:
-                resp = self._opener.open(request, timeout=req.timeout)
+                resp = self._open(req)
             except urllib.error.HTTPError as err:  # 3xx/4xx/5xx: a response, not an exception
                 resp = err
             with contextlib.closing(resp):
                 status = int(resp.getcode() or 0)
                 headers = _merge_headers(resp.headers.items() if resp.headers else ())
-                sink = req.sink if (req.sink is not None and 200 <= status < 300) else None
-                body = _read_body(resp, sink, deadline, req.max_bytes)
+                body = _read_body(resp, deadline, req.max_bytes)
         except TransportError:
             raise
         except urllib.error.URLError as err:
@@ -350,8 +486,7 @@ class UrllibTransport:
             raise TransportTimeout(f"timeout: {err}") from err
         except (OSError, http.client.HTTPException) as err:
             raise TransportError(f"{type(err).__name__}: {err}") from err
-        if sink is None:
-            body = _decode(body, _header(headers, "content-encoding") or "", req.max_bytes)
+        body = _decode(body, _header(headers, "content-encoding") or "", req.max_bytes)
         return HttpResponse(status=status, url=req.url, headers=headers, content=body)
 
 
@@ -367,7 +502,7 @@ def _too_large(max_bytes: int) -> ResponseTooLarge:
     return ResponseTooLarge(f"response larger than {max_bytes} bytes")
 
 
-def _read_body(resp, sink: BinaryIO | None, deadline: float, max_bytes: int | None) -> bytes:
+def _read_body(resp, deadline: float, max_bytes: int | None) -> bytes:
     # ``read1`` returns after a single socket read: the deadline is checked between reads, so a
     # body dripped byte by byte cannot outlive ``timeout`` (``read(n)`` would wait for n bytes)
     read = getattr(resp, "read1", None) or resp.read
@@ -382,10 +517,7 @@ def _read_body(resp, sink: BinaryIO | None, deadline: float, max_bytes: int | No
         total += len(chunk)
         if max_bytes is not None and total > max_bytes:
             raise _too_large(max_bytes)
-        if sink is not None:
-            sink.write(chunk)
-        else:
-            chunks.append(chunk)
+        chunks.append(chunk)
     if time.monotonic() > deadline:
         raise TransportTimeout("timeout reading the body")
     return b"".join(chunks)
@@ -491,10 +623,10 @@ def _check_url(url: str) -> None:
 def _with_params(url: str, params: Mapping[str, str] | None) -> str:
     if not params:
         return url
-    parts = urlsplit(url)
+    split = urlsplit(url)
     extra = urlencode([(str(k), str(v)) for k, v in params.items()])
-    query = f"{parts.query}&{extra}" if parts.query else extra
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+    query = f"{split.query}&{extra}" if split.query else extra
+    return urlunsplit((split.scheme, split.netloc, split.path, query, split.fragment))
 
 
 def _header(headers: Mapping[str, str], name: str) -> str | None:
@@ -565,40 +697,8 @@ class Client:
             headers=headers,
             timeout=timeout,
             follow_redirects=follow_redirects,
-            sink=None,
             max_bytes=self._max_bytes,
         )
-
-    def download_to(self, url: str, dest: str, *, timeout: float = DOWNLOAD_TIMEOUT_S) -> int:
-        _check_url(url)
-        target = Path(dest)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{target.name}.", suffix=".part", dir=target.parent
-        )
-        try:
-            with os.fdopen(fd, "w+b") as sink:
-                resp = self._fetch(
-                    url,
-                    headers={"Accept-Encoding": "identity", "Accept": "*/*"},
-                    timeout=timeout,
-                    follow_redirects=True,
-                    sink=sink,
-                    max_bytes=MAX_DOWNLOAD_BYTES,
-                )
-                if not 200 <= resp.status < 300:
-                    raise HttpError(
-                        f"download of {url} failed: HTTP {resp.status}", url=url, status=resp.status
-                    )
-                sink.flush()
-                os.fsync(sink.fileno())
-                size = sink.tell()
-            os.replace(tmp_name, target)
-            return size
-        except BaseException:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(tmp_name)
-            raise
 
     # ---------------------------------------------------------------- internals
 
@@ -620,7 +720,6 @@ class Client:
         headers: Mapping[str, str] | None,
         timeout: float,
         follow_redirects: bool,
-        sink: BinaryIO | None,
         max_bytes: int,
     ) -> HttpResponse:
         _check_url(url)
@@ -632,7 +731,6 @@ class Client:
                 url=current,
                 headers=self._headers_for(current, extra),
                 timeout=timeout,
-                sink=sink,
                 max_bytes=max_bytes,
             )
             resp = self._send(req)
@@ -656,12 +754,11 @@ class Client:
         resp: HttpResponse | None = None
         for attempt in range(self._attempts):
             resp, last_error = None, None
-            if req.sink is not None:
-                req.sink.seek(0)
-                req.sink.truncate()
             with self._limiter.slot(host):
                 try:
                     resp = self._transport(req)
+                except _NetworkPolicyBlocked as err:
+                    raise HttpError(str(err), url=req.url, reason="blocked") from err
                 except (ResponseTooLarge, AddressBlocked) as err:
                     reason = "blocked" if isinstance(err, AddressBlocked) else "too_large"
                     raise HttpError(f"{req.url}: {err}", url=req.url, reason=reason) from err
@@ -724,6 +821,8 @@ __all__ = [
     "UrllibTransport",
     "build",
     "check_host",
+    "core_declares_fake_ip",
     "is_public_address",
     "is_youtube_cookie_host",
+    "parse_fake_ip_ranges",
 ]

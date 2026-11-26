@@ -27,6 +27,7 @@ export declare function buildPreview(opts?: { outdir?: string; scenarioRoots?: s
 export declare function runPreviewBuild(): PreviewBuild
 
 export declare function discoverScenarioFiles(roots?: string[]): string[]
+export declare function hostCssAvailable(): boolean
 export declare function chromiumAvailable(): boolean
 export declare function listBundledScenarios(opts?: { outdir?: string }): Promise<{
   entries: Array<{ id: string; title: string; widths: number[] | null; file: string }>
@@ -44,6 +45,8 @@ export declare function probeScenario(opts: { outdir?: string; id: string; width
 export interface AuditEntry {
   file: string
   view: string
+  /** `en` (default) or `pt`. */
+  lang: string
   theme: string
   width: number
   errors: string[]
@@ -61,6 +64,8 @@ export interface AuditEntry {
   weights: string[]
   accent: { misuse: string[]; primaryButtons: number }
   iconAlign: string[]
+  /** Text cut on purpose (ellipsis or line clamp): measured, not a problem. */
+  ellipsized: string[]
 }
 export declare function issuesOf(entry: AuditEntry): string[]
 export declare function takeShots(opts: {
@@ -69,10 +74,14 @@ export declare function takeShots(opts: {
   widths?: number[]
   widthsFor?: (view: string) => number[] | undefined
   themes?: string[]
+  langs?: string[]
   shotsDir?: string
   prefix: string
   writeReport?: boolean
+  onShot?: (entry: AuditEntry) => void
 }): Promise<AuditEntry[]>
+export declare const LANGS: string[]
+export declare function shotFile(view: string, theme: string, width: number, lang?: string): string
 
 // file helpers (the Desktop tests have no @types/node)
 export declare function tempTree(files: Record<string, string>): string

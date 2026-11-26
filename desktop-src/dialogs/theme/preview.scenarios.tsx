@@ -46,14 +46,14 @@ const CH = {
 type Row = [id: string, ch: keyof typeof CH, title: string, ageDays: number, durationS: number, views: number, reason: string, source?: 'search' | 'classics']
 
 const ROWS: Row[] = [
-  ['I_KVMFrUtPk', 'fireship', 'Did a 50 year old military secret just solve agent prompt injection?', 6, 312, 1_240_000, 'Segurança de agentes, direto ao ponto'],
-  ['7xTGNNLPyMI', 'karpathy', 'Deep Dive into LLMs like ChatGPT', 280, 12_614, 4_100_000, 'Base sólida de como os modelos funcionam', 'classics'],
-  ['wjZofJX0v4M', 'b1b', 'Transformers, the tech behind LLMs | Deep Learning Chapter 5', 560, 1_648, 7_900_000, 'Explicação visual da arquitetura', 'classics'],
-  ['nEaJMdM1djM', 'fireship', 'Did the AI bubble just pop?', 12, 289, 2_300_000, 'Contexto do mercado de agentes'],
-  ['VMj-3S1tku0', 'karpathy', 'The spelled-out intro to neural networks and backpropagation: building micrograd', 1_100, 8_822, 2_900_000, 'Fundamentos para quem constrói agentes', 'classics'],
-  ['G_em1hHPnXY', 'fireship', 'China just dropped a new frontier model... and nobody can explain how', 18, 301, 1_800_000, 'Modelos novos que movem agentes'],
+  ['I_KVMFrUtPk', 'fireship', 'Did a 50 year old military secret just solve agent prompt injection?', 6, 312, 1_240_000, 'Agent security, straight to the point'],
+  ['7xTGNNLPyMI', 'karpathy', 'Deep Dive into LLMs like ChatGPT', 280, 12_614, 4_100_000, 'A solid grounding in how the models work', 'classics'],
+  ['wjZofJX0v4M', 'b1b', 'Transformers, the tech behind LLMs | Deep Learning Chapter 5', 560, 1_648, 7_900_000, 'A visual walk through the architecture', 'classics'],
+  ['nEaJMdM1djM', 'fireship', 'Did the AI bubble just pop?', 12, 289, 2_300_000, 'Context on the agent market'],
+  ['VMj-3S1tku0', 'karpathy', 'The spelled-out intro to neural networks and backpropagation: building micrograd', 1_100, 8_822, 2_900_000, 'Foundations for agent builders', 'classics'],
+  ['G_em1hHPnXY', 'fireship', 'China just dropped a new frontier model... and nobody can explain how', 18, 301, 1_800_000, 'New models that power agents'],
   ['aircAruvnKk', 'b1b', 'But what is a neural network? | Deep learning chapter 1', 2_400, 1_150, 19_000_000, 'Primeiro passo recomendado', 'classics'],
-  ['b2tjnxX8IHU', 'fireship', 'Did Google just dethrone OpenAI and Anthropic?', 25, 276, 1_500_000, 'Disputa entre os laboratórios']
+  ['b2tjnxX8IHU', 'fireship', 'Did Google just dethrone OpenAI and Anthropic?', 25, 276, 1_500_000, 'The race between the labs']
 ]
 
 function video([id, ch, title, ageDays, durationS, views]: Row): Video {
@@ -79,13 +79,13 @@ function preview(over: { rows?: Row[]; error?: string | null; status?: 'preview'
   return {
     theme: {
       id: 'th_ai',
-      query: over.query ?? 'agentes de IA',
+      query: over.query ?? 'AI agents',
       status: over.status ?? 'preview',
       created_at: nowS() - 60,
-      name: 'Agentes de IA',
+      name: 'AI agents',
       icon: '🤖',
       tab_id: over.status === 'saved' ? 'tab_ai' : null,
-      searches: ['agentes de IA', 'AI agents tutorial'],
+      searches: ['AI agents', 'AI agents tutorial'],
       seeds: rows.length ? [CH.fireship.id, CH.karpathy.id, CH.b1b.id] : [],
       include_terms: [],
       exclude_terms: [],
@@ -175,49 +175,49 @@ export const scenarios: Scenario[] = [
     title: 'New topic tab · filled field with options',
     widths: WIDTHS,
     rest: AI_OK,
-    render: atForm({ draft: 'agentes de IA', options: { language: 'pt', classics: true } })
+    render: atForm({ draft: 'AI agents', options: { language: 'pt', classics: true } })
   },
   {
     id: 'theme-form-no-model',
     title: 'New topic tab · no model set up (notice before the click)',
     widths: WIDTHS,
     rest: { 'GET /ai/status': { available: false, model: null, reason: 'no_model' } },
-    render: atForm({ draft: 'agentes de IA' })
+    render: atForm({ draft: 'AI agents' })
   },
   {
     id: 'theme-expand',
     title: 'New topic tab · expanding the topic',
     widths: WIDTHS,
     rest: { 'GET /jobs/{id}': job('running', P('expand', 0, 1, 'Understanding the topic…', [0, null])) },
-    render: atJob({ draft: 'agentes de IA' })
+    render: atJob({ draft: 'AI agents' })
   },
   {
     id: 'theme-search',
     title: 'New topic tab · searching',
     widths: WIDTHS,
     rest: { 'GET /jobs/{id}': job('running', P('search', 0, 16, 'Running 8 YouTube searches…', [0, null]), { created_at: nowS() - 9 }) },
-    render: atJob({ draft: 'agentes de IA', counts: { searches: 8 } })
+    render: atJob({ draft: 'AI agents', counts: { searches: 8 } })
   },
   {
     id: 'theme-curate',
     title: 'New topic tab · curating',
     widths: WIDTHS,
     rest: { 'GET /jobs/{id}': job('running', P('curate', 2, 4, '80 of 160 videos rated', [80, 160]), { created_at: nowS() - 83 }) },
-    render: atJob({ draft: 'agentes de IA', counts: { searches: 8, found: 160 } })
+    render: atJob({ draft: 'AI agents', counts: { searches: 8, found: 160 } })
   },
   {
     id: 'theme-cancel-failed',
     title: 'New topic tab · cancel failed (gateway without job.cancel): keeps following',
     widths: WIDTHS,
     rest: { 'GET /jobs/{id}': job('running', P('curate', 2, 4, '80 of 160 videos rated', [80, 160]), { created_at: nowS() - 95 }) },
-    render: atJob({ draft: 'agentes de IA', counts: { searches: 8, found: 160 }, cancelFailed: true })
+    render: atJob({ draft: 'AI agents', counts: { searches: 8, found: 160 }, cancelFailed: true })
   },
   {
     id: 'theme-building',
     title: 'New topic tab · building the preview',
     widths: WIDTHS,
     rest: { 'GET /jobs/{id}': job('running', P('preview', 1, 1, '37 videos from 3 channels', [37, 160])) },
-    render: atJob({ draft: 'agentes de IA', counts: { searches: 8, found: 160, rated: 160 } })
+    render: atJob({ draft: 'AI agents', counts: { searches: 8, found: 160, rated: 160 } })
   },
   {
     id: 'theme-preview',
@@ -266,7 +266,7 @@ export const scenarios: Scenario[] = [
     title: 'New topic tab · empty search',
     widths: WIDTHS,
     rest: {
-      'GET /themes/{id}': preview({ rows: [], query: 'xilogravura em marfim lunar', error: 'No videos found for this topic. Try other words.' })
+      'GET /themes/{id}': preview({ rows: [], query: 'woodcut on lunar ivory', error: 'No videos found for this topic. Try other words.' })
     },
     render: atTheme()
   },
@@ -278,7 +278,7 @@ export const scenarios: Scenario[] = [
       'GET /jobs/{id}': job('error', P('expand', 0, 1, null, [0, null]), { error: { code: 'llm_unavailable', message: 'No model set up.' } }),
       'GET /ai/status': { available: false, model: null, reason: 'no_model' }
     },
-    render: atJob({ draft: 'agentes de IA' })
+    render: atJob({ draft: 'AI agents' })
   },
   {
     id: 'theme-provider-unavailable',
@@ -288,14 +288,14 @@ export const scenarios: Scenario[] = [
       'GET /jobs/{id}': job('error', P('expand', 0, 1, null, [0, null]), { error: { code: 'llm_unavailable', message: 'unreachable' } }),
       'GET /ai/status': UNREACHABLE
     },
-    render: atJob({ draft: 'agentes de IA' })
+    render: atJob({ draft: 'AI agents' })
   },
   {
     id: 'theme-form-provider-unavailable',
     title: "New topic tab · provider can't be reached (notice before the click)",
     widths: WIDTHS,
     rest: { 'GET /ai/status': UNREACHABLE },
-    render: atForm({ draft: 'agentes de IA' })
+    render: atForm({ draft: 'AI agents' })
   },
   {
     id: 'theme-busy',
@@ -303,21 +303,21 @@ export const scenarios: Scenario[] = [
     widths: WIDTHS,
     rest: { 'GET /jobs': { items: [] } },
     rpc: { 'theme.create': () => { throw { code: 'busy', message: 'One topic at a time.' } } },
-    render: atForm({ draft: 'agentes de IA', view: 'busy' })
+    render: atForm({ draft: 'AI agents', view: 'busy' })
   },
   {
     id: 'theme-error',
     title: 'New topic tab · search error',
     widths: WIDTHS,
     rest: { 'GET /jobs/{id}': job('error', P('search', 0, 16, null, [0, null]), { error: { code: 'youtube_error', message: 'The YouTube search failed.' } }) },
-    render: atJob({ draft: 'agentes de IA', counts: { searches: 8 } })
+    render: atJob({ draft: 'AI agents', counts: { searches: 8 } })
   },
   {
     id: 'theme-expired',
     title: 'New topic tab · the saved search expired',
     widths: WIDTHS,
     rest: { 'GET /jobs/{id}': () => { throw { code: 'not_found', message: 'job not found' } } },
-    render: atJob({ draft: 'agentes de IA' })
+    render: atJob({ draft: 'AI agents' })
   },
   {
     id: 'theme-load-error',

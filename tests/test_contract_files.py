@@ -66,6 +66,7 @@ def types_mod():
 REST_ROUTES = {
     # refresh and status
     ("GET", "/status"): "plugin/api/status.py",
+    ("GET", "/texts"): "plugin/api/status.py",
     ("POST", "/refresh"): "plugin/api/refresh.py",
     ("POST", "/refresh/{channel_id}"): "plugin/api/refresh.py",
     ("POST", "/read"): "plugin/api/refresh.py",
@@ -135,6 +136,8 @@ EXT_ROUTES = {
     ("GET", "/health"): "plugin/ext/_server.py",
     ("POST", "/pair/complete"): "plugin/ext/pair.py",
     ("POST", "/ext/unpair"): "plugin/ext/pair.py",
+    ("POST", "/ext/uninstall-key"): "plugin/ext/pair.py",
+    ("GET", "/ext/uninstalled"): "plugin/ext/pair.py",
     ("GET", "/ext/state"): "plugin/ext/state.py",
     ("POST", "/ext/sync/subscriptions"): "plugin/ext/sync.py",
     ("POST", "/ext/sync/watch"): "plugin/ext/sync.py",
@@ -157,8 +160,6 @@ RPC_METHODS = {
     "theme.create": "plugin/rpc/themes.py",
     "theme.save": "plugin/rpc/themes.py",
     "theme.refresh": "plugin/rpc/themes.py",
-    "lists.import": "plugin/rpc/lists.py",
-    "lists.to_tab": "plugin/rpc/lists.py",
     "pair.start": "plugin/rpc/pair.py",
 }
 
@@ -191,7 +192,6 @@ ROUTE_MODULES = (
     "plugin/api/themes.py",
     "plugin/ext/search.py",
     "plugin/api/extras.py",
-    "plugin/rpc/lists.py",
     "plugin/ext/_mount.py",
     "plugin/ext/_server.py",
 )
@@ -349,9 +349,7 @@ LABEL_FREE_FILES = (
     "tests/test_commands.py",
     "tests/conftest.py",
     "contract/llm.md",
-    "plugin/core/lists.py",
     "plugin/core/maintenance.py",
-    "plugin/core/extras_hn.py",
 )
 LABEL_FREE_GLOBS = ("tests/fakes/*.py",)
 
@@ -442,7 +440,14 @@ def test_ext_security(gen, contract):
     for op in gen.iter_operations(contract):
         if op.transport != "ext":
             continue
-        open_route = op.path in ("/health", "/pair/complete")
+        # the removal page is opened by the browser itself (no token); its key is the boundary;
+        # the invitation is exchanged for a token (its single-use ticket is the boundary)
+        open_route = op.path in (
+            "/health",
+            "/pair/complete",
+            "/pair/invite",
+            "/ext/uninstalled",
+        )
         sec = op.raw.get("security")
         if open_route:
             assert sec == [], op.path
@@ -497,7 +502,9 @@ def test_domain_schema_matches_dataclasses(gen, types_mod):
         cls = getattr(types_mod, name)
         fields = [f.name for f in dataclasses.fields(cls)]
         assert list(defs[name]["properties"]) == fields, name
-        assert set(defs[name]["required"]) == set(fields), name
+        # an output field added later (``metadata={"optional": True}``) stays optional
+        required = {f.name for f in dataclasses.fields(cls) if not f.metadata.get("optional")}
+        assert set(defs[name]["required"]) == required, name
     for err_enum in ("JobStatus", "QueueStatus", "ApprovedVia", "SyncSignal"):
         assert defs[err_enum]["enum"] == [e.value for e in getattr(types_mod, err_enum)]
 

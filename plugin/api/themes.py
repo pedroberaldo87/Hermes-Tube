@@ -7,12 +7,15 @@ empty preview with the explanation (see ``core/themes.py``).
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
 from tube_pkg import wiring
 from tube_pkg.api._common import Envelope, contract, error_envelope, fail, ok
 from tube_pkg.core import types as T
+
+log = logging.getLogger(__name__)
 
 
 @contract.real
@@ -21,7 +24,16 @@ def get_themes(body: Mapping[str, Any] | None, query: Mapping[str, str]) -> Enve
 
     Topics (newest first)
     """
-    return ok({"items": wiring.get_themes().list()})
+    themes = wiring.get_themes()
+    # previews nobody saved leave after ``PREVIEW_TTL_S`` even if no new topic is ever built
+    # (the topic dialog reads this list when it opens); a failure here never hides the list
+    expire = getattr(themes, "expire", None)
+    if callable(expire):
+        try:
+            expire()
+        except Exception:  # noqa: BLE001 — the read answers anyway
+            log.warning("could not expire abandoned topic previews", exc_info=True)
+    return ok({"items": themes.list()})
 
 
 @contract.real

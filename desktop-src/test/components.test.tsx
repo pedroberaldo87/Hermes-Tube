@@ -5,13 +5,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Channel, ExtrasState, FeedItem, Folder } from '../../shared/api-types'
 import { PLUGIN_ID } from '../../shared/ids'
 import { ChannelAvatar } from '../components/ChannelAvatar'
+import { Banner } from '../components/Page'
 import { FolderChip } from '../components/FolderChip'
 import { VideoCard, VideoCardSkeleton } from '../components/VideoCard'
 import { WhyBadge } from '../components/WhyBadge'
 import { EmptyView, ErrorView, LoadingState, RpcUnavailableNotice } from '../components/states'
 import { setPluginContext } from '../lib/ctx'
 import { $extras } from '../lib/extras'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { TubeApiError } from '../lib/rest'
 import { click, render } from './render'
 import { readRepoFile } from './repo.mjs'
@@ -139,6 +140,28 @@ describe('VideoCard', () => {
 })
 
 // ------------------------------------------------------------------ type + duration on every card
+
+describe('kit props instead of DOM reach-ins (C9)', () => {
+  it('VideoCard why lines=2: the reason gets two lines from the render itself', () => {
+    const v = render(<VideoCard item={{ ...ITEM, why: { via: 'theme', label: 'A long reason that needs two lines', detail: null } }} whyLines={2} />)
+    const why = v.container.querySelector<HTMLElement>('[data-part="why"]')!
+    expect(why.getAttribute('data-lines')).toBe('2')
+    expect(why.style.whiteSpace).toBe('normal')
+    const label = why.querySelector<HTMLElement>('[class*="why-label"]')!
+    expect(label.style.getPropertyValue('-webkit-line-clamp')).toBe('2')
+    const one = render(<VideoCard item={ITEM} />)
+    expect(one.container.querySelector('[data-part="why"]')?.hasAttribute('data-lines')).toBe(false)
+  })
+
+  it('Banner action title: the tooltip goes through the action prop', () => {
+    const v = render(
+      <Banner tone="warning" action={{ label: 'Retry', title: 'Through 4 channel pages', onClick: () => undefined }}>
+        RSS down
+      </Banner>
+    )
+    expect(v.container.querySelector('[data-part="banner-action"]')?.getAttribute('title')).toBe('Through 4 channel pages')
+  })
+})
 
 describe('type and duration mark (a single one, always in the same place)', () => {
   const withVideo = (video: Partial<FeedItem['video']>, over: Partial<FeedItem> = {}): FeedItem => ({ ...ITEM, ...over, video: { ...ITEM.video, ...video } })

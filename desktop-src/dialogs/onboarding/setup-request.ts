@@ -26,8 +26,6 @@ export interface HermesRequestInput {
   browser: ExtensionBrowser | null
   /** `true` when the folder already exists (the setup button was pressed). */
   folderReady: boolean
-  /** The app talks to a Hermes on another computer. */
-  remote: boolean
   /** Hermes runs inside WSL on this Windows computer. */
   wsl?: WslInfo | null
 }
@@ -45,7 +43,7 @@ export function flatpakAccessCommand(browser: ExtensionBrowser | null, path: str
   return `flatpak override --user --filesystem=${shellQuote(`${path}:ro`)} ${browser.app_id}`
 }
 
-export function buildHermesRequest({ platform, path, browser, folderReady, remote, wsl }: HermesRequestInput): string {
+export function buildHermesRequest({ platform, path, browser, folderReady, wsl }: HermesRequestInput): string {
   const name = browser?.name ?? 'a Chromium browser (Chrome, Edge, Brave, Chromium, Vivaldi or Opera)'
   const url = browser?.extensions_url ?? DEFAULT_EXTENSIONS_URL
   const system = platform ? OS_NAME[platform] : 'unknown'
@@ -61,12 +59,9 @@ export function buildHermesRequest({ platform, path, browser, folderReady, remot
       `- The browser is installed as a ${browser.sandbox === 'flatpak' ? 'Flatpak' : 'snap'}${browser.app_id ? ` (${browser.app_id})` : ''}; ${browser.folder_visible ? 'it should be able to read the folder.' : 'it may not be able to read the folder.'}`
     )
   }
-  if (remote) {
-    lines.push('- I use the Hermes app from another computer. The extension only talks to a Hermes on the same computer as the browser.')
-  }
   if (wsl) {
     lines.push(
-      '- The browser runs on Windows; Hermes runs inside WSL. The extension reaches Hermes at 127.0.0.1 through WSL\'s localhost forwarding. If pairing never connects, I can turn on mirrored networking (networkingMode=mirrored under [wsl2] in %USERPROFILE%\\.wslconfig, then wsl --shutdown and start Hermes again).'
+      '- The browser runs on Windows; Hermes runs inside WSL, on this same computer. The extension looks for Hermes at 127.0.0.1.'
     )
     if (!wsl.interop) {
       lines.push('- WSL interop is off, so Hermes could not start Windows programs: I open the browser and the folder myself.')

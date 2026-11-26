@@ -1,35 +1,43 @@
 """Plugin ``Settings``: the flat keys of ``SETTINGS_DEFAULTS`` (``config_schema`` in
-``plugin.yaml``), read from ``plugins.entries.<PLUGIN_ID>.settings`` in the profile's
+``plugin.yaml``), stored by Hermes in ``plugins.entries.<PLUGIN_ID>.settings`` of the profile's
 ``config.yaml``.
+
+Contract: the plugin reads and writes its settings only through the public ``ctx.get_config`` /
+``ctx.set_config`` (``hermes_cli/plugins_context.py``). ``set_config`` is core's single writer
+(``save_plugin_setting``): it refuses managed installs and administrator-managed keys, takes the
+cross-process lock and fails closed on a malformed file, so none of that is repeated here. The
+plugin never calls ``hermes_cli.config`` for its settings.
 
 Works in the three places where the plugin runs:
 
-- **gateway** (``register(ctx)``, tools, RPC, ``/tube``) and **plugin host** (``plugin_api``):
-  the profile comes from ``hermes_constants.get_hermes_home()`` **resolved in** ``build()``
-  (inside the gateway ``os.environ["HERMES_HOME"]`` is the launch profile, and a new thread does
-  not inherit the contextvar) — that is why the object keeps the profile path and always reads
-  from it;
-- **routine scripts** (sanitized environment, maybe without an importable Hermes): pass
-  ``home=<profile>`` (``routines/_header.resolve``); without ``hermes_cli`` the ``config.yaml`` is
-  read with ``yaml`` directly.
+- **gateway** (``register(ctx)``, tools, RPC, ``/tube``): ``ctx`` is the one of this profile's
+  ``register(ctx)``; the profile path is **resolved in** ``build()`` (inside the gateway
+  ``os.environ["HERMES_HOME"]`` is the launch profile, and a new thread does not inherit the
+  contextvar), so the object always targets that profile. Hermes resolves the profile of
+  ``ctx.get_config``/``ctx.set_config`` from ``get_hermes_home()`` **at call time**, so they are
+  used only while the calling profile is the stored one. A thread running under another profile
+  reads the stored profile's own file (below) and is refused a write (``PermissionError``): the
+  plugin never sets core's ``HERMES_HOME`` override to force it;
+- **plugin host** (``plugin_api``, no ``ctx``) and **routine scripts** (sanitized environment,
+  maybe without an importable Hermes): pass ``home=<profile>`` (``routines/_header.resolve``);
+  the plugin's own subtree is read from ``<home>/config.yaml`` with the plugin's ``_yaml``,
+  read-only. No writes there.
 
 Read on every use (the Desktop form writes without reloading the plugin). Invalid value in the
-file → default (with a log); ``set`` validates and writes through the Hermes writer
-(``hermes_cli.config.save_config``, merging, inside the stored profile) or, without a profile,
-through ``ctx.set_config``.
+file → default (with a log); ``set`` validates and writes through ``ctx.set_config``.
 
-Without a profile (tests, ``TUBE_DB_PATH`` set, outside Hermes): only defaults + values stored in
-memory by ``set``. No network and no threads.
+Without a profile (tests, a detached database, outside Hermes): only defaults + values stored in
+memory by ``set`` (also handed to ``ctx.set_config`` when there is one). No network and no
+threads.
 """
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import logging
 import os
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -43,9 +51,6 @@ from tube_pkg.core.types import (
 )
 
 logger = logging.getLogger(__name__)
-
-ENV_DB_PATH = "TUBE_DB_PATH"
-"""Test/development mode (same rule as ``adapters/storage.py``): no Hermes profile."""
 
 CHOICES: dict[str, tuple[str, ...]] = {"language": ("auto", "en", "pt-BR")}
 """Accepted values per text key with choices (same as ``config_schema``)."""
@@ -96,19 +101,24 @@ def _coerce(key: str, value: Any) -> Any:
     return value
 
 
-@contextlib.contextmanager
-def _home_scope(home: Path) -> Iterator[None]:
-    """Pin the Hermes profile (contextvar) during the read/write."""
+def calling_home() -> Path | None:
+    """The profile Hermes resolves for a call made now (``get_hermes_home()``: contextvar, then
+    env), or ``None`` outside Hermes. Only read here: the plugin never sets it."""
     try:
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from hermes_constants import get_hermes_home
     except ImportError:
-        yield
-        return
-    token = set_hermes_home_override(str(home))
+        return None
     try:
-        yield
-    finally:
-        reset_hermes_home_override(token)
+        return Path(get_hermes_home())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def same_profile(a: str | os.PathLike[str] | None, b: str | os.PathLike[str] | None) -> bool:
+    """Do *a* and *b* name the same profile folder (``None`` never matches)?"""
+    if a is None or b is None:
+        return False
+    return os.path.realpath(os.fspath(a)) == os.path.realpath(os.fspath(b))
 
 
 def _settings_entry(config: Any) -> Mapping[str, Any]:
@@ -118,20 +128,6 @@ def _settings_entry(config: Any) -> Mapping[str, Any]:
             return {}
         node = node.get(part)
     return node if isinstance(node, Mapping) else {}
-
-
-def _save_setting(config_mod: Any, key: str, value: Any) -> None:
-    """Write ``plugins.entries.<PLUGIN_ID>.settings.<key>`` through the public ``hermes_cli.config``
-    API (same path as Hermes' internal ``save_plugin_setting``): reads the raw file first (fails
-    closed on invalid YAML) and writes merging with what exists."""
-    if config_mod.is_managed():
-        raise PermissionError("managed configuration: plugin settings cannot be written")
-    full_path = ("plugins", "entries", PLUGIN_ID, "settings", key)
-    config_mod.read_user_config_raw()
-    partial: dict[str, Any] = {key: value}
-    for part in reversed(full_path[:-1]):
-        partial = {part: partial}
-    config_mod.save_config(partial, preserve_keys={full_path}, merge_existing=True)
 
 
 class PluginSettings:
@@ -149,21 +145,39 @@ class PluginSettings:
         """Hermes profile the configuration is read from (``None`` = defaults only)."""
         return self._home
 
+    def _ctx_targets_home(self) -> bool:
+        """``ctx.get_config``/``set_config`` would hit the stored profile right now."""
+        return self._ctx is not None and same_profile(calling_home(), self._home)
+
     # ------------------------------------------------------------------ reading
 
     def _raw(self) -> Mapping[str, Any]:
         if self._home is None:
             return {}
+        if not self._ctx_targets_home() or not callable(getattr(self._ctx, "get_config", None)):
+            return self._raw_yaml()  # no ctx, or a thread under another profile
         try:
-            from hermes_cli.config import load_config_readonly
-        except ImportError:
-            return self._raw_yaml()
-        try:
-            with _home_scope(self._home):
-                return dict(_settings_entry(load_config_readonly() or {}))
+            return self._raw_ctx()
         except Exception:  # noqa: BLE001 — an unreadable config does not bring the plugin down
-            logger.warning("%s: unreadable config.yaml; using defaults", PLUGIN_ID, exc_info=True)
+            logger.warning(
+                "%s: unreadable plugin settings; using defaults", PLUGIN_ID, exc_info=True
+            )
             return {}
+
+    def _raw_ctx(self) -> Mapping[str, Any]:
+        """The plugin's settings through the public ``ctx.get_config`` (one key at a time).
+
+        No default is passed, and ``None`` means unset. Under ``plugins.isolation: host`` the call
+        is an RPC: a sentinel ``object()`` default would cross the wire as an opaque placeholder
+        and come back as a different object, so every unset key would look set and invalid
+        (V01-F2)."""
+        assert self._ctx is not None
+        out: dict[str, Any] = {}
+        for key in SETTINGS_DEFAULTS:
+            value = self._ctx.get_config(key)
+            if value is not None:
+                out[key] = value
+        return out
 
     def _raw_yaml(self) -> Mapping[str, Any]:
         assert self._home is not None
@@ -226,26 +240,34 @@ class PluginSettings:
                 self._memory[key] = value
 
     def _write(self, key: str, value: Any) -> bool:
-        """Write to the profile; ``False`` = could not write the file from here (kept in memory)."""
-        if self._home is not None:
-            try:
-                from hermes_cli import config as config_mod
-            except ImportError:
-                config_mod = None
-            if config_mod is not None:
-                with _home_scope(self._home):
-                    _save_setting(config_mod, key, value)
-                self._yaml_cache = None
-                return True
-        if self._ctx is not None and hasattr(self._ctx, "set_config"):
-            self._ctx.set_config(key, value)
-        return False
+        """Write through ``ctx.set_config``; ``False`` = nothing persistent here (kept in memory).
+
+        Core's writer raises ``PermissionError`` on a managed install or an
+        administrator-managed key: that reaches the caller unchanged. A call under another
+        profile is refused the same way, before anything is written."""
+        set_config = getattr(self._ctx, "set_config", None) if self._ctx is not None else None
+        if not callable(set_config):
+            return False
+        if self._home is None:
+            set_config(key, value)
+            return False
+        if not self._ctx_targets_home():
+            raise PermissionError(
+                f"{PLUGIN_ID}: this call runs under another Hermes profile; the settings of "
+                f"{self._home} are written only from that profile's own requests"
+            )
+        set_config(key, value)
+        self._yaml_cache = None
+        return True
 
 
 def resolve_home() -> Path | None:
-    """The active Hermes profile **now** (contextvar → env), or ``None`` in test mode/outside
-    Hermes. ``TUBE_DB_PATH`` set = test mode: never touches a real profile."""
-    if os.environ.get(ENV_DB_PATH, "").strip():
+    """The active Hermes profile **now** (contextvar → env), or ``None`` when detached/outside
+    Hermes. Detached (``adapters/storage.detach``, set in code by tests and dev tools, never from
+    the environment: R3DATA, plan B4) = no profile: a real one is never touched."""
+    from tube_pkg.adapters.storage import detached_db_path
+
+    if detached_db_path() is not None:
         return None
     try:
         from hermes_constants import get_hermes_home
@@ -280,4 +302,13 @@ def snapshot_dict(settings: Settings) -> dict[str, Any]:
     return dataclasses.asdict(settings.snapshot())
 
 
-__all__ = ["CHOICES", "MIN_INT", "PluginSettings", "build", "resolve_home", "snapshot_dict"]
+__all__ = [
+    "CHOICES",
+    "MIN_INT",
+    "PluginSettings",
+    "build",
+    "calling_home",
+    "resolve_home",
+    "same_profile",
+    "snapshot_dict",
+]

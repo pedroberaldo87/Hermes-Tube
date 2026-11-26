@@ -3,14 +3,16 @@
 # missing here or if its owner differs from the route's/method's `x-unit`.
 
 units: [
-  area-34, area-35, area-36, area-37, area-38, area-39, area-40, area-bootstrap, area-prompts, area-41, area-common, area-mount, area-db, area-42, area-43,
+  area-35, area-36, area-37, area-38, area-39, area-40, area-41, area-bootstrap, area-prompts, area-42, area-common, area-mount, area-db, area-43, area-44,
   area-youtube, area-status, area-feed, area-channels, area-taxonomy, area-pair, area-state, area-data, area-ai,
-  area-jobs, area-organize, area-cleanup, area-themes, area-search, area-47, area-commands, area-blueprints, area-maintenance,
-  area-home, area-manage, area-history, area-pane-subscriptions, area-tab-editor, area-onboarding, area-organize-2, area-cleanup-2, area-theme, area-chat-video-card,
-  area-24, area-26, area-28, area-29, area-30, area-31,
-  area-extras, area-lists, area-extras-2, area-49, area-50, area-51, area-59, area-62, area-63, area-64, area-65, area-66, area-67,
-  area-32, area-extension,
+  area-jobs, area-organize, area-cleanup, area-themes, area-search, area-76, area-commands, area-blueprints, area-maintenance,
+  area-home, area-manage, area-create-tab, area-pane-subscriptions, area-tab-editor, area-onboarding, area-organize-2, area-cleanup-2, area-theme, area-chat-video-card,
+  area-25, area-27, area-29, area-30, area-31, area-32,
+  area-extras, area-128, area-extras-2, area-78, area-79, area-80, area-88, area-91, area-92, area-93, area-94, area-95, area-96,
+  area-33, area-extension,
   area-playlists,
+  # browser round: contract, backend, Desktop, extension bar, extension actions
+  area-contract, area-prefs, area-history, area-extension-bar, area-extension-actions,
 ]
 
 modules:
@@ -34,11 +36,11 @@ modules:
   plugin/api/extras.py: area-extras
   plugin/api/extension.py: area-extension   # GET/POST /extension/setup ("Set up the extension")
   plugin/api/playlists.py: area-playlists    # local playlists ("Add to playlist", the Playlists tab)
+  plugin/api/prefs.py: area-prefs         # GET/PATCH /prefs/browser (browser preferences)
   # ---------------------------------------------------------------- RPC (plugin.<id>.<group>.<verb>, gateway only)
   plugin/rpc/organize.py: area-organize
   plugin/rpc/cleanup.py: area-cleanup
   plugin/rpc/themes.py: area-themes
-  plugin/rpc/lists.py: area-lists
   plugin/rpc/pair.py: area-pair          # pair.start
   plugin/rpc/jobs.py: area-ai          # job.cancel
   # ---------------------------------------------------------------- extension (own server)
@@ -51,6 +53,8 @@ modules:
   plugin/ext/feed.py: area-feed
   plugin/ext/queue.py: area-cleanup
   plugin/ext/search.py: area-search
+  plugin/ext/package.py: area-extension     # GET /ext/package (the extension updates itself)
+  plugin/ext/library.py: area-prefs       # the browser's library, actions and preferences (/ext/library, …)
   # ---------------------------------------------------------------- other plugin modules (for gen_stubs)
   plugin/_bootstrap.py: area-bootstrap
   plugin/_id.py: area-bootstrap
@@ -88,8 +92,7 @@ modules:
   plugin/blueprints.py: area-blueprints
   plugin/routines/installer.py: area-blueprints
   plugin/core/maintenance.py: area-maintenance
-  plugin/core/extras_hn.py: area-extras
-  plugin/core/lists.py: area-lists
+  plugin/core/prefs.py: area-prefs        # BrowserPrefsService (meta.browser_prefs)
 
 # Desktop routes (ROUTES_AREA): key → unit that owns the page. Paths in shared/ids.ts (DESKTOP_ROUTES).
 desktop_routes:
@@ -105,8 +108,8 @@ dialogs:
   organize: area-organize-2
   theme: area-theme
   list-import: area-extras-2
-  history: area-history
-  create-tab: area-history
+  history: area-history      # the history screen (was a "Coming soon" placeholder)
+  create-tab: area-create-tab
 
 # Other Desktop contributions (ids in shared/ids.ts; not checked by --check)
 surfaces:
@@ -114,3 +117,13 @@ surfaces:
   status-chip: area-pane-subscriptions
   palette: area-pane-subscriptions
   chat-video-card: area-chat-video-card
+
+# Browser round (0.2): who edits what outside the plugin modules above (not checked by --check).
+# The contract files (contract/**, shared/**) and the route lists of the extension
+# (extension/src/lib/routes.ts; the contract examples, now extension/test/contract-examples.ts) belong to area-contract.
+browser_round:
+  contract: area-contract                         # contract/**, shared/**, routes.ts, contract-examples.ts
+  backend: area-prefs                          # plugin/core/{prefs,taxonomy}.py, plugin/api/{prefs,taxonomy}.py, plugin/ext/{library,state}.py
+  desktop: area-history                          # desktop-src/** (⭐ folders, "In the browser", history, export/import)
+  extension-bar: area-extension-bar                    # extension/src/content/sidebar/**, popup/**, background/prefs.ts, manifest commands
+  extension-actions: area-extension-actions                # extension/src/background/library.ts, the "This channel" card, edit mode

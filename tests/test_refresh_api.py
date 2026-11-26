@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import importlib.util
 import multiprocessing as mp
-import os
 import random
 import socket
 import sqlite3
@@ -41,7 +40,7 @@ if "tube_pkg" not in sys.modules:  # a multiprocessing child (spawn) does not lo
 
 import pytest  # noqa: E402
 from _spawn import children_can_import  # noqa: E402
-from _timing import fast_budget  # noqa: E402
+from _timing import assert_fast, assert_fast_samples, timed  # noqa: E402
 from fakes import FakeYouTube, build_fake_world  # noqa: E402
 from fakes import seed_world as _seed  # noqa: E402
 
@@ -56,6 +55,10 @@ from tube_pkg.ext import _server  # noqa: E402
 
 DAY = 86_400
 FAKE_PORT = 23456
+GATE_HOLD_S = 15.0
+"""How long held work (an RSS fetch, a status read) waits for the test to open its gate."""
+LOCK_HOLD_S = 4.0
+"""How long the other process holds the SQLite write lock (the test releases it earlier)."""
 
 
 def _load_gen_types() -> Any:
@@ -155,12 +158,6 @@ def wait_until(pred: Any, timeout: float = 10.0) -> None:
     raise AssertionError("condition did not become true in time")
 
 
-def timed(fn: Any, *args: Any) -> tuple[Any, float]:
-    t0 = time.perf_counter()
-    out = fn(*args)
-    return out, time.perf_counter() - t0
-
-
 class SlowYouTube(FakeYouTube):
     """Slow, counting ``FakeYouTube``: ``delay`` per RSS and a ``gate`` that holds the cycle."""
 
@@ -174,8 +171,8 @@ class SlowYouTube(FakeYouTube):
 
     def fetch_channel_rss(self, channel_id: str) -> T.RssFeed:
         self.entered.set()
-        if self.gate is not None:
-            self.gate.wait(15)
+        if self.gate is not None and not self.gate.wait(GATE_HOLD_S):
+            self.gate.set()  # nobody opened it (a test failing): let every held fetch go at once
         if self.delay:
             time.sleep(self.delay)
         with self._mx:
@@ -326,15 +323,17 @@ def test_status_shape_counts_and_server(env: Env) -> None:
 def test_status_kicks_due_refresh_without_waiting(env: Env) -> None:
     ids = env.channels(5)
     env.yt.gate = threading.Event()  # the cycle gets stuck on the 1st RSS
-    data, dt = timed(status)
-    assert dt < fast_budget(), dt
-    assert env.yt.entered.wait(5)
-    assert env.ref.is_running()
+    data, seconds, budget = timed(status)
+    # the answer came back while the cycle is parked on the gate: it did not wait for it
+    assert env.ref.is_running() and env.yt.fetched == 0, "/status waited for the cycle"
     assert data["refresh_running"] is True  # kick before the read, on the same worker thread
+    assert env.yt.entered.wait(5)
+    assert_fast(status, first=(seconds, budget), what="/status (kick)")
     env.yt.gate.set()
     env.idle()
     assert env.yt.fetched == len(ids)
-    assert status()["last_rss_at"] == env.clock.now()
+    # a poll waits for its read only STATUS_WAIT_S; a read that ends later lands on a next poll
+    wait_until(lambda: status()["last_rss_at"] == env.clock.now())
 
 
 def test_status_under_50ms_while_slow_cycle_runs(env: Env) -> None:
@@ -344,18 +343,27 @@ def test_status_under_50ms_while_slow_cycle_runs(env: Env) -> None:
     env.yt.gate = threading.Event()
     assert check_ok("postRefresh", api_refresh.post_refresh({}, {}))["result"] == "started"
     assert env.yt.entered.wait(5)
-    times: list[float] = []
+    # the first poll of the process waits for real counts (STATUS_COLD_WAIT_S) by design: it is
+    # not part of the series; it still has to come back while the cycle is parked
+    assert status()["new_total"] > 0 and env.yt.fetched == 0, "the first poll waited for the cycle"
+    samples: list[tuple[float, float]] = []
+    running: list[bool] = []
     for i in range(40):
         if i == 10:
-            env.yt.gate.set()  # half with the cycle stuck, half with it writing
-        data, dt = timed(status)
-        times.append(dt)
+            env.yt.gate.set()  # a quarter with the cycle stuck, the rest with it writing
+        data, seconds, budget = timed(status)
+        running.append(env.ref.is_running())
+        if i < 10:  # the answer came back while the cycle is parked on the gate
+            assert env.yt.fetched == 0, f"poll {i} waited for the held cycle"
+        samples.append((seconds, budget))
         assert data["new_total"] > 0
-    assert max(times) < fast_budget(), f"max={max(times) * 1000:.1f} ms"
+    assert all(running[:10]) and running[10], "the polls ran while the cycle was stuck, writing"
+    times = sorted(s for s, _ in samples)
     print(
-        f"/status with a cycle: max {max(times) * 1000:.1f} ms, mean "
-        f"{sum(times) / len(times) * 1000:.1f} ms"
+        f"/status with a cycle: median {times[len(times) // 2] * 1000:.1f} ms, p90 "
+        f"{times[int(len(times) * 0.9) - 1] * 1000:.1f} ms, max {times[-1] * 1000:.1f} ms"
     )
+    assert_fast_samples(samples, what="/status with a cycle")
     env.idle()
 
 
@@ -404,8 +412,15 @@ def test_status_degrades_field_by_field(env: Env, wire: Any) -> None:
     set_meta(env.db, T.META_LAST_RSS_AT, str(env.clock.now() - 5))
     set_meta(env.db, R.META_RSS_DOWN_SINCE, str(env.clock.now() - 60))
     set_meta(env.db, R.META_RSS_FALLBACK_CHANNELS, "3")
-    data = status()
-    assert data["last_rss_at"] == env.clock.now() - 5  # live field
+    data: dict[str, Any] = {}
+
+    def fresh() -> bool:
+        """A poll waits for its read only STATUS_WAIT_S; a slower read lands on a next poll."""
+        data.clear()
+        data.update(status())
+        return data["last_rss_at"] == env.clock.now() - 5
+
+    wait_until(fresh)  # live field
     assert data["rss_down_since"] == env.clock.now() - 60 and data["rss_fallback_channels"] == 3
     assert data["new_total"] == first["new_total"]  # last known value
     assert data["new_by_tab"] == first["new_by_tab"] and data["fav_new"] == first["fav_new"]
@@ -419,22 +434,41 @@ def test_first_status_waits_for_real_counts_not_zeros(env: Env, wire: Any) -> No
     assert expected > 0
 
     class SlowStatus:
+        """The first read takes 0.15 s (well above STATUS_WAIT_S, below STATUS_COLD_WAIT_S); the
+        next ones are held on ``gate``."""
+
         def __init__(self, inner: Any) -> None:
             self.inner = inner
+            self.gate = threading.Event()
+            self.reads_done = 0
 
         def __getattr__(self, name: str) -> Any:
             return getattr(self.inner, name)
 
         def status(self) -> T.StatusSnapshot:
-            time.sleep(0.15)  # well above STATUS_WAIT_S, below STATUS_COLD_WAIT_S
-            return self.inner.status()
+            if self.reads_done == 0:
+                time.sleep(0.15)
+            else:
+                self.gate.wait(GATE_HOLD_S)
+            snap = self.inner.status()
+            self.reads_done += 1
+            return snap
 
-    wire.set("refresher", SlowStatus(env.ref))
+    slow = SlowStatus(env.ref)
+    wire.set("refresher", slow)
     api_status.reset()  # freshly started process: nothing known
-    assert status()["new_total"] == expected
-    t0 = time.monotonic()
-    assert status()["new_total"] == expected  # already known: back to the short budget
-    assert time.monotonic() - t0 < 0.12
+    try:
+        assert status()["new_total"] == expected
+        data, seconds, budget = timed(status)
+        assert data["new_total"] == expected  # already known: the last value
+        # the answer came back while this poll's read is still held: it did not wait for it
+        assert slow.reads_done == 1, "the known-values poll waited for its read"
+        # back to the short wait: with the read held, the cold wait would last all of
+        # STATUS_COLD_WAIT_S
+        assert seconds < api_status.STATUS_COLD_WAIT_S / 2, seconds
+        assert_fast(status, first=(seconds, budget), extra=api_status.STATUS_WAIT_S, what="/status")
+    finally:
+        slow.gate.set()
 
 
 def test_status_never_fails_when_everything_breaks(
@@ -482,15 +516,17 @@ def test_status_answers_fast_while_other_process_holds_the_db(env: Env, tmp_path
     set_meta(env.db, T.META_LAST_RSS_AT, str(env.clock.now() - 3 * 3600))  # grace period expires
     ctx = mp.get_context("spawn")
     ready, release = ctx.Event(), ctx.Event()
-    proc = ctx.Process(target=_hold_write_lock, args=(path, ready, release, 4.0))
+    proc = ctx.Process(target=_hold_write_lock, args=(path, ready, release, LOCK_HOLD_S))
     with children_can_import(__name__, __file__):
         proc.start()
     try:
         assert ready.wait(30)
-        times = []
+        samples = []
         for _ in range(5):
-            raw, dt = timed(api_status.get_status, None, {})
-            times.append(dt)
+            raw, seconds, budget = timed(api_status.get_status, None, {})
+            # did not wait for the lock: the other process holds it for LOCK_HOLD_S
+            assert seconds < LOCK_HOLD_S / 4, seconds
+            samples.append((seconds, budget))
             data = check_ok("getStatus", raw)
             assert data["new_total"] == first["new_total"]
             assert data["ext_port"] == FAKE_PORT
@@ -498,14 +534,19 @@ def test_status_answers_fast_while_other_process_holds_the_db(env: Env, tmp_path
         # away — never the 5 s busy_timeout. The budget is that wait plus a fast call (the wait
         # alone left a slower machine 15 ms for everything else).
         assert api_status.STATUS_WAIT_S < 0.05
-        assert max(times) < api_status.STATUS_WAIT_S + fast_budget(), times
-        print(f"/status with the database locked elsewhere: max {max(times) * 1000:.1f} ms")
+        assert_fast_samples(
+            samples, extra=api_status.STATUS_WAIT_S, what="/status with the database locked"
+        )
+        print(
+            "/status with the database locked elsewhere: max"
+            f" {max(s for s, _ in samples) * 1000:.1f} ms"
+        )
     finally:
         release.set()
         proc.join(15)
     wait_until(lambda: env.ref.last_rss_at() == env.clock.now() or env.ref.is_running(), 10)
     env.idle()
-    assert status()["last_rss_at"] == env.clock.now()
+    wait_until(lambda: status()["last_rss_at"] == env.clock.now())  # a next poll gets the read
 
 
 # =========================================================================== POST /refresh
@@ -515,11 +556,14 @@ def test_refresh_twice_second_is_running_one_cycle(env: Env) -> None:
     ids = env.channels(8)
     env.not_due()
     env.yt.gate = threading.Event()
-    first, dt1 = timed(api_refresh.post_refresh, {"force": True}, {})
-    second, dt2 = timed(api_refresh.post_refresh, {}, {})
+    first, seconds1, budget1 = timed(api_refresh.post_refresh, {"force": True}, {})
+    # the answer came back while the cycle is parked on the gate: it did not wait for it
+    assert env.ref.is_running() and env.yt.fetched == 0, "POST /refresh waited for the cycle"
+    second, seconds2, budget2 = timed(api_refresh.post_refresh, {}, {})
     assert check_ok("postRefresh", first) == {"result": "started"}
     assert check_ok("postRefresh", second) == {"result": "running"}
-    assert dt1 < fast_budget() and dt2 < fast_budget(), (dt1, dt2)
+    for sample in ((seconds1, budget1), (seconds2, budget2)):
+        assert_fast(api_refresh.post_refresh, {}, {}, first=sample, what="POST /refresh")
     assert check_ok("postRefresh", api_refresh.post_refresh({"force": False}, {})) == {
         "result": "running"
     }
@@ -565,14 +609,23 @@ def test_refresh_does_not_hold_the_request_when_db_is_locked(env: Env) -> None:
     env.channels(2)
     ctx = mp.get_context("spawn")
     ready, release = ctx.Event(), ctx.Event()
-    proc = ctx.Process(target=_hold_write_lock, args=(path, ready, release, 4.0))
+    proc = ctx.Process(target=_hold_write_lock, args=(path, ready, release, LOCK_HOLD_S))
     with children_can_import(__name__, __file__):
         proc.start()
     try:
         assert ready.wait(30)
-        out, dt = timed(api_refresh.post_refresh, {"force": True}, {})
-        assert check_ok("postRefresh", out) == {"result": "running"}  # request accepted, queued
-        assert dt < api_refresh.REFRESH_WAIT_S + 0.2, dt
+        out, seconds, budget = timed(api_refresh.post_refresh, {"force": True}, {})
+        # request accepted, queued: a route that waited for the kick would say "started" once
+        # the other process let the lock go
+        assert check_ok("postRefresh", out) == {"result": "running"}
+        assert_fast(
+            api_refresh.post_refresh,
+            {"force": True},
+            {},
+            first=(seconds, budget),
+            extra=api_refresh.REFRESH_WAIT_S,
+            what="POST /refresh with the database locked",
+        )
     finally:
         release.set()
         proc.join(15)
@@ -586,9 +639,18 @@ def test_refresh_does_not_hold_the_request_when_db_is_locked(env: Env) -> None:
 def test_refresh_channel_started_running_and_errors(env: Env) -> None:
     ids = env.channels(3)
     env.yt.gate = threading.Event()
-    out, dt = timed(api_refresh.post_refresh_channel, {}, {"channel_id": ids[1]})
-    assert check_ok("postRefreshChannel", out) == {"result": "started"} and dt < fast_budget()
+    out, seconds, budget = timed(api_refresh.post_refresh_channel, {}, {"channel_id": ids[1]})
+    assert check_ok("postRefreshChannel", out) == {"result": "started"}
+    # the answer came back while the channel refresh is parked on the gate: it did not wait
+    assert env.ref.kick_channel_active(ids[1]) and env.yt.fetched == 0, "it waited"
     assert env.yt.entered.wait(5)
+    assert_fast(
+        api_refresh.post_refresh_channel,
+        {},
+        {"channel_id": ids[1]},
+        first=(seconds, budget),
+        what="POST /refresh/{channel_id}",
+    )
     again = api_refresh.post_refresh_channel({}, {"channel_id": ids[1]})
     assert check_ok("postRefreshChannel", again) == {"result": "running"}
     other = api_refresh.post_refresh_channel({}, {"channel_id": ids[2]})
@@ -810,7 +872,9 @@ class ChildYouTube:
 
 
 def _two_process_worker(db_path: str, name: str, barrier: Any, out: Any) -> None:
-    os.environ["TUBE_DB_PATH"] = db_path
+    from tube_pkg.adapters import storage
+
+    storage.detach(db_path)  # plan B4: in code, never through the environment
     from tube_pkg import wiring as w
     from tube_pkg.api import refresh as ar
     from tube_pkg.api import status as st

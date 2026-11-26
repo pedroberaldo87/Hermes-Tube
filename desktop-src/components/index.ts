@@ -71,7 +71,9 @@ export {
 // small pieces and states
 export { Count, type CountProps, Dot, type DotTone, Stat, type StatProps, StatSkeleton, WHY_ICON, Why, type WhyProps } from './misc'
 export { WhyBadge } from './WhyBadge'
+export { type ArtKind, ExtPageArt, type ExtPageArtProps } from './ext-page-art'
 export { EmptyView, type EmptyViewProps, ErrorView, LoadingState, QueryView, RpcUnavailableNotice } from './states'
+export { TextsGate, type TextsGateProps } from './TextsGate'
 
 // kit utilities (for screens that compose with the kit)
 export { formatNumber, formatRelative, useFormatCount, useInGrid, useLocale, useUiLocale } from './kit'

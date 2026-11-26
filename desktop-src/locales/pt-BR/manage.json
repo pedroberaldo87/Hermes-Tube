@@ -64,7 +64,8 @@
     "new": "Nova pasta",
     "placeholder": "Nome da pasta",
     "rename": "Renomear {name}",
-    "drop": "Solte para mover para cá"
+    "drop": "Solte para mover para cá",
+    "favorite": "Favorito: {name}"
   },
   "picker": {
     "filter": "Digite para filtrar",
@@ -121,7 +122,9 @@
     "undo": "Desfazer",
     "undone": "Desfeito",
     "undo_failed": "Não deu para desfazer: {error}",
-    "failed": "Não deu para salvar: {error}"
+    "failed": "Não deu para salvar: {error}",
+    "folder_favorite_on": "Pasta “{name}” adicionada aos favoritos",
+    "folder_favorite_off": "Pasta “{name}” tirada dos favoritos"
   },
   "row_error": "Não salvou: {error}",
   "banner": {
@@ -150,5 +153,44 @@
     "connect_hint": "Conectar um navegador ou adicionar um canal",
     "connected": "Navegador conectado",
     "connected_hint": "Ver navegadores conectados ou adicionar um canal"
+  },
+  "more": {
+    "label": "Mais ações",
+    "history": "Histórico",
+    "export": "Exportar backup",
+    "import": "Importar backup…"
+  },
+  "backup": {
+    "title": "Importar um backup",
+    "exported": "Escolha onde salvar {file}",
+    "exporting": "Exportando o backup…",
+    "export_failed": "Não deu para exportar o backup: {error}",
+    "confirm_title": "Importar este backup?",
+    "contents": "{channels} canais, {folders} pastas, {tabs} abas",
+    "effect_merge": "Acrescenta o que falta",
+    "effect_existing": "Canais, pastas e abas que você já tem ficam como estão",
+    "effect_videos": "O estado dos vídeos do backup (visto, para depois, arquivado) entra nos vídeos que ainda não têm estado aqui",
+    "effect_keep": "Nada daqui é apagado",
+    "effect_queue": "Nenhum canal é cancelado nem entra na fila de cancelamento",
+    "confirm": "Importar",
+    "importing": "Importando…",
+    "cancel": "Agora não",
+    "done_title": "Backup importado",
+    "done_desc": "Isto é o que entrou a partir do arquivo.",
+    "report": {
+      "channels": "Canais",
+      "folders": "Pastas",
+      "tags": "Tags",
+      "tabs": "Abas",
+      "videos": "Vídeos",
+      "skipped": "Ignorados"
+    },
+    "warnings": "Observações",
+    "close": "Pronto",
+    "import_failed": "Não deu para importar o backup: {error}",
+    "error_too_big": "Este arquivo passa de {max}. Escolha um arquivo de backup do HermesTube.",
+    "error_unreadable": "Não deu para ler este arquivo. Escolha um arquivo de backup do HermesTube (.json).",
+    "error_not_backup": "Este arquivo não é um backup do HermesTube.",
+    "error_newer": "Este backup vem de uma versão mais nova do HermesTube. Atualize o HermesTube e importe de novo."
   }
 }

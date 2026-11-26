@@ -147,7 +147,7 @@ export function folderCounts(rows: readonly ChannelRow[], folders: readonly Fold
   return out
 }
 
-/** Folders in tree order (siblings by `sort` and name), with the level. */
+/** Folders in tree order (siblings: ⭐ first, then by `sort` and name), with the level. */
 export function folderTree(folders: readonly Folder[]): Array<{ folder: Folder; level: number }> {
   const known = new Set(folders.map((f) => f.id))
   const byParent = new Map<string | null, Folder[]>()
@@ -157,7 +157,8 @@ export function folderTree(folders: readonly Folder[]): Array<{ folder: Folder; 
     list.push(f)
     byParent.set(p, list)
   }
-  for (const list of byParent.values()) list.sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name))
+  for (const list of byParent.values())
+    list.sort((a, b) => Number(b.favorite === true) - Number(a.favorite === true) || a.sort - b.sort || a.name.localeCompare(b.name))
   const out: Array<{ folder: Folder; level: number }> = []
   const seen = new Set<string>()
   const walk = (p: string | null, level: number) => {

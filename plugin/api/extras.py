@@ -45,11 +45,6 @@ def _msg(key: str, **kw: Any) -> str:
     return _TEXT[lang.short(lang.resolve(settings))][key].format(**kw)
 
 
-def extras_off() -> Envelope:
-    """The answer of everything that belongs to an Extra while Extras are off: ``conflict``."""
-    return fail("conflict", _msg("off"))
-
-
 def _state() -> dict[str, Any]:
     return {
         "honest_thumbnails": False,

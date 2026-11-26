@@ -2,7 +2,7 @@
 # installable package. This file only holds development dependencies and tool settings.
 [project]
 name = "tube-plugin-workspace"
-version = "0.0.0"
+version = "0.2.2"
 description = "Hermes Agent plugin: YouTube subscriptions organizer (workspace config)"
 requires-python = ">=3.11"
 license = "MIT"

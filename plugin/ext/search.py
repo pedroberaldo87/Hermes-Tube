@@ -44,8 +44,13 @@ def get_search_jobs(
 ) -> Envelope:
     """GET /ext/search-jobs.
 
-    Delegated searches (pending → claimed, one device per job); polled every 3 s only while
+    Delegated searches (pending → claimed, one device per job); polled every 3 s while
     search_pending > 0. A job past ``expires_at`` is not delivered.
+
+    An extension that executes searches also calls this on every state read, even with nothing
+    pending: that call is what tells the server to wait for the extension at all
+    (``Searcher.claim`` stores it; ``T.SEARCH_EXECUTOR_WINDOW_S``). Without it the server runs
+    every search itself, at once.
     """
     if device is None:
         return fail("unauthorized", "Bearer device token required")

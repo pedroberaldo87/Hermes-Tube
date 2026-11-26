@@ -10,8 +10,8 @@
 //     one compact column otherwise;
 //   - smaller code boxes (still easy to read out loud);
 //   - "Or do it by hand" is a disclosure, closed unless it is the way forward.
-import { useLayoutEffect } from 'react'
-import { CLASS_PREFIX, resolveCss } from '../../lib/style'
+import { useSheet } from '../../components/sheet'
+import { CLASS_PREFIX } from '../../lib/style'
 
 export const ONBOARDING_STYLE_ATTR = `data-${CLASS_PREFIX}onboarding`
 
@@ -65,6 +65,16 @@ export const ONBOARDING_CSS = `
   border-radius: 7px;
 }
 
+/* the code step is current (the extension asks for it): the code stands out */
+.PFX_obcode { border-radius: 10px; padding: var(--PFX_s2); margin: calc(-1 * var(--PFX_s2)); transition: box-shadow var(--PFX_dur) var(--PFX_ease), background var(--PFX_dur) var(--PFX_ease); }
+.PFX_obcode[data-highlight='true'] { box-shadow: 0 0 0 2px var(--PFX_ring); background: var(--ui-bg-quinary); }
+
+/* "Another computer": its own block under the code (left-aligned, a line above it), never part of the code card */
+.PFX_obnet { align-self: stretch; text-align: left; border-top: 1px solid var(--ui-stroke-tertiary); padding-top: var(--PFX_s3); }
+
+/* the three steps of the window connected to another computer's Hermes: one step per line, a little apart */
+.PFX_obremote-steps { display: flex; flex-direction: column; gap: var(--PFX_s1); margin: 0; padding: 0; list-style: none; }
+
 /* ------------------------------------------------ "Or do it by hand" (disclosure) */
 
 .PFX_obmanual {
@@ -110,6 +120,25 @@ export const ONBOARDING_CSS = `
   padding-left: 1.4em;
 }
 
+/* ------------------------------------------------ the gesture in progress: text, where to click (~480 px), next/back */
+
+.PFX_obstep { display: flex; flex-direction: column; gap: var(--PFX_s1); min-width: 0; }
+.PFX_obstep-row { display: flex; flex-direction: column; align-items: flex-start; gap: var(--PFX_s2); min-width: 0; }
+.PFX_obstep-row > .PFX_xart { margin-top: var(--PFX_s1); }
+.PFX_obstep-nav { display: flex; flex-wrap: wrap; align-items: center; gap: var(--PFX_s2); }
+
+/* short window (1280×720): still no scrolling, so a smaller drawing with the buttons beside it, and the steps ahead
+   keep only their title until they are current (before the browser opens, the current step waits too: it keeps its
+   drawing) */
+@media (max-height: 880px) {
+  .PFX_obstep-row { flex-direction: row; align-items: flex-end; }
+  .PFX_obstep-row > .PFX_xart { flex: 0 1 300px; max-width: 300px; min-width: 0; }
+  .PFX_obstep-row > .PFX_obstep-nav { flex: none; flex-direction: column; align-items: flex-start; flex-wrap: nowrap; }
+  .PFX_steps:has(.PFX_xart) > .PFX_step[data-status='waiting']:not(:has(.PFX_xart)) .PFX_step-detail { display: none; }
+  /* the update steps above already say what the browser's "older extension" line says */
+  .PFX_obpair-side:has([data-step='reload']) .PFX_srow > .PFX_obdevice-note { display: none; }
+}
+
 /* ------------------------------------------------ "Stuck? Hermes can help": one line */
 
 .PFX_obask {
@@ -134,35 +163,50 @@ export const ONBOARDING_CSS = `
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .PFX_obmanual-caret {
+  .PFX_obmanual-caret,
+  .PFX_obcode {
     transition: none;
+  }
+}
+
+/* ------------------------------------------------ "In the browser": a row without the icon column */
+
+/* its own section under "Connected browsers": the same distance as between the dialog's sections */
+.PFX_obprefs {
+  margin-top: var(--PFX_s4);
+}
+
+.PFX_srow.PFX_obprefs-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: var(--PFX_s2);
+}
+
+.PFX_obprefs-note {
+  margin: var(--PFX_s2) 0 0;
+  color: var(--PFX_fg3);
+}
+
+/* ------------------------------------------------ "Connected browsers": the older-extension line */
+
+/* The kit's wrapping reason (srow-reason-wrap), on its own grid line under the name and "Disconnect", across the
+   row; without the kit's 3-line cap, so what to do is never cut with "…" (the sentence is kept short instead). */
+.PFX_srow > .PFX_srow-reason-wrap.PFX_obdevice-note {
+  grid-column: 2 / -1;
+  display: block;
+  margin-top: 2px;
+  overflow: visible;
+  text-overflow: clip;
+  -webkit-line-clamp: none;
+  line-clamp: none;
+}
+
+/* narrow dialog: the position choice goes under its label */
+@container PFX_dialog (max-width: 460px) {
+  .PFX_srow.PFX_obprefs-row[data-part='browser-position'] {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 `
 
-let users = 0
-let mounted: HTMLStyleElement | null = null
-
-/** Mounts the Welcome dialog sheet while any Welcome dialog is on screen. */
-export function useOnboardingStyles(): void {
-  useLayoutEffect(() => {
-    if (typeof document === 'undefined' || !document.head) return
-    users++
-    if (!mounted || !mounted.isConnected) {
-      mounted = document.head.querySelector<HTMLStyleElement>(`style[${ONBOARDING_STYLE_ATTR}]`)
-      if (!mounted) {
-        mounted = document.createElement('style')
-        mounted.setAttribute(ONBOARDING_STYLE_ATTR, '')
-        document.head.appendChild(mounted)
-      }
-      mounted.textContent = resolveCss(ONBOARDING_CSS)
-    }
-    return () => {
-      users = Math.max(0, users - 1)
-      if (!users && mounted) {
-        mounted.remove()
-        mounted = null
-      }
-    }
-  }, [])
-}
+/** Mounts the Welcome dialog sheet while any Welcome dialog is on screen (components/sheet.ts). */
+export const useOnboardingStyles = (): void => useSheet(ONBOARDING_STYLE_ATTR, ONBOARDING_CSS)

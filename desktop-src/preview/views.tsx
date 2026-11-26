@@ -164,7 +164,7 @@ function HomeView({ density: initial }: { density: Density }) {
     >
       <Toolbar end={<ModeSwitch value={density} onChange={setDensity} />}>
         <FilterBar query={query} onQueryChange={setQuery} placeholder="Search this tab">
-          <FolderChip folder={{ id: 'tech', name: 'Tecnologia' }} onClick={() => undefined} />
+          <FolderChip folder={{ id: 'tech', name: 'Technology' }} onClick={() => undefined} />
           <TagChip tag={{ id: 'ai', name: 'ia' }} active onClick={() => undefined} />
         </FilterBar>
       </Toolbar>
@@ -371,7 +371,7 @@ function ThemeView() {
     >
       <Stack direction="row" gap={2} align="center" wrap>
         <Codicon name="sparkle" size={14} />
-        <span className={cx('t-head')}>Agentes de IA</span>
+        <span className={cx('t-head')}>AI agents</span>
         <span className={cx('t-label')}>· topic · refreshes every 7 days</span>
       </Stack>
       <StepProgress
@@ -398,7 +398,7 @@ function ThemeView() {
             key={r.channel}
             subject={channelById(r.channel).title}
             avatar={avatarOf(r.channel)}
-            target="Inteligência artificial"
+            target="Artificial intelligence"
             reason={r.reason}
             confidence={r.confidence}
             onAccept={() => undefined}
@@ -585,7 +585,7 @@ function GalleryView() {
       <GalleryBlock title="QuickActions">
         <QuickActions
           actions={[
-            { id: 'watched', label: 'Visto', icon: 'eye', shortcut: 'w', onSelect: () => undefined },
+            { id: 'watched', label: 'Watched', icon: 'eye', shortcut: 'w', onSelect: () => undefined },
             { id: 'later', label: 'Later', icon: 'clock', shortcut: 'l', onSelect: () => undefined, pressed: true },
             { id: 'archive', label: 'Archive', icon: 'archive', shortcut: 'e', onSelect: () => undefined }
           ]}
@@ -596,7 +596,7 @@ function GalleryView() {
         <TabBarSkeleton count={5} />
         <Toolbar end={<ModeSwitch value={density} onChange={setDensity} />}>
           <FilterBar query="rust" onQueryChange={() => undefined} resultCount={12} onClear={() => undefined}>
-            <FolderChip folder={{ id: 'tech', name: 'Tecnologia' }} count={12} active onClick={() => undefined} />
+            <FolderChip folder={{ id: 'tech', name: 'Technology' }} count={12} active onClick={() => undefined} />
             <TagChip tag={TAGS[0]} onRemove={() => undefined} />
           </FilterBar>
         </Toolbar>
@@ -608,8 +608,8 @@ function GalleryView() {
           <ChannelAvatar title="/noclip" thumb={null} size={32} />
           <ChannelAvatar title="CGP Grey" thumb="https://yt3.googleusercontent.com/invalid-avatar=s88" size={32} />
           <ChannelAvatarSkeleton size={32} />
-          <FolderChip folder={{ id: 'science', name: 'Ciência' }} />
-          <FolderChip folder={{ id: 'tech', name: 'Tecnologia' }} count={8} active onClick={() => undefined} />
+          <FolderChip folder={{ id: 'science', name: 'Science' }} />
+          <FolderChip folder={{ id: 'tech', name: 'Technology' }} count={8} active onClick={() => undefined} />
           <TagChip tag={TAGS[1]} />
           <TagChip tag={TAGS[3]} onClick={() => undefined} onRemove={() => undefined} />
           <ChipSkeleton />
@@ -641,19 +641,19 @@ function GalleryView() {
           ]}
         />
         <StepProgressSkeleton count={3} />
-        <SuggestionGroup title="Inteligência artificial" count={2} model="claude-sonnet" onAcceptAll={() => undefined} onRejectAll={() => undefined}>
+        <SuggestionGroup title="Artificial intelligence" count={2} model="claude-sonnet" onAcceptAll={() => undefined} onRejectAll={() => undefined}>
           <SuggestionRow
             subject="Two Minute Papers"
             avatar={avatarOf('UCbfYPyITQ-7l4upoX8nvctg')}
-            target="Inteligência artificial"
+            target="Artificial intelligence"
             reason="Weekly summaries of AI papers"
             model="claude-sonnet"
             confidence={0.94}
             onAccept={() => undefined}
             onReject={() => undefined}
           />
-          <SuggestionRow subject="Andrej Karpathy" avatar={avatarOf('UCXUPKJO5MZQN11PqgIvyuvQ')} target="Inteligência artificial" reason="Long lectures" status="accepted" />
-          <SuggestionRow subject="The Verge" avatar={avatarOf('UCddiUEpeqJcYeBxX1IVBKvQ')} target="Notícias" reason="Tech news" status="rejected" />
+          <SuggestionRow subject="Andrej Karpathy" avatar={avatarOf('UCXUPKJO5MZQN11PqgIvyuvQ')} target="Artificial intelligence" reason="Long lectures" status="accepted" />
+          <SuggestionRow subject="The Verge" avatar={avatarOf('UCddiUEpeqJcYeBxX1IVBKvQ')} target="News" reason="Tech news" status="rejected" />
           <SuggestionRowSkeleton />
         </SuggestionGroup>
         <ApprovalCard
@@ -696,8 +696,8 @@ function GalleryView() {
           <Dot tone="warning" label="warning" />
           <Dot tone="error" label="error" />
         </Stack>
-        <Why why={{ via: 'folder', label: 'Ciência', detail: null }} />
-        <Why why={{ via: 'theme', label: 'Agentes de IA', detail: 'cited 3× in the searches' }} />
+        <Why why={{ via: 'folder', label: 'Science', detail: null }} />
+        <Why why={{ via: 'theme', label: 'AI agents', detail: 'cited 3× in the searches' }} />
         <Why why={{ via: 'hn', label: 'HN: best starting point for backprop', detail: null }} />
       </GalleryBlock>
       <GalleryBlock title="Banner">

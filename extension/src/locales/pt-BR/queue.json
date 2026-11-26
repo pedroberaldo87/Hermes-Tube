@@ -1,8 +1,8 @@
 {
   "overlay_title_unsubscribe": "Hermes está cancelando inscrições que você aprovou",
   "overlay_title_resubscribe": "Hermes está reinscrevendo em canais que você aprovou",
-  "progress_unsubscribe": "cancelando {index} de {total} · {channel}",
-  "progress_resubscribe": "reinscrevendo {index} de {total} · {channel}",
+  "progress_unsubscribe": "Cancelando a inscrição {index} de {total} · {channel}",
+  "progress_resubscribe": "Reinscrevendo {index} de {total} · {channel}",
   "overlay_note": "Só itens que você aprovou no Hermes. Deixe esta aba à vista; ela fecha sozinha.",
   "overlay_stop": "Parar",
   "overlay_stopped": "Parando. Nada mais será alterado.",

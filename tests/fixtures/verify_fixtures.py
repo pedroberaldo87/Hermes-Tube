@@ -1,17 +1,19 @@
-"""Confere as fixtures de tests/fixtures (unidade area-40). Só biblioteca padrão, sem rede.
+"""Checks the fixtures in tests/fixtures. Standard library only, no network.
 
-Uso: python -I tests/fixtures/verify_fixtures.py     → sai 0 se tudo ok, 1 se algo falhou.
+Usage: python -I tests/fixtures/verify_fixtures.py
+(exits 0 if all is well, 1 if something failed).
 
-Checagens:
-- todo arquivo citado na tabela do README.md existe, e todo arquivo da pasta está na tabela;
-- RSS (youtube/rss/*.xml): XML válido, 15 <entry>, cada uma com media:description;
-- busca (youtube/search/*.html): ytInitialData presente e decodificável, ≥ 10 videoId distintos;
-- canal/watch: ytInitialData (e ytInitialPlayerResponse no watch) quando a página é 200;
-- /shorts/: status 200 para o Short e 303 para o vídeo normal;
-- hackertube/videos.sample.jsonl: 200 linhas JSON válidas com ``vid``;
-- export do MyTube: JSON válido, ~15 canais, 3 pastas aninhadas, 4 tags;
-- páginas sintéticas: marcadas como SINTÉTICO e com os seletores do MyTube;
-- tamanho total da pasta < 25 MB.
+Checks:
+- every file cited in the README.md table exists, and every file in the folder is in the table;
+- RSS (youtube/rss/*.xml): valid XML, 15 <entry>, each with media:description;
+- search (youtube/search/*.html): ytInitialData present and decodable, ≥ 10 distinct videoId;
+- channel/watch: ytInitialData (and ytInitialPlayerResponse on watch) when the page is a 200;
+- /shorts/: status 200 for the Short and 303 for the regular video;
+- hackertube/videos.sample.jsonl: 200 valid JSON lines with ``vid``;
+- MyTube export: valid JSON, ~15 channels, 3 nested folders, 4 tags;
+- synthetic pages: marked as SINTÉTICO (the marker the generators write) and with the
+  MyTube selectors;
+- total folder size < 25 MB.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ MAX_BYTES = 25 * 1024 * 1024
 ATOM = "{http://www.w3.org/2005/Atom}"
 MRSS = "{http://search.yahoo.com/mrss/}"
 VIDEO_ID = re.compile(r'"videoId":"([A-Za-z0-9_-]{11})"')
-# arquivos da pasta que não são fixtures e não precisam estar na tabela
+# files in the folder that are not fixtures and need no table row
 NOT_FIXTURES = {"README.md", "verify_fixtures.py", ".gitkeep"}
 
 failures: list[str] = []
@@ -41,7 +43,7 @@ def check(ok: bool, msg: str) -> bool:
 
 
 def extract_json(text: str, marker: str):
-    """Decodifica o objeto JSON que vem logo depois de ``marker`` (ex.: ``var ytInitialData``)."""
+    """Decodes the JSON object that comes right after ``marker`` (e.g. ``var ytInitialData``)."""
     i = text.find(marker)
     if i < 0:
         return None
@@ -55,9 +57,9 @@ def extract_json(text: str, marker: str):
 
 
 def readme_files() -> list[str]:
-    """Caminhos (relativos a tests/fixtures) da 1ª coluna das tabelas do README."""
+    """Paths (relative to tests/fixtures) in the 1st column of the README tables."""
     readme = HERE / "README.md"
-    if not check(readme.is_file(), "README.md existe"):
+    if not check(readme.is_file(), "README.md exists"):
         return []
     out = []
     for line in readme.read_text(encoding="utf-8").splitlines():
@@ -78,25 +80,25 @@ def all_files() -> list[Path]:
 
 def check_readme() -> None:
     cited = readme_files()
-    check(len(cited) > 0, f"README cita {len(cited)} arquivos")
+    check(len(cited) > 0, f"README cites {len(cited)} files")
     for rel in cited:
-        check((HERE / rel).is_file(), f"citado no README existe: {rel}")
+        check((HERE / rel).is_file(), f"cited in the README and exists: {rel}")
     cited_set = set(cited)
     for p in all_files():
         rel = p.relative_to(HERE).as_posix()
         if rel in NOT_FIXTURES:
             continue
-        check(rel in cited_set, f"arquivo está na tabela do README: {rel}")
+        check(rel in cited_set, f"file is in the README table: {rel}")
 
 
 def check_rss() -> None:
     files = sorted((HERE / "youtube/rss").glob("*.xml"))
-    check(len(files) >= 2, f"RSS: {len(files)} canais (≥ 2)")
+    check(len(files) >= 2, f"RSS: {len(files)} channels (≥ 2)")
     for f in files:
         try:
             root = ET.parse(f).getroot()
         except ET.ParseError as e:
-            check(False, f"RSS {f.name}: XML inválido ({e})")
+            check(False, f"RSS {f.name}: invalid XML ({e})")
             continue
         entries = root.findall(f"{ATOM}entry")
         with_desc = sum(
@@ -105,19 +107,19 @@ def check_rss() -> None:
         check(len(entries) == 15, f"RSS {f.name}: {len(entries)} <entry> (= 15)")
         check(
             with_desc == len(entries) and with_desc > 0,
-            f"RSS {f.name}: media:description em {with_desc}/{len(entries)}",
+            f"RSS {f.name}: media:description in {with_desc}/{len(entries)}",
         )
 
 
 def check_search() -> None:
     files = sorted((HERE / "youtube/search").glob("*.html"))
-    check(len(files) >= 4, f"busca: {len(files)} páginas (≥ 4)")
+    check(len(files) >= 4, f"search: {len(files)} pages (≥ 4)")
     for f in files:
         text = f.read_text(encoding="utf-8", errors="replace")
         data = extract_json(text, "var ytInitialData")
         ids = set(VIDEO_ID.findall(text))
-        check(data is not None, f"busca {f.name}: ytInitialData decodificável")
-        check(len(ids) >= 10, f"busca {f.name}: {len(ids)} videoId distintos (≥ 10)")
+        check(data is not None, f"search {f.name}: ytInitialData decodable")
+        check(len(ids) >= 10, f"search {f.name}: {len(ids)} distinct videoId (≥ 10)")
 
 
 def check_channel_and_watch() -> None:
@@ -126,7 +128,7 @@ def check_channel_and_watch() -> None:
         if ".404." in f.name:
             check(
                 "var ytInitialData" not in text and len(text) < 10_000,
-                f"canal {f.name}: resposta 404 real (sem ytInitialData)",
+                f"channel {f.name}: real 404 response (no ytInitialData)",
             )
             continue
         data = extract_json(text, "var ytInitialData")
@@ -138,7 +140,7 @@ def check_channel_and_watch() -> None:
         )
         check(
             bool(re.fullmatch(r"UC[A-Za-z0-9_-]{22}", ext)),
-            f"canal {f.name}: externalId {ext or '—'}",
+            f"channel {f.name}: externalId {ext or '—'}",
         )
     for f in sorted((HERE / "youtube/watch").glob("*.html")):
         text = f.read_text(encoding="utf-8", errors="replace")
@@ -146,37 +148,37 @@ def check_channel_and_watch() -> None:
         vid = (player or {}).get("videoDetails", {}).get("videoId", "")
         check(
             vid != "" and vid in f.name,
-            f"watch {f.name}: ytInitialPlayerResponse com videoId {vid or '—'}",
+            f"watch {f.name}: ytInitialPlayerResponse with videoId {vid or '—'}",
         )
         check(
             extract_json(text, "var ytInitialData") is not None,
-            f"watch {f.name}: ytInitialData decodificável",
+            f"watch {f.name}: ytInitialData decodable",
         )
 
 
 def check_shorts() -> None:
     expected = {"short.": "200", "normal.": "303"}
     files = sorted((HERE / "youtube/shorts").glob("*.txt"))
-    check(len(files) == 2, f"shorts: {len(files)} capturas (= 2)")
+    check(len(files) == 2, f"shorts: {len(files)} captures (= 2)")
     for f in files:
         text = f.read_text(encoding="utf-8")
         m = re.search(r"^HTTP/\S+ (\d{3})", text, re.MULTILINE)
         status = m.group(1) if m else "—"
         want = next((v for k, v in expected.items() if f.name.startswith(k)), "?")
-        check(status == want, f"shorts {f.name}: status {status} (esperado {want})")
-        check("# command: curl -sI" in text, f"shorts {f.name}: comando registrado")
+        check(status == want, f"shorts {f.name}: status {status} (expected {want})")
+        check("# command: curl -sI" in text, f"shorts {f.name}: command recorded")
         cookies = re.findall(
             r"^set-cookie:\s*([^=;\s]+)=([^;]*)", text, re.MULTILINE | re.IGNORECASE
         )
         check(
             all(v == "<redacted>" for _, v in cookies),
-            f"shorts {f.name}: valores de set-cookie redigidos ({len(cookies)})",
+            f"shorts {f.name}: set-cookie values redacted ({len(cookies)})",
         )
 
 
 def check_hackertube() -> None:
     f = HERE / "hackertube/videos.sample.jsonl"
-    if not check(f.is_file(), "hackertube: videos.sample.jsonl existe"):
+    if not check(f.is_file(), "hackertube: videos.sample.jsonl exists"):
         return
     lines = f.read_text(encoding="utf-8").splitlines()
     good = 0
@@ -189,14 +191,14 @@ def check_hackertube() -> None:
             r"[A-Za-z0-9_-]{11}", str(obj.get("vid", ""))
         ):
             good += 1
-    check(len(lines) == 200, f"hackertube: {len(lines)} linhas (= 200)")
+    check(len(lines) == 200, f"hackertube: {len(lines)} lines (= 200)")
     check(
         good == len(lines),
-        f"hackertube: {good}/{len(lines)} linhas JSON válidas com vid",
+        f"hackertube: {good}/{len(lines)} valid JSON lines with vid",
     )
     check(
         (HERE / "hackertube/LICENSE-NOTE.md").is_file(),
-        "hackertube: LICENSE-NOTE.md existe",
+        "hackertube: LICENSE-NOTE.md exists",
     )
     for big in (
         "embeddings.npy",
@@ -206,7 +208,7 @@ def check_hackertube() -> None:
     ):
         check(
             not (HERE / "hackertube" / big).exists(),
-            f"hackertube: {big} não versionado",
+            f"hackertube: {big} not versioned",
         )
 
 
@@ -238,10 +240,10 @@ def check_mytube() -> None:
             n += 1
         return n
 
-    check(13 <= len(channels) <= 17, f"mytube export: {len(channels)} canais (~15)")
+    check(13 <= len(channels) <= 17, f"mytube export: {len(channels)} channels (~15)")
     check(
         len(folders) == 3 and max(map(depth, folders)) == 3,
-        f"mytube export: {len(folders)} pastas, aninhamento 3",
+        f"mytube export: {len(folders)} folders, nesting 3",
     )
     check(
         len(state.get("tags", [])) == 4,
@@ -249,7 +251,7 @@ def check_mytube() -> None:
     )
     check(
         (d / "youtube-channel-videos.html").is_file(),
-        "mytube: youtube-channel-videos.html copiado",
+        "mytube: youtube-channel-videos.html copied",
     )
 
     for name in (
@@ -257,19 +259,19 @@ def check_mytube() -> None:
         "feed-channels.dom-only.synthetic.html",
     ):
         text = (d / name).read_text(encoding="utf-8")
-        check("SINTÉTICO" in text, f"{name}: marcado como SINTÉTICO")
+        check("SINTÉTICO" in text, f"{name}: marked as SINTÉTICO")
         check(
             text.count("ytd-channel-renderer") > 0 and "yt-lockup-view-model" in text,
-            f"{name}: itens DOM do scraper",
+            f"{name}: scraper DOM items",
         )
     data = extract_json(
         (d / "feed-channels.synthetic.html").read_text(encoding="utf-8"),
         "var ytInitialData = ",
     )
-    check(data is not None, "feed-channels.synthetic.html: ytInitialData decodificável")
+    check(data is not None, "feed-channels.synthetic.html: ytInitialData decodable")
 
     sub = (d / "subscribe-button.synthetic.html").read_text(encoding="utf-8")
-    check("SINTÉTICO" in sub, "subscribe-button.synthetic.html: marcado como SINTÉTICO")
+    check("SINTÉTICO" in sub, "subscribe-button.synthetic.html: marked as SINTÉTICO")
     for state_name in (
         "not-subscribed",
         "subscribed-classic",
@@ -279,13 +281,13 @@ def check_mytube() -> None:
     ):
         check(
             f'data-fixture-state="{state_name}"' in sub,
-            f"subscribe-button.synthetic.html: estado {state_name}",
+            f"subscribe-button.synthetic.html: state {state_name}",
         )
 
 
 def check_size() -> None:
     total = sum(p.stat().st_size for p in all_files())
-    check(total < MAX_BYTES, f"tamanho total {total / 1024 / 1024:.1f} MB (< 25 MB)")
+    check(total < MAX_BYTES, f"total size {total / 1024 / 1024:.1f} MB (< 25 MB)")
 
 
 def main() -> int:
@@ -301,9 +303,9 @@ def main() -> int:
     ):
         try:
             step()
-        except Exception as e:  # noqa: BLE001 — qualquer erro vira falha legível
+        except Exception as e:  # noqa: BLE001 — any error becomes a readable failure
             check(False, f"{step.__name__}: {type(e).__name__}: {e}")
-    print(f"\n{'FALHOU' if failures else 'OK'}: {len(failures)} falha(s)")
+    print(f"\n{'FAILED' if failures else 'OK'}: {len(failures)} failure(s)")
     return 1 if failures else 0
 
 

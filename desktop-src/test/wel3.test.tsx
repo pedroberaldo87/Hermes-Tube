@@ -8,7 +8,7 @@ import { PLUGIN_ID, RPC_CAPABILITY, STATUS_POLL_MS, rpcMethod } from '../../shar
 import { PairPanel } from '../dialogs/onboarding/pair'
 import { AUTO_CLOSE_S, LIVE_POLL_MS, SYNC_PATIENCE_MS } from '../dialogs/onboarding/model'
 import { setPluginContext } from '../lib/ctx'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { $windowVisible } from '../lib/status'
 import enJson from '../locales/en/onboarding.json'
 import { advance, flush, render } from './render'

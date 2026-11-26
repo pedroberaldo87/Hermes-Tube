@@ -1,6 +1,7 @@
 // Folder list to the left of the table: click filter (with recursive count within the chosen relation),
 // drop target (moves the dragged row or the selection), create and rename folder in place. "All" is not a drop target;
-// "No folder" removes from the folder. At 420–700 px the page swaps this list for a picker in the filter bar.
+// "No folder" removes from the folder. ⭐ per folder (the same star as a channel row; ⭐ folders come first among their
+// siblings, the order comes from `folderTree`). At 420–700 px the page swaps this list for a picker in the filter bar.
 import { Codicon } from '@hermes/plugin-sdk'
 import { type CSSProperties, type DragEvent, type KeyboardEvent, useRef, useState } from 'react'
 import type { Folder } from '../../../shared/api-types'
@@ -18,9 +19,11 @@ export interface RailProps {
   onDropTo: (target: string | null, dt: DataTransfer) => void
   onCreate: (name: string) => void
   onRename: (id: string, name: string) => void
+  /** ⭐ / un-⭐ a folder. */
+  onFavorite?: (folder: Folder) => void
 }
 
-export function Rail({ tree, counts, current, onSelect, onDropTo, onCreate, onRename }: RailProps) {
+export function Rail({ tree, counts, current, onSelect, onDropTo, onCreate, onRename, onFavorite }: RailProps) {
   const t = useT('manage')
   const fmt = useFormatCount()
   const [over, setOver] = useState<string | null>(null)
@@ -73,6 +76,20 @@ export function Rail({ tree, counts, current, onSelect, onDropTo, onCreate, onRe
               <Codicon name={opts.icon} size={14} className={cx('mrail-icon')} />
               <span className={cx('truncate')}>{label}</span>
             </button>
+            {opts.folder && onFavorite ? (
+              <button
+                type="button"
+                className={cx('bare mrail-fav')}
+                data-part="rail-fav"
+                aria-pressed={opts.folder.favorite === true}
+                /* a fixed name with the state in aria-pressed, like the channel star (never "Remove …, pressed") */
+                aria-label={t('rail.favorite', { name: label })}
+                title={t('rail.favorite', { name: label })}
+                onClick={() => onFavorite(opts.folder!)}
+              >
+                <Codicon name={opts.folder.favorite ? 'star-full' : 'star-empty'} size={12} />
+              </button>
+            ) : null}
             {opts.folder ? (
               <button
                 type="button"

@@ -9,6 +9,7 @@
 // Tailored failures: `fail(route, error)` (contract error envelope), `transport(route)` (transport 404),
 // `everything(error)` (every route; e.g. `plugin_disabled`) and `rpc = 'unavailable'` (-32601 on describe).
 import type {
+  BrowserPrefs,
   Channel,
   ChannelRow,
   ChangeRecord,
@@ -94,6 +95,7 @@ export class World {
   changes: ChangeRecord[] = []
   suggestions: Suggestion[]
   devices: Device[]
+  browserPrefs: BrowserPrefs = { bar_position: 'left', only_favorites: false, home_enabled: false, home_replaces_youtube: false, updated_at: null }
   cleanupDismissed = new Set<string>()
   calls: WorldRequest[] = []
   missing: string[] = []
@@ -477,6 +479,22 @@ export class World {
       'GET /videos': (req) => ({ items: this.videos.filter((v) => (req.query.ids ?? '').split(',').includes(v.id)).map((v) => this.feedItem(v)) }),
       'GET /changes': (req) => ({ items: this.changes.slice(0, Number(req.query.limit ?? 50)) }),
       'GET /devices': () => ({ items: this.devices }),
+      // the extension the plugin ships (the connected browsers compare it with the version each one reports)
+      'GET /extension/setup': () => ({
+        state: 'installed',
+        path: '/home-folder/ana/HermesTube Extension',
+        bundled_version: '0.2.0',
+        installed_version: '0.2.0',
+        platform: 'macos',
+        browsers: []
+      }),
+      // the extension's server: this computer only (the default)
+      'GET /network': () => ({ bind: 'loopback', listening: 'loopback', pending: false, port: 47615, addresses: [], suggested: null, reason: '' }),
+      'GET /prefs/browser': () => ({ ...this.browserPrefs }),
+      'PATCH /prefs/browser': (req) => {
+        this.browserPrefs = { ...this.browserPrefs, ...(req.body ?? {}), updated_at: Math.floor(Date.now() / 1000) }
+        return { ...this.browserPrefs }
+      },
       'GET /demo': () => ({ loaded: false }),
       'GET /jobs': () => ({ items: [] }),
       'GET /jobs/{id}': () => {

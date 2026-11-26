@@ -8,7 +8,6 @@
     "status_error": "Não deu para ler o estado mais recente"
   },
   "actions": {
-    "extras": "Extras",
     "refresh": "Atualizar",
     "new_tab": "Nova aba",
     "mark_read": "Marcar como lido"
@@ -115,9 +114,12 @@
   },
   "welcome": {
     "lead": "Escolha um caminho para começar. Dá para somar os outros depois.",
+    "connected_lead": "Seu navegador está conectado. Ainda não chegou nenhuma inscrição dele. Espere a primeira leitura, cole um canal ou experimente a demonstração.",
+    "connected_title": "Navegador conectado",
+    "connected_desc": "Ainda não chegou nenhuma inscrição deste navegador. A primeira leitura das suas inscrições no YouTube costuma levar um minuto. Enquanto isso, você pode colar um canal ou carregar a demonstração.",
     "group": "Como começar",
     "pair_title": "Conectar a extensão do navegador",
-    "pair_desc": "Traz todas as suas inscrições e o histórico do navegador — sem senha, nada sai da sua máquina.",
+    "pair_desc": "Traz todas as suas inscrições e o histórico do navegador, sem senha. Elas vão só para o seu próprio Hermes.",
     "pair_action": "Parear agora",
     "pair_hint": "Cerca de 1 min",
     "link_title": "Colar um canal",
@@ -233,6 +235,6 @@
     "items_label": "Vídeos em {name}",
     "playlist_empty_title": "Esta playlist está vazia",
     "playlist_empty_desc": "Use Adicionar à playlist em qualquer vídeo para colocá-lo aqui.",
-    "local_note": "Guardada no HermesTube neste computador, não na sua conta do YouTube."
+    "local_note": "Guardada no HermesTube (neste Hermes), não na sua conta do YouTube."
   }
 }

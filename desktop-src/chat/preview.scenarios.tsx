@@ -10,7 +10,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import type { Channel, FeedItem } from '../../shared/api-types'
 import type { Scenario } from '../components'
 import { cx } from '../lib/style'
-import { ChatVideoCard, MascotSettings } from './index'
+import { ChatVideoCard } from './index'
 
 const WIDTHS = [360, 600, 900]
 const NOW_S = Math.floor(Date.now() / 1000)
@@ -245,16 +245,6 @@ export const scenarios: Scenario[] = [
         {card(KURZ)}
         {card(FIRESHIP)}
         {card(UNKNOWN)}
-      </Reply>
-    )
-  },
-  {
-    id: 'chat-mascot-setting',
-    title: 'Chat · mascot setting',
-    widths: [360, 600],
-    render: () => (
-      <Reply>
-        <MascotSettings />
       </Reply>
     )
   }

@@ -3,8 +3,16 @@
   "loading": "Loading…",
   "empty": "Nothing here yet",
   "retry": "Try again",
+  "update_restart": "Restart Hermes to finish updating HermesTube.",
+  "stale_screen": {
+    "text": "HermesTube was updated. To use the new version, open the command palette and run “Reload desktop plugins”.",
+    "reload": "Open command palette"
+  },
   "close": "Close",
   "error_title": "Something went wrong",
+  "texts_unavailable": "HermesTube couldn't load its texts from Hermes.",
+  "plugin_absent": "HermesTube is not installed on the Hermes this window is connected to ({name}).",
+  "plugin_absent_unnamed": "HermesTube is not installed on the Hermes this window is connected to.",
   "open_desktop_backend": "This needs Hermes' AI. Open it from the Hermes Desktop app with its local backend (or use /tube in the chat).",
   "reconnect_open_hermes": "Open Hermes to reconnect the browser extension.",
   "already_executed": "Already executed — use Resubscribe in Cleanup → Ex-subscriptions.",
@@ -14,14 +22,12 @@
   "nav": {
     "home": "Subscriptions",
     "manage": "Manage subscriptions",
-    "cleanup": "Cleanup",
-    "extras": "Extras"
+    "cleanup": "Cleanup"
   },
   "routes": {
     "home": "Subscriptions",
     "manage": "Manage",
     "cleanup": "Cleanup",
-    "extras": "Extras",
     "watch": "Watch"
   },
   "pane": {
@@ -40,8 +46,7 @@
     "organize": "Subscriptions: organize with Hermes",
     "cleanup": "Subscriptions: cleanup",
     "new-theme-tab": "Subscriptions: new topic tab",
-    "refresh-now": "Subscriptions: refresh now",
-    "open-extras": "Subscriptions: extras"
+    "refresh-now": "Subscriptions: refresh now"
   },
   "refresh": {
     "started": "Refreshing subscriptions…",
@@ -53,13 +58,8 @@
     "tab-editor": "Tab",
     "organize": "Organize with Hermes",
     "theme": "New topic tab",
-    "list-import": "Import a list",
     "history": "History",
     "create-tab": "Create a tab from the selection"
-  },
-  "placeholder": {
-    "title": "Coming soon",
-    "description": "This screen is still being built."
   },
   "video": {
     "new": "New",
@@ -76,14 +76,6 @@
       "s": "{count} s"
     },
     "views": "{count} views",
-    "why": {
-      "folder": "Folder",
-      "tag": "Tag",
-      "channel": "Channel",
-      "theme": "Topic",
-      "hn": "Hacker News",
-      "list": "List"
-    },
     "badge": {
       "hn": "HN recommends"
     }
@@ -111,6 +103,7 @@
     "expired": "The pairing code expired.",
     "used": "The pairing code was already used.",
     "locked": "Too many attempts. Generate a new code.",
+    "invite_refused": "The extension's invitation can't be used.",
     "ext_endpoint_down": "The extension endpoint is down. Open Hermes to reconnect.",
     "internal": "Unexpected error."
   },
@@ -123,7 +116,6 @@
       "archive": "Archive",
       "up": "Like",
       "down": "Not for me",
-      "open": "Open",
       "watched_do": "Mark as watched",
       "watched_undo": "Undo watched",
       "later_do": "Save to Watch later",
@@ -201,7 +193,6 @@
     },
     "approval": {
       "what": "What will happen",
-      "cancel": "Cancel",
       "not_now": "Not now"
     },
     "pairing": {
@@ -232,9 +223,17 @@
       "title": "Welcome",
       "tagline": "Your subscriptions. Your way."
     },
-    "dialog": {
-      "more_above": "More above",
-      "more_below": "More below"
+    "demo": {
+      "notice": "The demo is loaded. Some channels here are demo channels.",
+      "clear": "Clear the demo",
+      "review_title": "Clear the demo?",
+      "review_desc": "Only what the demo added is removed.",
+      "effect_channels": "The demo channels leave your list.",
+      "effect_folders": "The demo folders and the demo topic tab are removed. A folder that also holds your own channels stays.",
+      "effect_keep": "Your own channels, folders and favorites stay as they are. Nothing changes on YouTube.",
+      "confirm": "Clear the demo",
+      "cleared": "Demo cleared. Only the demo channels were removed.",
+      "clear_failed": "We couldn't clear the demo. Try again."
     }
   },
   "sections": {
@@ -252,7 +251,7 @@
     "failed": "Couldn't save the playlist: {error}",
     "picker": {
       "title": "Add to playlist",
-      "description": "Your playlists stay in HermesTube, on this computer. Nothing changes on YouTube.",
+      "description": "Your playlists stay in HermesTube, in this Hermes. Nothing changes on YouTube.",
       "loading": "Loading your playlists…",
       "empty": "No playlists yet. Create the first one below.",
       "new": "New playlist…",

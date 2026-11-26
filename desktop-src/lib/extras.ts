@@ -7,12 +7,6 @@ import { onShellReset } from './lifecycle'
 
 export const $extras = atom<ExtrasState | null>(null)
 
-/**
- * The Extras page is still a "coming soon" notice: while it is, nothing links to it (menu, ⌘K, Home
- * button). The route stays registered. Becomes `true` once the page ships.
- */
-export const EXTRAS_PAGE_READY: boolean = false
-
 onShellReset(() => {
   $extras.set(null)
 })

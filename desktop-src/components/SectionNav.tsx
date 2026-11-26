@@ -1,5 +1,5 @@
 // Header of the single HermesTube page: Back · "HermesTube" · internal tabs (Subscriptions · Manage · Cleanup;
-// Extras only with EXTRAS_PAGE_READY; Watch while a video is open, with its short title and a ✕ that closes it).
+// Watch while a video is open, with its short title and a ✕ that closes it).
 // The app's sidebar has one entry ("HermesTube" → the page); switching sections is OUR state (lib/nav), never
 // `host.navigate` to another route.
 //
@@ -12,6 +12,9 @@
 // arrows; the second is for panels of one screen (role=tab/tabpanel). Here each item is a whole screen.
 // `ShellPage` is the single page itself: the header once and one section at a time (below). `SectionFrame` puts the
 // header above a page mounted on its own (preview, tests); inside `ShellPage` it only passes the page through.
+// Right under the header, above every section (Watch included), the extension update strip (`ExtUpdateStrip`,
+// components/ext-update.tsx): this is the one place that shows it; the sections never do. The reload notice of a screen
+// older than the code on disk (`StaleScreenStrip`, components/stale-screen.tsx) takes the same place, above it.
 import { Button, Codicon, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Tip, useValue } from '@hermes/plugin-sdk'
 import { type ComponentType, type KeyboardEvent, type MouseEvent, type ReactNode, useRef } from 'react'
 import { useT } from '../lib/i18n'
@@ -32,6 +35,8 @@ import {
 } from '../lib/nav'
 import { $watch, tabTitle } from '../lib/player'
 import { cx } from '../lib/style'
+import { ExtUpdateStrip } from './ext-update'
+import { StaleScreenStrip } from './stale-screen'
 
 export type { SectionKey } from '../lib/nav'
 
@@ -46,7 +51,6 @@ const SECTION_ICON: Record<SectionKey, string> = {
   home: 'play-circle',
   manage: 'list-flat',
   cleanup: 'trash',
-  extras: 'sparkle',
   watch: 'play'
 }
 
@@ -201,6 +205,8 @@ export function SectionFrame({ current, children }: SectionFrameProps) {
   return (
     <div className={cx('sections')} data-part="sections">
       <SectionNav current={current} />
+      <StaleScreenStrip />
+      <ExtUpdateStrip />
       {children}
     </div>
   )
@@ -209,7 +215,7 @@ export function SectionFrame({ current, children }: SectionFrameProps) {
 // ------------------------------------------------------------------ the single page
 
 // One center tab: the header and one section shown at a time. main.tsx hands over the screens.
-//  - Page sections (Subscriptions, Manage, Cleanup, Extras) mount the first time they are shown and then stay mounted,
+//  - Page sections (Subscriptions, Manage, Cleanup) mount the first time they are shown and then stay mounted,
 //    hidden, so their state survives a switch (Home tab, filters, selection, scroll) and nothing is fetched again.
 //  - Watch mounts only while it is the current section: leaving it stops the player (a hidden player would keep
 //    playing). Its internal tab stays until ✕.
@@ -239,6 +245,8 @@ export function ShellPage({ sections }: { sections: SectionScreens }) {
     <InShellContext.Provider value={true}>
       <div className={cx('sections shell')} data-part="shell" data-section={current} onKeyDown={onKeyDown} onMouseUp={onMouseUp}>
         <SectionNav current={current} />
+        <StaleScreenStrip />
+        <ExtUpdateStrip />
         {PAGE_SECTIONS.filter((k) => visited.current.has(k)).map((k) => {
           const Screen = sections[k]
           return (

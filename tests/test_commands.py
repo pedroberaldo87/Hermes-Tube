@@ -15,9 +15,11 @@ questions per loop; a local session neither asks nor approves; answers ≤ 500 c
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import importlib
 import importlib.util
+import re
 from collections import deque
 from collections.abc import Iterator
 from pathlib import Path
@@ -28,8 +30,10 @@ from fakes import FakeClock, FakeCtx, FakeLLM, FakeSettings, build_fake_world
 from fakes import seed_world as _seed_world
 
 from tube_pkg import commands, wiring
+from tube_pkg._id import PLUGIN_ID
 from tube_pkg.core import types as T
 
+ROOT = Path(__file__).resolve().parents[1]
 DAY = 86_400
 MAX_CHARS = 500
 
@@ -232,7 +236,7 @@ def test_registered_through_the_plugin(w: Any) -> None:
 
 def test_ctx_none_and_no_ask_choice_answer_in_text(w: Any) -> None:
     out = run(None, "triar")
-    assert "Home" in out
+    assert "Hermes Desktop" in out
     bare = type("Bare", (), {"session_surface": lambda self: "telegram"})()
     out = run(bare, "faxina")
     assert queue_rows(w) == []
@@ -303,7 +307,7 @@ def test_english_aliases_answer_in_english(w: Any) -> None:
     out = run(ChatCtx(), "help")
     assert "triage" in out and "Subcommands" in out
     out = run(LocalCtx("desktop"), "triage")
-    assert "Home" in out and "vídeo" not in out.casefold()
+    assert "Hermes Desktop" in out and "vídeo" not in out.casefold()
 
 
 def test_settings_language_en_for_bare_command(w: Any, wire: Any) -> None:
@@ -400,7 +404,7 @@ def test_triage_none_on_first_question_is_text_without_changes(w: Any) -> None:
     ctx = ChatCtx()  # no script: None (timeout, cancelled, no human)
     out = run(ctx, "triar")
     assert len(ctx.asked) == 1
-    assert "Nada foi alterado" in out and "Home" in out
+    assert "Nada foi alterado" in out and "Hermes Desktop" in out
     assert w.db.query("SELECT * FROM video_state ORDER BY video_id") == before
 
 
@@ -461,20 +465,36 @@ def test_triage_local_or_no_human_never_asks(w: Any, surface: str) -> None:
     ctx = LocalCtx(surface).script_choices("visto", "visto")
     out = run(ctx, "triar")
     assert ctx.asked == []
-    assert "Home" in out and "youtube.com/watch?v=" in out
+    assert "Hermes Desktop" in out and "youtube.com/watch?v=" in out
     assert states(w, new_ids(w)) == {}
 
 
 def test_platform_kwarg_wins_over_surface(w: Any) -> None:
     ctx = ChatCtx().script_choices("visto")
     out = run(ctx, "triar", platform="local")
-    assert ctx.asked == [] and "Home" in out
+    assert ctx.asked == [] and "Hermes Desktop" in out
     ctx = LocalCtx("").script_choices("parar")
     run(ctx, "triar", platform="telegram")
     assert len(ctx.asked) == 1
 
 
 # =========================================================================== cleanup
+#
+# Plan B13 (decision D3): the approval loop runs only in the local Hermes CLI (surface ``cli``);
+# a messaging chat only lists (tests/test_cleanup_approval_owner.py). The loop's invariants below
+# are unchanged, only the surface moved from Telegram to the CLI.
+
+
+class CliCtx(ChatCtx):
+    surface = "cli"
+
+
+class CliRawCtx(RawCtx):
+    surface = "cli"
+
+
+class CliBoomCtx(BoomCtx):
+    surface = "cli"
 
 
 def test_cleanup_exact_click_approves_only_that_group(w: Any) -> None:
@@ -482,7 +502,7 @@ def test_cleanup_exact_click_approves_only_that_group(w: Any) -> None:
     groups = scan.by_group()
     first, *rest = [g for g in commands.CLEANUP_ORDER if g in groups]
     ids = sorted({c.channel_id for c in groups[first]})
-    ctx = ChatCtx().script_choices(review, confirm, *(["pular"] * len(rest)))
+    ctx = CliCtx().script_choices(review, confirm, *(["pular"] * len(rest)))
     out = run(ctx, "faxina")
     rows = queue_rows(w)
     assert sorted(r["channel_id"] for r in rows) == ids
@@ -513,7 +533,7 @@ def test_cleanup_calls_approve_with_ask_choice_and_user(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(w.cleanup, "approve", spy)
-    ctx = ChatCtx().script_choices(review, confirm, "parar")
+    ctx = CliCtx().script_choices(review, confirm, "parar")
     run(ctx, "faxina")
     assert len(calls) == 1
     args, kwargs = calls[0]
@@ -549,7 +569,7 @@ def test_cleanup_calls_approve_with_ask_choice_and_user(
 )
 def test_cleanup_only_the_exact_click_approves(w: Any, answer: Any) -> None:
     stale_scan(w)
-    ctx = RawCtx().script_choices(review, answer, *(["skip"] * 6))
+    ctx = CliRawCtx().script_choices(review, answer, *(["skip"] * 6))
     run(ctx, "faxina")
     assert len(ctx.asked) >= 2  # reached the confirmation
     assert queue_rows(w) == []
@@ -558,7 +578,7 @@ def test_cleanup_only_the_exact_click_approves(w: Any, answer: Any) -> None:
 def test_cleanup_exact_value_through_raw_surface_approves(w: Any) -> None:
     """Positive control for the test above: the exact value returned raw approves."""
     stale_scan(w)
-    ctx = RawCtx().script_choices(review, confirm, "stop")
+    ctx = CliRawCtx().script_choices(review, confirm, "stop")
     run(ctx, "faxina")
     assert len(queue_rows(w)) >= 1
 
@@ -566,7 +586,7 @@ def test_cleanup_exact_value_through_raw_surface_approves(w: Any) -> None:
 @pytest.mark.parametrize("answer", [None, "pular", "parar", "talvez"])
 def test_cleanup_step_one_never_approves(w: Any, answer: Any) -> None:
     stale_scan(w)
-    ctx = ChatCtx().script_choices(answer, *([answer] * 6))
+    ctx = CliCtx().script_choices(answer, *([answer] * 6))
     run(ctx, "faxina")
     assert queue_rows(w) == []
     for _q, ch in ctx.asked:
@@ -575,7 +595,7 @@ def test_cleanup_step_one_never_approves(w: Any, answer: Any) -> None:
 
 def test_cleanup_stop_ends_the_loop(w: Any) -> None:
     stale_scan(w)
-    ctx = ChatCtx().script_choices("parar", review, confirm)
+    ctx = CliCtx().script_choices("parar", review, confirm)
     out = run(ctx, "faxina")
     assert len(ctx.asked) == 1 and queue_rows(w) == []
     assert "parou" in out.casefold() or "nada" in out.casefold()
@@ -583,7 +603,7 @@ def test_cleanup_stop_ends_the_loop(w: Any) -> None:
 
 def test_cleanup_exception_never_approves(w: Any) -> None:
     stale_scan(w)
-    ctx = BoomCtx()
+    ctx = CliBoomCtx()
     out = run(ctx, "faxina")
     assert queue_rows(w) == [] and len(ctx.asked) == 1
     assert "Faxina" in out or "faxina" in out
@@ -591,7 +611,7 @@ def test_cleanup_exception_never_approves(w: Any) -> None:
 
 def test_cleanup_two_groups_both_confirmed(w: Any) -> None:
     scan = stale_scan(w)
-    ctx = ChatCtx().script_choices(review, confirm, review, confirm, "parar")
+    ctx = CliCtx().script_choices(review, confirm, review, confirm, "parar")
     run(ctx, "faxina")
     want = {c.channel_id for c in scan.candidates}
     assert {r["channel_id"] for r in queue_rows(w)} == want
@@ -600,7 +620,7 @@ def test_cleanup_two_groups_both_confirmed(w: Any) -> None:
 
 def test_cleanup_back_on_confirmation_skips_group(w: Any) -> None:
     stale_scan(w)
-    ctx = ChatCtx().script_choices(review, "não, pular", review, "parar")
+    ctx = CliCtx().script_choices(review, "não, pular", review, "parar")
     run(ctx, "faxina")
     assert queue_rows(w) == []
     assert len(ctx.asked) == 4
@@ -608,7 +628,7 @@ def test_cleanup_back_on_confirmation_skips_group(w: Any) -> None:
 
 def test_cleanup_runs_a_scan_when_there_is_none(w: Any) -> None:
     assert w.cleanup.latest_scan() is None
-    ctx = ChatCtx().script_choices("parar")
+    ctx = CliCtx().script_choices("parar")
     out = run(ctx, "faxina")
     assert w.cleanup.latest_scan() is not None
     assert len(ctx.asked) == 1 and "Nerdologia" in ctx.asked[0][0]
@@ -625,16 +645,16 @@ def test_cleanup_nova_forces_a_new_scan(w: Any, monkeypatch: pytest.MonkeyPatch)
         return real(**kw)
 
     monkeypatch.setattr(w.cleanup, "scan", spy)
-    run(ChatCtx().script_choices("parar"), "faxina")
+    run(CliCtx().script_choices("parar"), "faxina")
     assert scans == []
-    run(ChatCtx().script_choices("parar"), "faxina nova")
+    run(CliCtx().script_choices("parar"), "faxina nova")
     assert scans == [1]
 
 
 def test_cleanup_nothing_to_do(w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     empty = T.CleanupScan(scan_id="s", created_at=w.clock.now(), candidates=())
     monkeypatch.setattr(w.cleanup, "latest_scan", lambda: empty)
-    ctx = ChatCtx().script_choices(review, confirm)
+    ctx = CliCtx().script_choices(review, confirm)
     out = run(ctx, "faxina")
     assert ctx.asked == [] and "faxina nova" in out
 
@@ -642,26 +662,26 @@ def test_cleanup_nothing_to_do(w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("args", ["faxina 1", "faxina aprovar tudo", "faxina tudo", "faxina sim"])
 def test_cleanup_invalid_args_never_approve(w: Any, args: str) -> None:
     stale_scan(w)
-    ctx = ChatCtx().script_choices(review, confirm, review, confirm)
+    ctx = CliCtx().script_choices(review, confirm, review, confirm)
     out = run(ctx, args)
     assert ctx.asked == [] and queue_rows(w) == []
     assert "faxina" in out
 
 
-@pytest.mark.parametrize("surface", ["local", "desktop", "cli", "", "cron"])
+@pytest.mark.parametrize("surface", ["local", "desktop", "tui", "", "cron"])
 def test_cleanup_local_points_to_home_and_never_asks(w: Any, surface: str) -> None:
     stale_scan(w)
     ctx = LocalCtx(surface).script_choices(review, confirm)
     out = run(ctx, "faxina")
     assert ctx.asked == [] and queue_rows(w) == []
-    assert "Faxina" in out and "Home" in out
+    assert "Faxina" in out and "Hermes Desktop" in out
     assert "Nerdologia" in out or "3" in out
 
 
 def test_cleanup_local_without_scan_does_not_scan(w: Any) -> None:
     out = run(LocalCtx("desktop"), "faxina")
     assert w.cleanup.latest_scan() is None
-    assert "Home" in out
+    assert "Hermes Desktop" in out
 
 
 def test_cleanup_approval_refused_is_text(w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -671,7 +691,7 @@ def test_cleanup_approval_refused_is_text(w: Any, monkeypatch: pytest.MonkeyPatc
         raise T.ApprovalRefused("recusado")
 
     monkeypatch.setattr(w.cleanup, "approve", refuse)
-    out = run(ChatCtx().script_choices(review, confirm, review, confirm), "faxina")
+    out = run(CliCtx().script_choices(review, confirm, review, confirm), "faxina")
     assert "recusado" in out
     assert queue_rows(w) == []
 
@@ -700,7 +720,7 @@ def _approve_all_pages(q: str, choices: list) -> str:
 
 def test_cleanup_big_group_approves_only_the_channels_named_in_the_question(w: Any) -> None:
     names = _many(w)
-    ctx = ChatCtx().script_choices(*([_approve_all_pages] * commands.MAX_LOOP))
+    ctx = CliCtx().script_choices(*([_approve_all_pages] * commands.MAX_LOOP))
     run(ctx, "faxina")
     approved = {r["channel_id"] for r in queue_rows(w) if r["channel_id"] in names}
     assert approved, "no page was approved"
@@ -733,7 +753,7 @@ def test_cleanup_big_group_one_confirmation_is_one_page(w: Any) -> None:
             return "parar"  # the group's 2nd page: stops here
         return review(q, choices)
 
-    ctx = ChatCtx().script_choices(*([first_manual_page] * commands.MAX_LOOP))
+    ctx = CliCtx().script_choices(*([first_manual_page] * commands.MAX_LOOP))
     run(ctx, "faxina")
     approved = {r["channel_id"] for r in queue_rows(w) if r["channel_id"] in names}
     page = next(q for q, _ in ctx.asked if any(t in q for t in names.values()))
@@ -785,7 +805,7 @@ def test_theme_not_saved_without_exact_click(tw: Any, answer: Any) -> None:
     out = run(ctx, "tema agentes de IA")
     (theme,) = new_themes(tw)
     assert theme.status is T.ThemeStatus.preview
-    assert "Home" in out and "8" in out
+    assert "Hermes Desktop" in out and "8" in out
 
 
 def test_theme_in_english(tw: Any) -> None:
@@ -861,7 +881,35 @@ def test_theme_local_does_not_run_the_long_call(tw: Any, surface: str) -> None:
     ctx = LocalCtx(surface).script_choices("salvar")
     out = run(ctx, "tema agentes de IA")
     assert ctx.asked == [] and new_themes(tw) == []
-    assert "Home" in out
+    assert "Hermes Desktop" in out
+
+
+# =========================================================================== "Home"
+
+_HOME = re.compile(r"\bHome\b")
+
+
+def test_chat_texts_never_send_people_to_a_home() -> None:
+    """B-07: the Desktop screen is Subscriptions in HermesTube; no chat text, routine message
+    or skill line names a "Home" (and routines are installed from Telegram only)."""
+    hits = [
+        (lang, key)
+        for lang, table in commands._TEXT.items()
+        for key, text in table.items()
+        if _HOME.search(text)
+    ]
+    compose = ROOT / "plugin" / "routines" / "compose.py"
+    for node in ast.walk(ast.parse(compose.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _HOME.search(node.value):
+                hits.append(("compose.py", node.lineno))
+    skill = ROOT / "plugin" / "skills" / PLUGIN_ID / "SKILL.md"
+    for n, line in enumerate(skill.read_text(encoding="utf-8").splitlines(), 1):
+        if _HOME.search(line):
+            hits.append(("SKILL.md", n))
+    assert not hits
+    for table in commands._TEXT.values():
+        assert "Telegram" in table["routines_local"]
 
 
 # =========================================================================== routines
@@ -883,8 +931,8 @@ def test_routines_cancelled(w: Any, answer: Any) -> None:
 
 
 def test_routines_with_keys(w: Any) -> None:
-    run(ChatCtx().script_choices("instalar"), "rotinas bom-dia favoritos")
-    assert w.routines.installed == {"bom-dia", "favoritos"}
+    run(ChatCtx().script_choices("instalar"), "rotinas morning-digest favorites-alert")
+    assert w.routines.installed == {"morning-digest", "favorites-alert"}
 
 
 def test_routines_unknown_key(w: Any) -> None:
@@ -899,7 +947,7 @@ def test_routines_local_lists_without_installing(w: Any, surface: str) -> None:
     ctx = LocalCtx(surface).script_choices("instalar")
     out = run(ctx, "rotinas")
     assert ctx.asked == [] and w.routines.installed == set()
-    assert "bom-dia" in out
+    assert "morning-digest" in out
 
 
 def test_routines_stub_installer(w: Any, wire: Any) -> None:
@@ -953,7 +1001,7 @@ def test_routines_remove_exact_click_removes(w: Any, args: str, answer: str) -> 
     question = ctx.asked[0][0]
     for key in T.ROUTINE_KEYS:
         assert key in question  # says what is installed
-    assert "bom-dia" in out
+    assert "morning-digest" in out
     assert ("Removed" in out) if args.startswith("routines") else ("Removidas" in out)
 
 
@@ -1038,13 +1086,13 @@ def test_routines_remove_nothing_installed_does_not_ask(w: Any, args: str) -> No
 @pytest.mark.parametrize("surface", ["local", "desktop", "tui", "cli", "cron", ""])
 @pytest.mark.parametrize("args", ["rotinas remover", "routines remove"])
 def test_routines_remove_local_never_asks_nor_removes(w: Any, surface: str, args: str) -> None:
-    install_all(w, ["bom-dia", "favoritos"])
+    install_all(w, ["morning-digest", "favorites-alert"])
     ctx = LocalCtx(surface).script_choices("remove", "remove")
     out = run(ctx, args)
     assert ctx.asked == []
-    assert installed_keys(w) == {"bom-dia", "favoritos"}
+    assert installed_keys(w) == {"morning-digest", "favorites-alert"}
     assert "hermes cron list" in out and "hermes cron remove" in out
-    assert "bom-dia" in out and "favoritos" in out and "resumo-pasta" not in out
+    assert "morning-digest" in out and "favorites-alert" in out and "folder-digest" not in out
 
 
 def test_routines_remove_ctx_none_and_no_ask_choice(w: Any) -> None:
@@ -1072,10 +1120,20 @@ def test_routines_remove_local_nothing_installed(w: Any, args: str) -> None:
 def test_routines_remove_with_keys(w: Any) -> None:
     install_all(w)
     ctx = ChatCtx().script_choices("remover")
-    out = run(ctx, "rotinas remover bom-dia favoritos")
-    assert installed_keys(w) == set(T.ROUTINE_KEYS) - {"bom-dia", "favoritos"}
-    assert "bom-dia" in ctx.asked[0][0] and "resumo-pasta" not in ctx.asked[0][0]
-    assert "favoritos" in out
+    out = run(ctx, "rotinas remover morning-digest favorites-alert")
+    assert installed_keys(w) == set(T.ROUTINE_KEYS) - {"morning-digest", "favorites-alert"}
+    assert "morning-digest" in ctx.asked[0][0] and "folder-digest" not in ctx.asked[0][0]
+    assert "favorites-alert" in out
+
+
+def test_routines_accept_the_0_1_0_keys(w: Any) -> None:
+    """B-06: the 0.1.0 keys reach the installer under their current names."""
+    run(ChatCtx().script_choices("instalar"), "rotinas bom-dia")
+    assert w.routines.installed == {"morning-digest"}
+    install_all(w)
+    out = run(ChatCtx().script_choices("remover"), "rotinas remover bom-dia")
+    assert installed_keys(w) == set(T.ROUTINE_KEYS) - {"morning-digest"}
+    assert "Unknown" not in out and "desconhecida" not in out
 
 
 def test_routines_remove_unknown_key(w: Any) -> None:
@@ -1169,7 +1227,7 @@ def test_routines_remove_failure_is_reported(w: Any, wire: Any) -> None:
                 "?",
                 [{"value": "cancel", "label": "Cancelar"}, {"value": "remove", "label": "Remover"}],
             )
-            return T.InstallReport(message="Falhou: bom-dia: cron recusou.")
+            return T.InstallReport(message="Falhou: morning-digest: cron recusou.")
 
     install_all(w)
     wire.set("routines", Failing())
@@ -1185,7 +1243,9 @@ def test_routines_install_path_unchanged_mentions_remove(w: Any) -> None:
     assert "/tube routines remove" in out
 
 
-@pytest.mark.parametrize("args", ["rotinas remover", "routines remove", "rotinas remover bom-dia"])
+@pytest.mark.parametrize(
+    "args", ["rotinas remover", "routines remove", "rotinas remover morning-digest"]
+)
 @pytest.mark.parametrize("kind", ["chat", "local"])
 def test_routines_remove_short_plain_text(w: Any, args: str, kind: str) -> None:
     install_all(w)
@@ -1293,7 +1353,7 @@ def test_real_installer_exact_click_removes(real_routines: Any) -> None:
     out = run(ctx, "routines remove")
     assert cron.jobs == {} and shims(home) == []
     assert_remove_question(ctx)
-    assert "Removed" in out and "bom-dia" in out
+    assert "Removed" in out and "morning-digest" in out
     again = _cron_ctx(ChatCtx().script_choices("Remover"), cron, inst)
     out = run(again, "rotinas remover")
     assert again.asked == [] and "Nenhuma rotina instalada" in out
@@ -1344,7 +1404,7 @@ def _conformance_script(inst: Any) -> dict[str, Any]:
     out["question_lists_keys"] = all(k in q for k in T.ROUTINE_KEYS)
     out["after_refusals"] = {i.key for i in inst.list() if i.installed}
     asked.clear()
-    report = inst.remove(answer("remove"), keys=["bom-dia"])
+    report = inst.remove(answer("remove"), keys=["morning-digest"])
     out["remove_one"] = (report.cancelled, report.installed, len(asked))
     asked.clear()
     report = inst.remove(answer("remove"))
@@ -1462,13 +1522,13 @@ def test_real_services_cleanup_exact_click(real_graph: Any) -> None:
         ],
         T.VideoOrigin.rss,
     )
-    # first: a look-alike answer does not approve
-    ctx = RawCtx().script_choices(review, lambda q, ch: confirm(q, ch).upper(), "stop")
+    # first: a look-alike answer does not approve (B13: the approval loop is the local CLI's)
+    ctx = CliRawCtx().script_choices(review, lambda q, ch: confirm(q, ch).upper(), "stop")
     run(ctx, "faxina")
     db = real_graph.db
     assert db.query("SELECT * FROM unsub_queue") == []
     # then: the exact click approves, with approved_via=ask_choice
-    ctx = ChatCtx().script_choices(review, confirm, "parar")
+    ctx = CliCtx().script_choices(review, confirm, "parar")
     out = run(ctx, "faxina")
     rows = db.query("SELECT * FROM unsub_queue")
     assert [(r["channel_id"], r["approved_via"], r["status"]) for r in rows] == [
@@ -1592,8 +1652,9 @@ def test_cleanup_names_and_reasons_are_not_links(w: Any, monkeypatch: pytest.Mon
     out = run(LocalCtx("desktop"), "faxina")
     assert "Claim your prize" in out
     no_markup_link(out)
-    ctx = ChatCtx().script_choices("parar")
-    run(ctx, "faxina", source=src("dm"), platform="telegram")
+    no_markup_link(run(ChatCtx(), "faxina", source=src("dm"), platform="telegram"))  # B13: lists
+    ctx = CliCtx().script_choices("parar")
+    run(ctx, "faxina")
     no_markup_link(ctx.asked[0][0])
 
 
@@ -1676,6 +1737,12 @@ class TypedCtx(ChatCtx):
         )
 
 
+class CliTypedCtx(TypedCtx):
+    """The same typed replies in the local CLI, where the cleanup loop runs (plan B13)."""
+
+    surface = "cli"
+
+
 @pytest.mark.parametrize("typed", ["2", "1", "3"])
 def test_cleanup_repeated_number_never_approves(w: Any, typed: str) -> None:
     stale_scan(w)
@@ -1686,7 +1753,7 @@ def test_cleanup_repeated_number_never_approves(w: Any, typed: str) -> None:
 
 def test_cleanup_repeated_two_stops(w: Any) -> None:
     stale_scan(w)
-    ctx = TypedCtx().script_choices("2", "2", "2")
+    ctx = CliTypedCtx().script_choices("2", "2", "2")
     out = run(ctx, "cleanup")
     assert queue_rows(w) == [] and len(ctx.asked) == 2
     assert commands._t("en", "cleanup_stopped") in out
@@ -1694,7 +1761,7 @@ def test_cleanup_repeated_two_stops(w: Any) -> None:
 
 def test_cleanup_no_typed_text_satisfies_both_steps(w: Any) -> None:
     stale_scan(w)
-    ctx = TypedCtx().script_choices("2", "1", "stop")
+    ctx = CliTypedCtx().script_choices("2", "1", "stop")
     run(ctx, "faxina")
     step1, step2 = ctx.asked[0][1], ctx.asked[1][1]
     candidates = {str(i) for i in range(1, 6)}
@@ -1778,11 +1845,17 @@ def test_shared_chat_routines_install_nothing(w: Any, monkeypatch: pytest.Monkey
 
 
 @pytest.mark.parametrize("chat_type", ["dm", "DM", "private", "direct"])
-def test_direct_chat_works_as_before(w: Any, chat_type: str) -> None:
+def test_direct_chat_lists_the_cleanup_but_never_approves(w: Any, chat_type: str) -> None:
+    # was test_direct_chat_works_as_before: a DM approved; plan B13 (D3) makes it list only
     stale_scan(w)
     ctx = ChatCtx().script_choices(review, confirm, "parar")
-    run(ctx, "faxina", source=src(chat_type), platform="telegram")
-    assert len(ctx.asked) >= 2 and len(queue_rows(w)) >= 1
+    out = run(ctx, "faxina", source=src(chat_type), platform="telegram")
+    assert out != commands._t("pt", "shared_chat") and "Nerdologia" in out
+    assert ctx.asked == [] and queue_rows(w) == []
+    assert commands._t("pt", "cleanup_gateway") in out
+    ctx = ChatCtx().script_choices("parar")
+    run(ctx, "triar", source=src(chat_type), platform="telegram")
+    assert len(ctx.asked) == 1  # the rest of /tube works in a DM as before
 
 
 def test_messaging_without_source_fails_closed(w: Any) -> None:
@@ -1794,7 +1867,7 @@ def test_messaging_without_source_fails_closed(w: Any) -> None:
     assert out == commands._t("pt", "shared_chat")
 
 
-@pytest.mark.parametrize("surface", ["cli", "tui", "desktop", "local", ""])
+@pytest.mark.parametrize("surface", ["tui", "desktop", "local", ""])  # cli asks (plan B13)
 def test_local_surfaces_without_source_keep_working(w: Any, surface: str) -> None:
     stale_scan(w)
     ctx = LocalCtx(surface)
@@ -1850,7 +1923,9 @@ def test_command_wrapper_passes_source_and_platform_from_hermes(w: Any) -> None:
             session_key="k",
             platform="telegram",
         )
-        assert len(chat.asked) >= 2 and len(queue_rows(w)) >= 1
+        # plan B13 (D3): a DM lists and points to the Desktop; it never asks or approves
+        assert chat.asked == [] and queue_rows(w) == []
+        assert commands._t("pt", "cleanup_gateway") in out
         for cb in chat.unload_callbacks:
             cb()
     finally:
@@ -1915,5 +1990,5 @@ def test_routines_without_an_agent_routine_have_no_model_hint(
     w: Any, tmp_path: Path, wire: Any
 ) -> None:
     _real_routines(tmp_path, wire)
-    out = run(ChatCtx().script_choices("install"), "routines bom-dia favoritos")
+    out = run(ChatCtx().script_choices("install"), "routines morning-digest favorites-alert")
     assert "cron edit" not in out, out

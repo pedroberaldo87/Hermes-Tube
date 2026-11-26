@@ -72,30 +72,30 @@ const byTitle = (title: string) => CHANNELS.find((c) => c.title === title) as Ch
 type Spec = [title: string, folder: string, isNew: boolean, why: string, confidence: number, tags?: string[]]
 
 const SPECS: Spec[] = [
-  ['Veritasium', 'Ciência', false, 'Experimentos de física e engenharia explicados', 0.94, ['física']],
-  ['Kurzgesagt – In a Nutshell', 'Ciência', false, 'Animações sobre ciência, espaço e biologia', 0.93],
-  ['3Blue1Brown', 'Ciência', false, 'Matemática visual: álgebra linear, cálculo, redes neurais', 0.88, ['matemática']],
-  ['SmarterEveryDay', 'Ciência', false, 'Física do dia a dia filmada em câmera lenta', 0.86],
-  ['Steve Mould', 'Ciência', false, 'Fenômenos físicos curiosos com demonstração', 0.84],
-  ['J. Kenji López-Alt', 'Culinária', true, 'Receitas com ciência da cozinha, em primeira pessoa', 0.91, ['receitas']],
-  ['Joshua Weissman', 'Culinária', true, 'Receitas caseiras de fast food e pães', 0.89, ['receitas']],
-  ['Binging with Babish', 'Culinária', true, 'Pratos de filmes e séries recriados', 0.87],
-  ['Ethan Chlebowski', 'Culinária', true, 'Técnica de cozinha para o dia a dia', 0.83],
-  ['Adam Ragusea', 'Culinária', true, 'Cozinha caseira e história dos alimentos', 0.74],
-  ["Game Maker's Toolkit", 'Jogos', true, 'Análise de design de jogos', 0.9, ['game design']],
-  ['/noclip', 'Jogos', true, 'Documentários sobre estúdios de games', 0.86],
-  ['Digital Foundry', 'Jogos', true, 'Análise técnica de gráficos e desempenho em jogos', 0.82],
-  ['Summoning Salt', 'Jogos', true, 'História dos recordes de speedrun', 0.78],
-  ['Rick Beato', 'Música', false, 'Teoria musical e análise de canções', 0.92],
-  ['Adam Neely', 'Música', false, 'Teoria musical e o mundo do baixo', 0.88],
-  ['NPR Music', 'Música', false, 'Tiny Desk e apresentações ao vivo', 0.85, ['ao vivo']],
-  ['KEXP', 'Música', false, 'Sessões ao vivo de bandas independentes', 0.81, ['ao vivo']],
-  ['Fireship', 'Tecnologia', false, 'Programação em vídeos curtos de 100 segundos', 0.95, ['programação']],
-  ['Andrej Karpathy', 'Tecnologia', false, 'Aulas sobre redes neurais e modelos de linguagem', 0.93, ['IA']],
-  ['Two Minute Papers', 'Tecnologia', false, 'Artigos de IA resumidos em minutos', 0.9, ['IA']],
-  ['Computerphile', 'Tecnologia', false, 'Ciência da computação explicada por pesquisadores', 0.87],
-  ['Marques Brownlee', 'Tecnologia', false, 'Reviews de celulares e gadgets', 0.86, ['reviews']],
-  ['Linus Tech Tips', 'Tecnologia', false, 'Hardware de PC e reviews', 0.52, ['reviews']]
+  ['Veritasium', 'Science', false, 'Physics and engineering experiments, explained', 0.94, ['physics']],
+  ['Kurzgesagt – In a Nutshell', 'Science', false, 'Animations about science, space and biology', 0.93],
+  ['3Blue1Brown', 'Science', false, 'Visual math: linear algebra, calculus, neural networks', 0.88, ['math']],
+  ['SmarterEveryDay', 'Science', false, 'Everyday physics filmed in slow motion', 0.86],
+  ['Steve Mould', 'Science', false, 'Curious physical phenomena, demonstrated', 0.84],
+  ['J. Kenji López-Alt', 'Cooking', true, 'Recipes with kitchen science, first person', 0.91, ['recipes']],
+  ['Joshua Weissman', 'Cooking', true, 'Homemade fast food and bread recipes', 0.89, ['recipes']],
+  ['Binging with Babish', 'Cooking', true, 'Dishes from films and shows, recreated', 0.87],
+  ['Ethan Chlebowski', 'Cooking', true, 'Everyday cooking technique', 0.83],
+  ['Adam Ragusea', 'Cooking', true, 'Home cooking and food history', 0.74],
+  ["Game Maker's Toolkit", 'Games', true, 'Game design analysis', 0.9, ['game design']],
+  ['/noclip', 'Games', true, 'Documentaries about game studios', 0.86],
+  ['Digital Foundry', 'Games', true, 'Technical analysis of game graphics and performance', 0.82],
+  ['Summoning Salt', 'Games', true, 'The history of speedrun records', 0.78],
+  ['Rick Beato', 'Music', false, 'Music theory and song analysis', 0.92],
+  ['Adam Neely', 'Music', false, 'Music theory and the world of bass', 0.88],
+  ['NPR Music', 'Music', false, 'Tiny Desk and live performances', 0.85, ['live']],
+  ['KEXP', 'Music', false, 'Live sessions by independent bands', 0.81, ['live']],
+  ['Fireship', 'Technology', false, 'Programming in short 100-second videos', 0.95, ['programming']],
+  ['Andrej Karpathy', 'Technology', false, 'Lectures on neural networks and language models', 0.93, ['AI']],
+  ['Two Minute Papers', 'Technology', false, 'AI papers summed up in minutes', 0.9, ['AI']],
+  ['Computerphile', 'Technology', false, 'Computer science explained by researchers', 0.87],
+  ['Marques Brownlee', 'Technology', false, 'Phone and gadget reviews', 0.86, ['reviews']],
+  ['Linus Tech Tips', 'Technology', false, 'PC hardware and reviews', 0.52, ['reviews']]
 ]
 
 function suggestion([title, folder, isNew, why, confidence, tags = []]: Spec, i: number): Suggestion {
@@ -113,13 +113,13 @@ function suggestion([title, folder, isNew, why, confidence, tags = []]: Spec, i:
 }
 
 const ALL = SPECS.map(suggestion)
-const FIRST_BATCHES = ALL.filter((s) => ['Tecnologia', 'Ciência', 'Música'].includes(String(s.payload.folder))).slice(0, 11)
+const FIRST_BATCHES = ALL.filter((s) => ['Technology', 'Science', 'Music'].includes(String(s.payload.folder))).slice(0, 11)
 
 const FOLDERS: Folder[] = [
-  { id: 'f_tec', name: 'Tecnologia', parent_id: null, color: null, sort: 0 },
-  { id: 'f_cie', name: 'Ciência', parent_id: null, color: null, sort: 1 },
-  { id: 'f_mus', name: 'Música', parent_id: null, color: null, sort: 2 },
-  { id: 'f_fis', name: 'Física', parent_id: 'f_cie', color: null, sort: 0 }
+  { id: 'f_tec', name: 'Technology', parent_id: null, color: null, sort: 0 },
+  { id: 'f_cie', name: 'Science', parent_id: null, color: null, sort: 1 },
+  { id: 'f_mus', name: 'Music', parent_id: null, color: null, sort: 2 },
+  { id: 'f_fis', name: 'Physics', parent_id: 'f_cie', color: null, sort: 0 }
 ]
 
 function job(status: Job['status'], extra: Partial<Job> = {}): Job {
@@ -218,13 +218,13 @@ export const scenarios: Scenario[] = [
     id: 'organize-actions',
     title: 'Organize · mid-review (group accepted, folder changed, one declined)',
     widths: WIDTHS,
-    rest: base({ 'GET /suggestions': { items: ALL.filter((s) => s.payload.folder !== 'Ciência') } }),
+    rest: base({ 'GET /suggestions': { items: ALL.filter((s) => s.payload.folder !== 'Science') } }),
     render: show({
       initial: {
         items: ALL,
-        decisions: { ...accepted(ALL.filter((s) => s.payload.folder === 'Ciência')), sg_23: 'rejected' },
-        edits: { [byTitle('Two Minute Papers').id]: 'Tecnologia/IA' },
-        sessionGroups: [{ group: 'grp_demo', ids: ids(ALL.filter((s) => s.payload.folder === 'Ciência')) }]
+        decisions: { ...accepted(ALL.filter((s) => s.payload.folder === 'Science')), sg_23: 'rejected' },
+        edits: { [byTitle('Two Minute Papers').id]: 'Technology/AI' },
+        sessionGroups: [{ group: 'grp_demo', ids: ids(ALL.filter((s) => s.payload.folder === 'Science')) }]
       }
     })
   },

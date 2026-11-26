@@ -34,10 +34,12 @@ export interface VideoCardProps {
   progress?: number | null
   /** Clock for the relative time (tests/preview); default `Date.now()`. */
   now?: number
+  /** 2: the "why it is here" line wraps on up to two lines (the theme preview grid). */
+  whyLines?: 1 | 2
   className?: string
 }
 
-export function VideoCard({ item, variant, layout, actions, onOpen, progress, now, className }: VideoCardProps) {
+export function VideoCard({ item, variant, layout, actions, onOpen, progress, now, whyLines, className }: VideoCardProps) {
   const t = useT()
   const locale = useLocale()
   const inGrid = useInGrid()
@@ -83,7 +85,7 @@ export function VideoCard({ item, variant, layout, actions, onOpen, progress, no
           {kind === 'grid' || kind === 'compact' ? actionsBox : null}
         </div>
         <div className={cx('card-body')} data-part="body">
-          <Why why={why} subject={channelTitle} />
+          <Why why={why} subject={channelTitle} lines={whyLines} />
           <h3 className={cx('card-title', featured ? 't-title' : 't-head')} data-part="title">
             <a
               href={youtubeWatchUrl(video.id)}

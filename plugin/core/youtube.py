@@ -39,6 +39,7 @@ from __future__ import annotations
 import functools
 import json
 import re
+import string
 import unicodedata
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator, Mapping
@@ -201,15 +202,63 @@ def _require_video_id(video_id: Any) -> str:
 # --------------------------------------------------------------------------------------------
 
 
+def _is_youtube_host(host: str) -> bool:
+    """``youtube.com`` or a subdomain of it (exact suffix match after a dot)."""
+    host = host.lower().rstrip(".")
+    return host == "youtube.com" or host.endswith(".youtube.com")
+
+
+_JSON_VAR_CANDIDATES = 64
+"""Most assignments of one name looked at per page (a hostile page cannot make it quadratic)."""
+_LEADING_GAP = 256
+"""Most characters between ``<script ...>`` and the assignment for it to count as the first
+statement of that script."""
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+"""Lowercases ASCII letters only, so the copy has the same length as the page. ``str.lower()`` is
+not length-preserving (``İ`` U+0130 becomes two code points), and offsets found in the page are used
+on the copy (V01-F1)."""
+
+
+def _script_rank(text: str, lower: str, at: int, strict: bool) -> int | None:
+    """Where the assignment at *at* sits: ``None`` outside any ``<script>`` element (``<title>``,
+    attributes, body text: a creator controls those), else a rank (lower is tried first)."""
+    opened = lower.rfind("<script", 0, at)
+    if opened < 0 or lower.rfind("</script", 0, at) > opened:
+        return None
+    tag_end = lower.find(">", opened, at)
+    if tag_end < 0:
+        return None  # still inside the <script ...> tag itself (an attribute value)
+    if not strict:
+        return 2
+    gap = text[tag_end + 1 : at] if at - tag_end <= _LEADING_GAP else "x"
+    return 0 if not gap.strip() else 1
+
+
 def extract_json_var(text: str, name: str) -> Any | None:
-    """First JSON object assigned to *name* in a page (``var x = {…}``,
-    ``window["x"] = {…}``, ``x = {…}``); ``None`` if there is none that decodes."""
-    pattern = re.compile(rf"""(?:\bvar\s+|window\[["']|\b){re.escape(name)}["']?\]?\s*=\s*""")
+    """The JSON object assigned to *name* inside a ``<script>`` element; ``None`` if there is none
+    that decodes.
+
+    Only assignments inside a ``<script>`` count, so a page ``<title>`` (which carries the
+    channel's or the video's own name) can never stand in for the data (plan B7). Order tried:
+    ``var x = {…}`` / ``window["x"] = {…}`` as the first statement of a script (how YouTube ships
+    it), then the same forms anywhere in a script, then a bare ``x = {…}`` in a script."""
+    escaped = re.escape(name)
+    strict = re.compile(rf"""(?:\bvar\s+|window\[["']){escaped}["']?\]?\s*=\s*""")
+    loose = re.compile(rf"""\b{escaped}\s*=\s*""")
+    lower = text.translate(_ASCII_LOWER)
+    ranked: list[tuple[int, int, int]] = []
+    for is_strict, pattern in ((True, strict), (False, loose)):
+        for count, match in enumerate(pattern.finditer(text)):
+            if count >= _JSON_VAR_CANDIDATES:
+                break
+            start = match.end()
+            if start >= len(text) or text[start] != "{":
+                continue
+            rank = _script_rank(text, lower, match.start(), is_strict)
+            if rank is not None:
+                ranked.append((rank, match.start(), start))
     decoder = json.JSONDecoder()
-    for match in pattern.finditer(text):
-        start = match.end()
-        if start >= len(text) or text[start] != "{":
-            continue
+    for _rank, _at, start in sorted(ranked):
         try:
             value, _ = decoder.raw_decode(text, start)
         except ValueError:
@@ -313,6 +362,9 @@ _COUNT_RE = re.compile(
     r"(\d[\d.,\u00a0\u202f ]*)\s*(k|m|b|mil|mi|bi|mil\.|mi\.|bi\.)?(?![a-z])",
     re.IGNORECASE,
 )
+COUNT_TEXT_MAX_CHARS = 200
+"""Characters of a view-count text that are read (``"10.472.419 visualizações"`` is 24). Also keeps
+the number inside what ``int``/``float`` take from a string."""
 _COUNT_SUFFIX = {
     "k": 1_000,
     "m": 1_000_000,
@@ -329,6 +381,7 @@ def parse_count(text: str | None) -> int | None:
     ``None``."""
     if not isinstance(text, str) or not text.strip():
         return None
+    text = text[:COUNT_TEXT_MAX_CHARS]
     if _LIVE_COUNT_RE.search(text):
         return None
     if _ZERO_COUNT_RE.search(text):
@@ -407,8 +460,15 @@ _UNIT_ALIASES = {
     "ano": "year",
     "anos": "year",
 }
-_AGO_EN_RE = re.compile(r"(\d+)\s*([a-z]+)\s+ago\b", re.IGNORECASE)
-_AGO_PT_RE = re.compile(r"\bha\s+(\d+)\s*([a-z]+)", re.IGNORECASE)
+# Bounded on purpose (plan A3): with ``\d+`` and ``[a-z]+`` a long digit run made ``search`` retry
+# from every digit and give back one digit at a time, quadratic in the run (minutes on 40 KB). Now
+# a match starts only where a number starts (``(?<!\d)``), and every repeat has a ceiling far above
+# what YouTube writes (an age has at most 6 digits, the longest unit word is 8 letters).
+_AGO_EN_RE = re.compile(r"(?<!\d)(\d{1,6})\s{0,3}([a-z]{1,12})\s{1,3}ago\b", re.IGNORECASE)
+_AGO_PT_RE = re.compile(r"\bha\s{1,3}(\d{1,6})\s{0,3}([a-z]{1,12})", re.IGNORECASE)
+AGO_TEXT_MAX_CHARS = 500
+"""Characters of an age text that are read (``"3 weeks ago"``; an accessibility label that also
+carries the title is under 300). The rest is never parsed."""
 
 
 def _ascii_fold(text: str) -> str:
@@ -424,7 +484,7 @@ def parse_relative_time(text: str | None, now: Timestamp) -> Timestamp | None:
     """
     if not isinstance(text, str) or not text.strip():
         return None
-    folded = _ascii_fold(text)
+    folded = _ascii_fold(text[:AGO_TEXT_MAX_CHARS])
     match = _AGO_EN_RE.search(folded) or _AGO_PT_RE.search(folded)
     if match is None:
         return None
@@ -1057,6 +1117,53 @@ def _coerce_payload(payload: Any) -> dict[str, Any]:
     raise YouTubeError(f"search payload of unexpected type: {type(payload).__name__}")
 
 
+PAYLOAD_TEXT_MAX_CHARS = 5_000
+"""Longest text field ``parse_search_payload`` reads (plan A3). YouTube's longest text is a
+description (5,000 characters); a search result only shows a snippet of it. The extension posts the
+payload (up to 4 MB, no limit per string), so one field could otherwise be megabytes long."""
+
+
+def _long_text(node: Any, limit: int) -> bool:
+    stack: list[Any] = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            if len(cur) > limit:
+                return True
+        elif isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return False
+
+
+def _cap_texts(node: Any, limit: int = PAYLOAD_TEXT_MAX_CHARS) -> Any:
+    """*node* with every string longer than *limit* cut to *limit*.
+
+    The caller's data is never modified: when something must be cut, the dicts and lists are
+    copied (iteratively, so the depth is the payload's and not Python's stack); when nothing is too
+    long, *node* itself comes back."""
+    if not _long_text(node, limit):
+        return node
+    root: list[Any] = [node]
+    stack: list[tuple[Any, Any]] = [(root, 0)]
+    while stack:
+        parent, key = stack.pop()
+        value = parent[key]
+        if isinstance(value, str):
+            if len(value) > limit:
+                parent[key] = value[:limit]
+        elif isinstance(value, dict):
+            copy = dict(value)
+            parent[key] = copy
+            stack.extend((copy, k) for k in copy)
+        elif isinstance(value, list):
+            copy_list = list(value)
+            parent[key] = copy_list
+            stack.extend((copy_list, i) for i in range(len(copy_list)))
+    return root[0]
+
+
 def parse_search_payload(
     payload: Mapping[str, Any] | str,
     *,
@@ -1067,8 +1174,9 @@ def parse_search_payload(
 
     No duplicates, in page order. Shorts, channels and playlists are left out; so is a video
     without an identifiable channel, unless *default_channel_id* (a channel's ``/videos`` page).
+    Every text field is cut to ``PAYLOAD_TEXT_MAX_CHARS`` before it is read.
     """
-    data = _coerce_payload(payload)
+    data = _cap_texts(_coerce_payload(payload))
     if default_channel_id is not None and not dedup.is_channel_id(default_channel_id):
         default_channel_id = None
     hits: list[SearchHit] = []
@@ -1321,11 +1429,14 @@ class YouTube:
         return self._short_redirect(what, resp), None
 
     def _short_redirect(self, what: str, resp: HttpResponse) -> bool:
+        """``False`` for the regular-video redirect to ``/watch`` on YouTube (a relative location,
+        ``youtube.com`` or one of its subdomains: ``evilyoutube.com`` is not YouTube); anything else
+        raises. The redirect is only classified here, never followed."""
         if 300 <= resp.status < 400:
             location = next((v for k, v in resp.headers.items() if k.lower() == "location"), "")
             target = urlsplit(location)
             host = (target.hostname or "").lower()
-            if target.path.startswith("/watch") and (not host or host.endswith("youtube.com")):
+            if target.path.startswith("/watch") and (not host or _is_youtube_host(host)):
                 return False  # regular video: /shorts/<id> → /watch?v=<id>
             raise YouTubeError(
                 f"{what}: unexpected redirect (HTTP {resp.status} to {location or 'nowhere'})",

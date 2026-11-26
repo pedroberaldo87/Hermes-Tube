@@ -1,7 +1,7 @@
 """Language sweep: everything the server writes for the person comes out in the resolved language.
 
 With ``language: en`` no output of ``/tube`` (every subcommand, question, button), of the routine
-installer, the routines, the blueprints and the tools contains a word from the Portuguese list
+installer, the routines and the tools contains a word from the Portuguese list
 (built from the texts that existed before the language rule); with ``pt-BR``, the essentials do not
 come out in English. Third-party data (titles, descriptions, channel/folder/tab names of the test
 world, text between ``⟦ ⟧``) is stripped before searching.
@@ -268,47 +268,15 @@ def test_routine_messages_speak_one_language(w: Any, lang: str) -> None:
 def test_digest_tells_the_model_which_language_to_use(w: Any) -> None:
     from tube_pkg.routines import catalog
 
-    en = dict(routine_outputs(w, "en"))["resumo-pasta"]
-    pt = dict(routine_outputs(w, "pt-BR"))["resumo-pasta"]
+    en = dict(routine_outputs(w, "en"))["folder-digest"]
+    pt = dict(routine_outputs(w, "pt-BR"))["folder-digest"]
     assert en.splitlines()[0] == "Reply language: English"
     assert pt.splitlines()[0] == "Reply language: Brazilian Portuguese"
     assert "Reply language" in catalog.DIGEST_PROMPT
     assert "português" not in catalog.DIGEST_PROMPT.casefold()
 
 
-# =========================================================================== blueprints
-
-
-def _blueprint_texts(items: Iterable[dict[str, Any]]) -> list[tuple[str, str]]:
-    out = []
-    for bp in items:
-        key = bp["key"]
-        out += [(f"{key}.title", bp["title"]), (f"{key}.description", bp["description"])]
-        out.append((f"{key}.prompt", bp["prompt_template"]))
-        for slot in bp.get("slots", []):
-            out.append((f"{key}.{slot['name']}.label", slot["label"]))
-            out.append((f"{key}.{slot['name']}.help", slot.get("help", "")))
-            out.append((f"{key}.{slot['name']}.default", str(slot.get("default", ""))))
-    return out
-
-
-@pytest.mark.parametrize("lang", ["en", "pt-BR"])
-def test_blueprints_speak_one_language(lang: str) -> None:
-    blueprints = importlib.import_module("tube_pkg.blueprints")
-    items = blueprints.build(lang)
-    assert [b["key"] for b in items] == [b["key"] for b in blueprints.build("en")]
-    assert_lang(_blueprint_texts(items), lang, ["folder={folder}"])  # tool parameter
-
-
-def test_blueprints_registered_follow_the_rule(monkeypatch: pytest.MonkeyPatch) -> None:
-    blueprints = importlib.import_module("tube_pkg.blueprints")
-    from tube_pkg.core import lang as lang_rule
-
-    monkeypatch.setattr(lang_rule, "resolve", lambda *a, **k: "pt-BR")
-    assert blueprints.BLUEPRINTS == tuple(blueprints.build("pt-BR"))
-    monkeypatch.setattr(lang_rule, "resolve", lambda *a, **k: "en")
-    assert blueprints.BLUEPRINTS == tuple(blueprints.build("en"))
-    assert blueprints.BLUEPRINTS[0]["title"].startswith("Daily summary")
+# =========================================================================== command
 
 
 def test_command_registration_hint_is_english() -> None:

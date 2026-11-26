@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tube_pkg._id import PLUGIN_ID
+
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER = ROOT / "docs" / "catalog" / "check_docs.py"
 
@@ -85,6 +87,18 @@ def test_pending_code_blocks_are_well_formed(cd) -> None:
 
 def test_catalog_entry_points_at_the_cover_and_the_screenshots(cd) -> None:
     assert _run(cd.check_catalog_media) == []
+
+
+def test_browser_writes_shortcut_and_permissions_match_the_extension(cd) -> None:
+    assert _run(cd.check_extension_docs) == []
+
+
+def test_browser_guide_uses_the_labels_of_the_screens(cd) -> None:
+    assert _run(cd.check_guide_labels) == []
+
+
+def test_pending_e2e_marks_are_well_formed(cd) -> None:
+    assert _run(cd.check_pending_e2e) == []
 
 
 # --- the checker itself catches what it should --------------------------------------------
@@ -183,6 +197,94 @@ def test_checker_flags_an_unclosed_or_unexplained_pending_code_block(cd, tmp_pat
     assert any("SECURITY.md" in p and "not closed" in p for p in problems), problems
 
 
+def test_checker_flags_text_that_is_no_longer_true(cd, tmp_path: Path) -> None:
+    readme = (
+        "# X\n\n"
+        "This is the first version. There is no history page in this version.\n"
+        "The Desktop pages in this version have no button that calls them.\n"
+        "Fine: the first run, version 0.2.0.\n"
+    )
+    pt = "# X\n\nEsta é a primeira versão.\n"
+    root = _mini_repo(tmp_path, readme, pt)
+    problems: list[str] = []
+    cd.check_wording(root, problems)
+    en = [p for p in problems if p.startswith("README.md:")]
+    assert any(":3:" in p and "first version" in p for p in en), en
+    assert any(":3:" in p and "History" in p for p in en), en
+    assert any(":4:" in p and "Import backup" in p for p in en), en
+    assert all(":5:" not in p for p in en), en
+    assert any(p.startswith("README.pt-BR.md:3:") for p in problems), problems
+
+
+def test_pending_e2e_is_allowed_in_draft_and_refused_in_final(cd, tmp_path: Path) -> None:
+    root = _mini_repo(
+        tmp_path, "# X\n\n<!-- PENDING E2E: confirm against the final run -->\nRan.\n"
+    )
+    problems: list[str] = []
+    cd.check_pending_e2e(root, problems)
+    assert problems == []
+    cd.check_pending_e2e(root, problems, final=True)
+    assert any("PENDING E2E" in p and "README.md:3" in p for p in problems), problems
+
+
+def test_checker_flags_a_pending_e2e_mark_without_a_reason(cd, tmp_path: Path) -> None:
+    root = _mini_repo(tmp_path, "# X\n\n<!-- PENDING E2E: -->\nRan.\n")
+    problems: list[str] = []
+    cd.check_pending_e2e(root, problems)
+    assert any("README.md:3" in p and "reason" in p for p in problems), problems
+
+
+def _ext_repo(tmp: Path, security: str, guide: str, disclosure: str) -> Path:
+    root = _mini_repo(tmp, "# X\n")
+    (root / "extension").mkdir()
+    (root / "extension" / "manifest.json").write_text(
+        '{"permissions": ["storage", "tabs"], "host_permissions": ["http://127.0.0.1/*"],'
+        ' "commands": {"toggle-bar": {"suggested_key": {"default": "Alt+Shift+Y",'
+        ' "mac": "MacCtrl+Shift+Y"}}}}',
+        encoding="utf-8",
+    )
+    (root / "SECURITY.md").write_text(security, encoding="utf-8")
+    (root / "docs" / "user").mkdir(parents=True)
+    (root / "docs" / "user" / "browser.md").write_text(guide, encoding="utf-8")
+    (root / "plugin" / "README.md").write_text(
+        f"# P\n\n## Disclosure\n\n{disclosure}\n\n## Known limitations\n", encoding="utf-8"
+    )
+    return root
+
+
+def test_checker_wants_the_shortcut_and_the_permissions_of_the_manifest(cd, tmp_path: Path) -> None:
+    root = _ext_repo(
+        tmp_path,
+        security="Ctrl+Shift+Y opens the bar.",
+        guide="Press Alt+Shift+Y.",
+        disclosure="Permissions: `storage`.",
+    )
+    problems: list[str] = []
+    cd.check_extension_docs(root, problems)
+    text = "\n".join(problems)
+    assert "SECURITY.md" in text and "Alt+Shift+Y" in text
+    assert "docs/user/browser.md" in text and "Control+Shift+Y" in text
+    assert "SECURITY.md" in text and "`commands`" in text
+    assert "plugin/README.md" in text and "`tabs`" in text and "`http://127.0.0.1/*`" in text
+    assert any("browser writes" in p for p in problems), problems
+
+
+def test_checker_wants_the_real_labels_in_the_browser_guide(cd, tmp_path: Path) -> None:
+    root = _mini_repo(tmp_path, "# X\n")
+    loc = root / "extension" / "src" / "locales" / "en"
+    loc.mkdir(parents=True)
+    (loc / "sidebar.json").write_text('{"pos_right": "Dock on the right"}', encoding="utf-8")
+    (root / "docs" / "user").mkdir(parents=True)
+    (root / "docs" / "user" / "browser.md").write_text("Pick Docked on the right.\n", "utf-8")
+    problems: list[str] = []
+    cd.check_guide_labels(root, problems, labels=(("extension", "sidebar", "pos_right"),))
+    assert any("Dock on the right" in p for p in problems), problems
+    (root / "docs" / "user" / "browser.md").write_text('Pick "Dock on the right".\n', "utf-8")
+    problems = []
+    cd.check_guide_labels(root, problems, labels=(("extension", "sidebar", "pos_right"),))
+    assert problems == []
+
+
 def test_checker_wants_the_same_install_commands_in_both_readmes(cd, tmp_path: Path) -> None:
     def readme(selector: str, section: str, cmd: str) -> str:
         return (
@@ -204,9 +306,9 @@ def test_checker_flags_catalog_media_outside_the_cover_and_screenshots(cd, tmp_p
     root = _mini_repo(tmp_path, "# X\n\n![s](docs/screenshots/home.png)\n")
     (root / "plugin" / "README.md").write_text("![s](../docs/screenshots/home.png)\n", "utf-8")
     (root / "docs" / "catalog").mkdir(parents=True)
-    base = "https://raw.githubusercontent.com/o/r/TODO(area-67)/"
+    base = "https://raw.githubusercontent.com/o/r/TODO(area-96)/"
     (root / "docs" / "catalog" / f"{cd.CATALOG_NAME}.yaml").write_text(
-        "sha: TODO(area-67)\n"
+        "sha: TODO(area-96)\n"
         f"image: {base}docs/catalog/banner.png\n"
         "screenshots:\n"
         f"  - {base}docs/design/shots/a.png\n"
@@ -221,3 +323,109 @@ def test_checker_flags_catalog_media_outside_the_cover_and_screenshots(cd, tmp_p
     assert "docs/design/shots/a.png" in text
     assert "other.png" in text
     assert "at most 6" in text
+
+
+# ------------------------------------------------------------------------------------------
+# --final: the entry's pin, its known issues and the PR text (F-13, E-03, E-06, E-12)
+# ------------------------------------------------------------------------------------------
+
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+
+
+def _entry_repo(tmp: Path, *, sha: str, issues: list[str], version: str = "0.2.2") -> Path:
+    (tmp / "plugin").mkdir(parents=True)
+    (tmp / "plugin" / "plugin.yaml").write_text(f"version: {version}\n", encoding="utf-8")
+    (tmp / "docs" / "catalog").mkdir(parents=True)
+    body = "".join(f"  - {i!r}\n" for i in issues)
+    (tmp / "docs" / "catalog" / f"{PLUGIN_ID}.yaml").write_text(
+        f'sha: {sha}\nversion: "{version}"\nknown_issues:\n{body}', encoding="utf-8"
+    )
+    return tmp
+
+
+def test_final_pin_must_be_the_candidate_in_next_sha(cd, tmp_path: Path) -> None:
+    root = _entry_repo(tmp_path / "r", sha=SHA_A, issues=[])
+    sha_file = tmp_path / "next-sha.txt"
+    sha_file.write_text(SHA_B + "\n", encoding="utf-8")
+    problems: list[str] = []
+    cd.check_final_entry(root, problems, sha_file=sha_file)
+    assert any("next-sha.txt" in p and SHA_B in p for p in problems), problems
+    sha_file.write_text(SHA_A + "\n", encoding="utf-8")
+    problems = []
+    cd.check_final_entry(root, problems, sha_file=sha_file)
+    assert problems == []
+    # no candidate file on this machine: the pin is not compared, the placeholder still fails
+    problems = []
+    cd.check_final_entry(root, problems, sha_file=tmp_path / "missing.txt")
+    assert problems == []
+    root = _entry_repo(tmp_path / "t", sha="TODO(area-96)", issues=[])
+    problems = []
+    cd.check_final_entry(root, problems, sha_file=tmp_path / "missing.txt")
+    assert any("TODO(area-96)" in p for p in problems), problems
+
+
+def test_final_refuses_measured_placeholders(cd, tmp_path: Path) -> None:
+    root = _entry_repo(tmp_path, sha=SHA_A, issues=["Version 0.2.2: none."])
+    (root / "README.md").write_text("What has been run: TODO(V4)\n", encoding="utf-8")
+    problems: list[str] = []
+    cd.check_final_entry(root, problems, sha_file=root / "absent.txt")
+    assert any("README.md: TODO(V" in p for p in problems), problems
+    (root / "README.md").write_text("What has been run: two computers.\n", encoding="utf-8")
+    problems = []
+    cd.check_final_entry(root, problems, sha_file=root / "absent.txt")
+    assert not any("TODO(V" in p for p in problems), problems
+
+
+def test_final_known_issues_describe_the_pinned_version(cd, tmp_path: Path) -> None:
+    stale = [
+        "In version 0.2.1, the extension can only connect on the same computer.",
+        "For 0.2.1 (Google Chrome 158): installed. Not yet run in 0.2.1: Telegram.",
+    ]
+    root = _entry_repo(tmp_path / "old", sha=SHA_A, issues=stale)
+    problems: list[str] = []
+    cd.check_final_entry(root, problems, sha_file=tmp_path / "missing.txt")
+    flagged = [p for p in problems if "known_issues" in p and "0.2.1" in p]
+    assert {p.split("known_issues[")[1][0] for p in flagged} == {"1", "2"}, problems
+    assert len(flagged) == 3, problems  # "For 0.2.1" and "Not yet run in 0.2.1" both count
+    fresh = [
+        "In version 0.2.2, pairing from another computer ran outside a browser only.",
+        "Earlier versions: reading 877 subscriptions (0.2.0, Chrome 157).",
+    ]
+    root = _entry_repo(tmp_path / "new", sha=SHA_A, issues=fresh)
+    problems = []
+    cd.check_final_entry(root, problems, sha_file=tmp_path / "missing.txt")
+    assert problems == []
+
+
+def _pr_repo(tmp: Path, text: str) -> Path:
+    root = _entry_repo(tmp, sha=SHA_A, issues=[])
+    (root / "docs" / "catalog" / "PR-0.2.2.md").write_text(text, encoding="utf-8")
+    return root
+
+
+GOOD_PR = (
+    "# PR text\n\n## What changed since 0.1.0\n\n- one\n\n## What it does\n\n"
+    "## Disclosure\n\n- all of it\n"
+)
+
+
+def test_pr_text_describes_the_delta_since_the_published_entry(cd, tmp_path: Path) -> None:
+    problems: list[str] = []
+    cd.check_pr_text(_pr_repo(tmp_path / "good", GOOD_PR), problems)
+    assert problems == []
+    bad = "## What changed since 0.2.1\n\nNew lines, for review against 0.2.1:\n"
+    problems = []
+    cd.check_pr_text(_pr_repo(tmp_path / "bad", bad), problems)
+    text = "\n".join(problems)
+    assert "since 0.2.1" in text and "against 0.2.1" in text
+    assert "What changed since 0.1.0" in text and "Disclosure" in text
+
+
+def test_the_pr_text_of_this_version_passes_the_final_check(cd) -> None:
+    assert _run(cd.check_pr_text) == []
+
+
+def test_the_entry_known_issues_pass_the_final_check(cd, tmp_path: Path) -> None:
+    problems = _run(cd.check_final_entry, sha_file=tmp_path / "missing.txt")
+    assert [p for p in problems if "known_issues" in p] == []

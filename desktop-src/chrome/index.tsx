@@ -22,10 +22,9 @@ import type { ApiError, KickResult, StatusResponse } from '../../shared/api-type
 import { DESKTOP_ROUTES, DIALOG_IDS, PALETTE_COMMANDS, PLUGIN_ID } from '../../shared/ids'
 import { ErrorView, StatusBarItem, formatNumber, formatRelative, useLocale } from '../components'
 import { openDialog } from '../lib/dialogs'
-import { EXTRAS_PAGE_READY } from '../lib/extras'
-import { BUNDLES, LOCALES, type Translate, errorText, tNow, useT } from '../lib/i18n'
+import { EMBEDDED, LOCALES, type Translate, errorText, tNow, useT } from '../lib/i18n'
 import { $petFallback, clearPetFallback } from '../lib/pet'
-import { TubeApiError, invalidateRest, restCall, toApiError, useRest } from '../lib/rest'
+import { TubeApiError, invalidateRest, isPluginAbsent, restCall, toApiError, useRest } from '../lib/rest'
 import { $status, pluginMissing, useGatewayPlace, useStatus } from '../lib/status'
 import { cx } from '../lib/style'
 
@@ -166,14 +165,20 @@ export function StatusChip() {
  */
 export function PluginGate({ children }: { children: ReactNode }) {
   const t = useT('chrome')
+  const tc = useT()
   const status = useStatus()
   const extras = useRest('GET /extras', {})
   const place = useGatewayPlace()
   const profile = useValue(host.state?.profile ?? NO_PROFILE_ATOM) || 'default'
   const missing = !status.data && !extras.data && pluginMissing(status.error) && pluginMissing(extras.error)
   if (!missing) return <>{children}</>
-  const hint =
-    place.remote && place.name
+  // the connected Hermes has no HermesTube at all (`404 Plugin not found`): say that, with the connection's name
+  const absentName = place.remote ? place.name : place.local
+  const hint = isPluginAbsent(status.error)
+    ? absentName
+      ? tc('plugin_absent', { name: absentName })
+      : tc('plugin_absent_unnamed')
+    : place.remote && place.name
       ? t('gate.remote', { name: place.name, local: place.local || t('gate.local_default') })
       : t('gate.hint', { profile })
   return (
@@ -213,7 +218,7 @@ export interface PaletteCommand {
 type PaletteBundle = { palette: Record<string, { keywords: string }> }
 
 function keywordsOf(id: CommandId): string[] {
-  const words = LOCALES.flatMap((loc) => ((BUNDLES[loc].chrome as unknown as PaletteBundle).palette?.[id]?.keywords ?? '').split(/\s+/))
+  const words = LOCALES.flatMap((loc) => (((EMBEDDED[loc].chrome ?? {}) as unknown as PaletteBundle).palette?.[id]?.keywords ?? '').split(/\s+/))
   return [...new Set(words.filter(Boolean))]
 }
 
@@ -246,7 +251,7 @@ function command(id: CommandId, labelKey: string, icon: IconComponent, run: () =
   return { id, labelKey, label: () => tc(`palette.${id}.label`), icon, keywords: keywordsOf(id), run, ...(detail ? { detail } : {}) }
 }
 
-/** ⌘K commands, in final order: the frequent first (open, refresh), then create, organize, cleanup, extras. */
+/** ⌘K commands, in final order: the frequent first (open, refresh), then create, organize, cleanup. */
 export function paletteCommands(): PaletteCommand[] {
   return [
     command(PALETTE_COMMANDS.openHome, 'palette.open-home', icons.MonitorPlay, () => host.navigate(DESKTOP_ROUTES.home)),
@@ -260,10 +265,7 @@ export function paletteCommands(): PaletteCommand[] {
       host.navigate(DESKTOP_ROUTES.manage)
       openDialog(DIALOG_IDS.organize, {})
     }),
-    command(PALETTE_COMMANDS.cleanup, 'palette.cleanup', icons.Archive, () => host.navigate(DESKTOP_ROUTES.cleanup)),
-    ...(EXTRAS_PAGE_READY
-      ? [command(PALETTE_COMMANDS.openExtras, 'palette.open-extras', icons.Package, () => host.navigate(DESKTOP_ROUTES.extras))]
-      : [])
+    command(PALETTE_COMMANDS.cleanup, 'palette.cleanup', icons.Archive, () => host.navigate(DESKTOP_ROUTES.cleanup))
   ]
 }
 
@@ -275,7 +277,7 @@ export const CONNECT_COMMAND = 'connect'
  * the page to the front first (main.tsx), so a DialogHost is mounted even with the status bar hidden.
  */
 export function connectCommand(open: () => void = () => host.navigate(DESKTOP_ROUTES.home)) {
-  const words = LOCALES.flatMap((loc) => ((BUNDLES[loc].chrome as unknown as PaletteBundle).palette?.[CONNECT_COMMAND]?.keywords ?? '').split(/\s+/))
+  const words = LOCALES.flatMap((loc) => (((EMBEDDED[loc].chrome ?? {}) as unknown as PaletteBundle).palette?.[CONNECT_COMMAND]?.keywords ?? '').split(/\s+/))
   return {
     id: `${PLUGIN_ID}.${CONNECT_COMMAND}`,
     label: tc(`palette.${CONNECT_COMMAND}.label`),

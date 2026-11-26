@@ -21,8 +21,9 @@ its own hash once per code (10⁶ candidates, ~0.4 s) and caches it in memory.
 
 **Later requests.** Before the extension sends its token to a port it asks
 ``GET /health?device=<id>&nonce=<hex>``; the server answers ``proof = HMAC-SHA256(key=sha256(token)
-as hex, "hermestube-server-v1|" + nonce + "|" + port)``. The database already holds
-``sha256(token)``; an impostor does not.
+as hex, "hermestube-server-v2|" + nonce + "|" + port + "|" + channel.nonce)`` (an empty
+``channel.nonce`` when no channel is announced). The database already holds ``sha256(token)``; an
+impostor does not, and cannot swap the session either.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ P = int(
 Q = (P - 1) // 2
 G = 2
 PAKE_VERSION = "hermestube-pair-v1"
-SERVER_PROOF_VERSION = "hermestube-server-v1"
+SERVER_PROOF_VERSION = "hermestube-server-v2"
 SESSION_TTL_S = 60.0
 MAX_SESSIONS = 16
 ELEMENT_HEX = 512
@@ -95,8 +96,9 @@ def _random_scalar() -> int:
     return 1 + secrets.randbelow(Q - 1)
 
 
-def session_key(port: int, x: int, y: int, k: int) -> bytes:
-    transcript = f"{PAKE_VERSION}|127.0.0.1:{int(port)}|{to_hex(x)}|{to_hex(y)}|{to_hex(k)}"
+def session_key(authority: str, x: int, y: int, k: int) -> bytes:
+    """The session key, bound to the ``host:port`` the extension dialled."""
+    transcript = f"{PAKE_VERSION}|{authority}|{to_hex(x)}|{to_hex(y)}|{to_hex(k)}"
     return hashlib.sha256(transcript.encode()).digest()
 
 
@@ -104,7 +106,7 @@ def confirm(key: bytes, role: str) -> str:
     return hmac.new(key, f"{PAKE_VERSION}|{role}".encode(), hashlib.sha256).hexdigest()
 
 
-def server_round(code: str, x_hex: object, port: int) -> tuple[str, str, bytes] | None:
+def server_round(code: str, x_hex: object, authority: str) -> tuple[str, str, bytes] | None:
     """Round 1 on the server: ``(y_hex, server_confirm, key)``; ``None`` if ``x`` is not valid."""
     x = parse_element(x_hex)
     if x is None:
@@ -113,7 +115,7 @@ def server_round(code: str, x_hex: object, port: int) -> tuple[str, str, bytes] 
     b = _random_scalar()
     y = pow(G, b, P) * pow(N, w, P) % P
     k = pow(x * pow(M, Q - w, P) % P, b, P)
-    key = session_key(port, x, y, k)
+    key = session_key(authority, x, y, k)
     return to_hex(y), confirm(key, "server"), key
 
 
@@ -124,14 +126,14 @@ def client_start(code: str) -> tuple[int, str]:
     return a, to_hex(x)
 
 
-def client_finish(code: str, a: int, x_hex: str, y_hex: object, port: int) -> bytes | None:
+def client_finish(code: str, a: int, x_hex: str, y_hex: object, authority: str) -> bytes | None:
     """Extension side: the session key, or ``None`` if ``y`` is not a valid element."""
     y = parse_element(y_hex)
     if y is None:
         return None
     w = password_scalar(code)
     k = pow(y * pow(N, Q - w, P) % P, a, P)
-    return session_key(port, int(x_hex, 16), y, k)
+    return session_key(authority, int(x_hex, 16), y, k)
 
 
 def same(a: object, b: str) -> bool:
@@ -145,8 +147,10 @@ def valid_nonce(nonce: object) -> bool:
     return isinstance(nonce, str) and bool(_NONCE.fullmatch(nonce))
 
 
-def server_proof(token_hash_hex: str, nonce: str, port: int) -> str:
-    message = f"{SERVER_PROOF_VERSION}|{nonce}|{int(port)}".encode()
+def server_proof(token_hash_hex: str, nonce: str, port: int, channel_nonce: str = "") -> str:
+    """Bound to the port the extension dialled and to the channel session in the same answer
+    (``""`` when the server announces no channel), so a session swapped in transit fails."""
+    message = f"{SERVER_PROOF_VERSION}|{nonce}|{int(port)}|{channel_nonce}".encode()
     return hmac.new(token_hash_hex.encode(), message, hashlib.sha256).hexdigest()
 
 

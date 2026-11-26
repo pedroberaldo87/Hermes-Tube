@@ -19,6 +19,7 @@ No network, no thread; ``build`` only stores the dependencies.
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import fields
@@ -48,7 +49,7 @@ _TAB_COLUMNS = (
 BUILTIN_DRAFTS: tuple[T.TabDraft, ...] = (
     T.TabDraft(
         id=T.BUILTIN_TAB_ALL_NEW,
-        name="Tudo novo",
+        name="All new",
         kind=T.TabKind.category,
         icon="▶",
         builtin=True,
@@ -56,14 +57,34 @@ BUILTIN_DRAFTS: tuple[T.TabDraft, ...] = (
     ),
     T.TabDraft(
         id=T.BUILTIN_TAB_FAVORITES,
-        name="Favoritos",
+        name="Favorites",
         kind=T.TabKind.category,
         icon="⭐",
         builtin=True,
         rules=T.TabRules(include=T.RuleInclude(favorites=True)),
     ),
 )
-"""Built-in tabs (same values as the ``FakeTabService`` fake)."""
+"""Built-in tabs (same values as the ``FakeTabService`` fake). English stored names (plan B26);
+whoever displays them translates by id (``lang.tab_name``)."""
+
+
+LEGACY_BUILTIN_NAMES: tuple[tuple[str, str], ...] = (
+    (T.BUILTIN_TAB_ALL_NEW, "Tudo novo"),
+    (T.BUILTIN_TAB_FAVORITES, "Favoritos"),
+)
+"""``(tab id, 0.1.0 default name)`` of the built-in tabs (plan B26)."""
+
+
+def rename_legacy_builtin_names(conn: sqlite3.Connection) -> None:
+    """Schema 5 step (``db.migrate_5``): a built-in tab still named with the 0.1.0 default gets
+    the English default of ``BUILTIN_DRAFTS``; a name the user changed stays. Ids do not change
+    (already English). Idempotent; runs inside the migration's transaction."""
+    defaults = {d.id: d.name for d in BUILTIN_DRAFTS}
+    for tab_id, old in LEGACY_BUILTIN_NAMES:
+        conn.execute(
+            "UPDATE tabs SET name = ? WHERE id = ? AND builtin = 1 AND name = ?",
+            (defaults[tab_id], tab_id, old),
+        )
 
 
 def _uuid_id(prefix: str) -> str:

@@ -8,7 +8,7 @@ import { OnboardingDialog } from '../dialogs/onboarding'
 import { AUTO_CLOSE_S, LIVE_POLL_MS, parseChannelInput } from '../dialogs/onboarding/model'
 import { scenarios } from '../dialogs/onboarding/preview.scenarios'
 import { setPluginContext } from '../lib/ctx'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { $windowVisible } from '../lib/status'
 import enJson from '../locales/en/onboarding.json'
 import ptJson from '../locales/pt-BR/onboarding.json'
@@ -252,6 +252,19 @@ describe('welcome: the 3 paths', () => {
     await flush()
     expect(root.getAttribute('data-view')).toBe('paths')
     expect(document.activeElement).toBe(actions()[0])
+  })
+
+  it('path shortcuts do not listen on document: the keys go through the dialog root (A12)', async () => {
+    pairWorld()
+    rpc({ capability: true, pairStart: () => pairOk() })
+    const docListen = vi.spyOn(document, 'addEventListener')
+    const view = render(<OnboardingDialog onClose={onClose} />)
+    await flush()
+    expect(docListen.mock.calls.filter(([type]) => type === 'keydown')).toEqual([])
+    docListen.mockRestore()
+    // from the dialog's own header too (inside the dialog, outside the paths)
+    key($(view.container, '[data-slot="dialog-title"]')!, '2')
+    expect(document.activeElement).toBe($$(view.container, '[data-part="path-card"] [data-part="path-foot"] button')[1])
   })
 
   it('keyboard: 3 never loads the demo and 1 never opens a pairing code by itself', async () => {
@@ -681,7 +694,7 @@ describe('demo mode', () => {
     expect($(view.container, '[data-part="demo"] [data-part="banner"][data-tone="warning"]')?.textContent).toContain(L('demo.rss_down'))
   })
 
-  it('clear demo (optimistic) and load again', async () => {
+  it('clear demo (after the review card, optimistic) and load again', async () => {
     const clear = deferred<typeof report>()
     pairWorld({ 'GET /demo': { loaded: true }, 'POST /demo/clear': () => clear.promise, 'POST /demo/load': report, 'POST /refresh': { result: 'started' } })
     const view = render(<OnboardingDialog step="demo" onClose={onClose} />)
@@ -691,6 +704,10 @@ describe('demo mode', () => {
     expect(phase()).toBe('loaded')
     expect(view.text()).toContain(L('demo.loaded_title'))
     click($(view.container, '[data-part="demo-clear"]'))
+    await flush()
+    // first the review card: nothing cleared before the confirming click
+    expect(restCount('POST', '/demo/clear')).toBe(0)
+    click($(view.container, '[data-part="approval-confirm"]'))
     await flush()
     expect(phase()).toBe('cleared') // before the response
     clear.resolve(report)
@@ -707,6 +724,8 @@ describe('demo mode', () => {
     const view = render(<OnboardingDialog step="demo" onClose={onClose} />)
     await flush(10)
     click($(view.container, '[data-part="demo-clear"]'))
+    await flush()
+    click($(view.container, '[data-part="approval-confirm"]'))
     await flush(10)
     expect($(view.container, '[data-part="demo"]')?.getAttribute('data-phase')).toBe('loaded')
     expect(view.text()).toContain(L('demo.errors.clear'))

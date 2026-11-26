@@ -3,7 +3,7 @@
 Uses the network (youtube.com). Not part of `scripts/check` nor of `npm run e2e`; run it by hand.
 
 ```
-source .unit-env                                       # or export TMPDIR to a scratch folder
+export TMPDIR=/path/to/a/scratch/folder                # any writable folder (macOS already sets one)
 EXT_DIST_DIR=$TMPDIR/tube-live/dist npm run build:ext  # build the extension
 EXT_DIST_DIR=$TMPDIR/tube-live/dist npx playwright test -c extension/e2e/live/playwright.live.config.ts
 ```

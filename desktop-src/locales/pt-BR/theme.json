@@ -91,7 +91,9 @@
     "saved_title": "Este assunto já virou uma aba",
     "saved": "Abra em Inscrições ou comece um assunto novo.",
     "all_removed_title": "Você tirou todos os vídeos",
-    "all_removed": "Traga de volta ou reformule o assunto."
+    "all_removed": "Traga de volta ou reformule o assunto.",
+    "recovered_title": "Prévia pronta, ainda não salva",
+    "recovered": "Esta prévia foi montada antes e nunca foi salva. Salve como aba ou descarte."
   },
   "footer": {
     "not_now": "Agora não",

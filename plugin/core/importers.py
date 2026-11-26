@@ -18,7 +18,7 @@ Invariants (``DataOps`` contract + ``tests/fakes/invariants.py``):
 Export format (``schema_version`` = ``T.SCHEMA_VERSION``)::
 
     {"schema_version": 1, "app": PLUGIN_ID, "exported_at": ts,
-     "folders": [{id, name, parent_id, color, sort}], "tags": [{id, name, color}],
+     "folders": [{id, name, parent_id, color, sort, favorite}], "tags": [{id, name, color}],
      "channels": [{id, title, handle, thumb, url, relation, source, folder_id, favorite, muted,
                    added_at, unsubscribed_at, ai_note, tag_ids}],
      "tabs": [{id, name, icon, kind, rules, filters, sort, builtin}],
@@ -218,6 +218,7 @@ class DataOps:
                 "parent_id": f.parent_id,
                 "color": f.color,
                 "sort": f.sort,
+                "favorite": bool(f.favorite),
             }
             for f in self.taxonomy.list_folders()
         ]
@@ -327,6 +328,7 @@ class DataOps:
                 "parent_id": _str(f.get("parent_id")),
                 "color": _str(f.get("color")),
                 "sort": f.get("sort") if isinstance(f.get("sort"), int) else 0,
+                "favorite": f.get("favorite") is True,
             }
             for f in folders
         ]
@@ -555,6 +557,10 @@ class DataOps:
                     found = self.taxonomy.find_folder_by_name(name, parent_id=parent_new)
                     if found is None:
                         found = self._create_folder(name, parent_new, f.get("color"))
+                        if f.get("favorite") is True:  # ⭐ only on a new folder (merge rule)
+                            found = self.taxonomy.update_folder(
+                                found.id, favorite=True, actor=T.Actor.user
+                            )
                         out.folders += 1
                     out.folder_map[f["id"]] = found.id
                 queue.extend(order(children.get(f["id"], [])))
@@ -766,8 +772,13 @@ class DataOps:
     def apply_undo(self, change: T.ChangeRecord) -> None:
         if change.action is T.ChangeAction.demo_load and isinstance(change.undo, T.UndoDemoLoad):
             # demo channels leave here; folders and the tab created in the same group are undone
-            # by their owners (folder_create / tab_create) right after, in ChangeLog order
-            self.channels.remove_by_source(T.ChannelSource.demo)
+            # by their owners (folder_create / tab_create) right after, in ChangeLog order. The
+            # real DemoLoader also takes the videos of the removed channels along.
+            remove: Callable[[], Any] | None = getattr(self.demo, "remove_channels", None)
+            if callable(remove):
+                remove()
+            else:
+                self.channels.remove_by_source(T.ChannelSource.demo)
             forget: Callable[[], None] | None = getattr(self.demo, "mark_unloaded", None)
             if callable(forget):
                 forget()

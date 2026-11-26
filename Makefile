@@ -10,7 +10,9 @@ REPO      := $(if $(GIT_COMMON),$(patsubst %/,%,$(dir $(GIT_COMMON))),$(HERE))
 HERMES_ROOT ?= $(HOME)/.hermes
 HERMES_SRC  ?= $(HERMES_ROOT)/hermes-agent
 HERMES_PY := $(HERMES_SRC)/venv/bin/python
-HERMES_SP := $(HERMES_SRC)/venv/lib/python3.11/site-packages
+# site-packages path asked of the interpreter itself, so any Python Hermes supports works (3.11+)
+PURELIB   := 'import sysconfig; print(sysconfig.get_paths()["purelib"])'
+HERMES_SP  = $(shell "$(HERMES_PY)" -c $(PURELIB) 2>/dev/null)
 VENV      := $(REPO)/.venv
 DEV_PROFILE := $(HERMES_TUBE_DEV_PROFILE)
 DEV_HOME  := $(HERMES_ROOT)/profiles/$(DEV_PROFILE)
@@ -20,8 +22,10 @@ PLUGIN_ID := $(shell sed -n 's/^PLUGIN_ID *= *"\(.*\)"/\1/p' $(REPO)/plugin/_id.
 
 # project venv: the Hermes Python + the Hermes packages made visible (.pth) + test tools
 venv:
+	@test -x $(HERMES_PY) || { echo "no Hermes Python at $(HERMES_PY) (set HERMES_SRC)"; exit 2; }
 	@test -x $(VENV)/bin/python || uv venv $(VENV) --python $(HERMES_PY) -q
-	@printf '%s\n%s\n' "$(HERMES_SP)" "$(HERMES_SRC)" > $(VENV)/lib/python3.11/site-packages/hermes_paths.pth
+	@sp="$$($(VENV)/bin/python -c $(PURELIB))" && \
+	  printf '%s\n%s\n' "$(HERMES_SP)" "$(HERMES_SRC)" > "$$sp/hermes_paths.pth"
 	@if [ -f $(REPO)/pyproject.toml ] && grep -q '^\[dependency-groups\]' $(REPO)/pyproject.toml; then \
 	  cd $(REPO) && uv pip install -q --python $(VENV)/bin/python --group dev -r pyproject.toml 2>/dev/null || \
 	  uv pip install -q --python $(VENV)/bin/python pytest ruff pytest-timeout; \

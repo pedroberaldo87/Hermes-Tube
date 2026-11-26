@@ -28,6 +28,16 @@ Known limit: a pid reused by another process after a restart is only caught by
 ``stale_after_s``. A model call already in flight is not interrupted: the cancelled job's thread
 only ends when it returns (the semaphore of 4 counts the thread until then; \"one at a time\"
 does not).
+
+Code generation swap (an update with Hermes open, ``core/background.py``): every job thread runs
+as a ``background.task`` on the runner's database. The swap stops it before closing the database:
+the job is closed at once as interrupted (the same ``error`` an orphaned job gets: code
+``internal``, \"run it again\"), the end is announced, one info line is logged, and the thread
+stops at its next checkpoint (a model call in flight goes through ``background.interruptible``
+and does not hold it). A job whose id carries **this** pid but that no runner of the live
+generation started (``background.is_orphan``) was left by a retired generation whose database was
+closed under it (a first-version swap waits for nothing): every read closes it the same way,
+instead of leaving it \"running\" until ``stale_after_s``.
 """
 
 from __future__ import annotations
@@ -43,6 +53,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from tube_pkg._id import PLUGIN_ID
+from tube_pkg.core import background
 from tube_pkg.core import types as T
 
 logger = logging.getLogger(__name__)
@@ -233,6 +244,17 @@ def _cancelled_error() -> dict[str, str]:
     return {"code": T.JOB_CANCELLED_CODE, "message": CANCELLED_MESSAGE}
 
 
+def _interrupted_error() -> dict[str, str]:
+    """A job that will never finish where it ran (its process or its code generation is gone):
+    the user runs it again."""
+    return {"code": "internal", "message": ORPHAN_MESSAGE}
+
+
+def _owner_key(job_id: str) -> str:
+    """Owner name of a job in ``background`` (next to the lock owners)."""
+    return f"job:{job_id}"
+
+
 def _error_of(exc: BaseException) -> dict[str, str]:
     if isinstance(exc, T.Cancelled):
         return _cancelled_error()
@@ -254,6 +276,8 @@ class _Local:
         self.session_id = session_id
         self.flag = threading.Event()
         """Set by ``cancel`` (shortcut; the source of truth is the database row)."""
+        self.interrupted = False
+        """Closed by a generation swap (``SqliteJobRunner._interrupt``)."""
         self._announced = False
         self._lock = threading.Lock()
 
@@ -351,6 +375,8 @@ class SqliteJobRunner:
             raise T.Busy(BUSY_MESSAGE.format(n=self.max_running))
         job_id = f"job_{os.getpid()}_{uuid.uuid4().hex[:12]}"
         now = self.clock.now()
+        # held before the row exists: a read never takes a job of the live code for an orphan
+        background.hold_lock(_owner_key(job_id))
         try:
             self.db.execute(
                 "INSERT INTO jobs (id, kind, status, session_id, created_at, updated_at)"
@@ -358,9 +384,15 @@ class SqliteJobRunner:
                 (job_id, kind.value, session_id, now, now),
             )
         except BaseException:
+            background.drop_lock(_owner_key(job_id))
             self._slots.release()
             raise
-        opts = {"event": event, "progress_event": progress_event, "session_id": session_id}
+        opts = {
+            "event": event,
+            "progress_event": progress_event,
+            "session_id": session_id,
+            "kind": kind.value,
+        }
         with self._lock:
             self._local[job_id] = _Local(event=event, session_id=session_id)
         thread = threading.Thread(
@@ -376,6 +408,7 @@ class SqliteJobRunner:
             with self._lock:
                 self._local.pop(job_id, None)
             self._finish(job_id, error={"code": "internal", "message": _cut(str(exc) or "thread")})
+            background.drop_lock(_owner_key(job_id))
             raise
         return T.Job(
             id=job_id, kind=kind, status=T.JobStatus.queued, created_at=now, updated_at=now
@@ -396,7 +429,51 @@ class SqliteJobRunner:
         session_id = opts.get("session_id")
         with self._lock:
             local = self._local.get(job_id) or _Local(event=None, session_id=session_id)
+        kind = str(opts.get("kind") or "?")
         try:
+            with background.task(
+                f"job {kind}", self.db, on_stop=lambda: self._interrupt(job_id, kind, local)
+            ) as token:
+                self._work(job_id, kind, fn, opts, local, token)
+        finally:
+            background.drop_lock(_owner_key(job_id))
+
+    def _interrupt(self, job_id: str, kind: str, local: _Local) -> None:
+        """A generation swap stops the job (runs in the swap's thread, the database still open):
+        close it as interrupted now, so it never stays \"running\" even if its thread is stuck."""
+        local.flag.set()  # the next checkpoint of *fn* raises ``Cancelled``
+        now = self.clock.now()
+        try:
+            res = self.db.execute(
+                "UPDATE jobs SET status = ?, error = ?, updated_at = ?, finished_at = ?"
+                " WHERE id = ? AND status IN ('queued', 'running')",
+                (T.JobStatus.error.value, _dumps(_interrupted_error()), now, now, job_id),
+            )
+        except Exception:  # noqa: BLE001 — the job's thread (or the next generation) closes it
+            logger.debug("job %s: could not record the interruption", job_id, exc_info=True)
+            return
+        if not res.rowcount:
+            return
+        local.interrupted = True
+        logger.info("job %s (%s) stopped for a code reload; it can be run again", job_id, kind)
+        if local.event and local.take_announcement():
+            payload = {"job": job_id, "status": T.JobStatus.error.value}
+            self._emit(local.session_id, local.event, payload)
+
+    def _work(
+        self,
+        job_id: str,
+        kind: str,
+        fn: Callable[[T.ProgressFn], Any],
+        opts: Mapping[str, Any],
+        local: _Local,
+        token: background.Token,
+    ) -> None:
+        session_id = opts.get("session_id")
+        try:
+            if token.stopped:
+                # the database is being closed (generation swap): fn does not even run
+                raise background.Stopped(token.name)
             started = self.db.execute(
                 "UPDATE jobs SET status = 'running', updated_at = ?"
                 " WHERE id = ? AND status = 'queued'",
@@ -411,16 +488,26 @@ class SqliteJobRunner:
             except (TypeError, ValueError) as exc:
                 raise T.ValidationError(f"the job result is not JSON serializable ({exc})") from exc
         except BaseException as exc:  # noqa: BLE001 — every error becomes a readable state
-            if isinstance(exc, T.Cancelled):
+            if token.stopped:
+                # generation swap: whatever failed after the stop (a checkpoint, a closed
+                # database) is the stop itself; ``_interrupt`` usually closed the job already
+                closed = self._finish(job_id, error=_interrupted_error(), quiet=True)
+                if closed:
+                    logger.info(
+                        "job %s (%s) stopped for a code reload; it can be run again", job_id, kind
+                    )
+            elif isinstance(exc, T.Cancelled):
                 logger.info("job %s stopped at a cancellation checkpoint", job_id)
+                closed = self._finish(job_id, error=_error_of(exc))
             elif not isinstance(exc, Exception):
                 logger.warning("job %s interrupted by %s", job_id, type(exc).__name__)
+                closed = self._finish(job_id, error=_error_of(exc))
             else:
                 logger.info("job %s finished with an error", job_id, exc_info=True)
-            closed = self._finish(job_id, error=_error_of(exc))
+                closed = self._finish(job_id, error=_error_of(exc))
             status = T.JobStatus.error
         else:
-            closed = self._finish(job_id, result_text=result_text)
+            closed = self._finish(job_id, result_text=result_text, quiet=token.stopped)
             status = T.JobStatus.done
         finally:
             self._slots.release()
@@ -469,9 +556,11 @@ class SqliteJobRunner:
         *,
         result_text: str | None = None,
         error: Mapping[str, str] | None = None,
+        quiet: bool = False,
     ) -> bool:
         """Closes the job if still active; ``False`` if another path already closed it (no
-        resurrection)."""
+        resurrection). *quiet*: after a generation swap stopped it (the database may be closed
+        already and the stop was logged once): nothing above debug."""
         now = self.clock.now()
         status = T.JobStatus.error.value if error is not None else T.JobStatus.done.value
         try:
@@ -488,9 +577,12 @@ class SqliteJobRunner:
                 ),
             )
         except Exception:  # noqa: BLE001 — database closed during shutdown, etc.
-            logger.warning("job %s: could not record the end", job_id, exc_info=True)
+            if quiet:
+                logger.debug("job %s: could not record the end", job_id, exc_info=True)
+            else:
+                logger.warning("job %s: could not record the end", job_id, exc_info=True)
             return False
-        if not res.rowcount:
+        if not res.rowcount and not quiet:
             logger.info("job %s was already closed; late finish ignored", job_id)
         return bool(res.rowcount)
 
@@ -503,7 +595,14 @@ class SqliteJobRunner:
         pid = owner_pid(row["id"])
         error: dict[str, str] | None = None
         if pid is not None and pid != os.getpid() and not self.is_alive(pid):
-            error = {"code": "internal", "message": ORPHAN_MESSAGE}
+            error = _interrupted_error()
+        elif pid is not None and background.is_orphan(pid, _owner_key(row["id"])):
+            # this process, but no live code runs it: a retired generation left it running
+            logger.info(
+                "job %s was left running by a previous code generation; closed as interrupted",
+                row["id"],
+            )
+            return self._finish(row["id"], error=_interrupted_error()) or True
         elif self.clock.now() - int(row["updated_at"]) > self.stale_after_s:
             minutes = max(1, self.stale_after_s // 60)
             error = {"code": "timeout", "message": STALE_MESSAGE.format(m=minutes)}

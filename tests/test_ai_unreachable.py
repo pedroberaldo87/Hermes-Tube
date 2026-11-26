@@ -3,9 +3,10 @@
 Three cases on every AI surface:
 
 - **no model** (nothing configured): ``reason = no_model`` and the plain "pick one" text;
-- **provider unreachable** (an auth error or "no provider" from ``ctx.llm`` while a route *is*
-  configured): ``reason = provider_unavailable`` + ``provider``/``model``, a "sign in again or pick
-  another model" text, and ``GET /ai/status`` says so for ``UNAVAILABLE_TTL_S`` (no network);
+- **provider unreachable** (an auth error, or "no provider" from ``ctx.llm`` once a route has
+  answered): ``reason = provider_unavailable`` + ``provider``/``model`` (of the route that
+  answered: core's config is never read, plan A10), a "sign in again or pick another model" text,
+  and ``GET /ai/status`` says so for ``UNAVAILABLE_TTL_S`` (no network);
 - **any other error** (network, invalid answer): the error that already existed.
 """
 
@@ -25,7 +26,6 @@ from tube_pkg.adapters import hermes_llm
 from tube_pkg.core import ai
 from tube_pkg.core import types as T
 from tube_pkg.tools import catalog
-from tube_pkg.wiring import CURATOR_TASK
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCALES = ROOT / "desktop-src" / "locales"
@@ -35,7 +35,6 @@ CURATOR_DISPLAY_NAME = re.search(
 
 PROVIDER = "claude-subscription-directsdk-experimental"
 MODEL = "claude-sonnet-5-5"
-MAIN_ROUTE = {"model": {"default": MODEL, "provider": PROVIDER}}
 
 # The exact host error behind the field report: the Claude Code provider raises it (status 401)
 # and the auxiliary ladder re-raises it after "all fallbacks exhausted".
@@ -91,10 +90,15 @@ def logged_out() -> ClaudeCodeLoggedOut:
     )
 
 
-def backend_for(config: dict[str, Any] | None = None, ctx: Any = None) -> Any:
+def backend_for(ctx: Any = None, *, provider: str = PROVIDER, model: str = MODEL) -> Any:
+    """A backend whose route already answered once (``provider``/``model``): that is how the
+    adapter learns the route, since it never reads core's config (plan A10)."""
     ctx = ctx or FakeCtx()
-    cfg = MAIN_ROUTE if config is None else config
-    return hermes_llm.HermesLLMBackend(ctx, config_reader=lambda: cfg)
+    ctx.llm.provider, ctx.llm.model = provider, model
+    ctx.llm.queue.appendleft({"ok": True})  # the good answer comes before the scripted ones
+    backend = hermes_llm.HermesLLMBackend(ctx)
+    call(backend)
+    return backend
 
 
 def call(backend: Any) -> Any:
@@ -136,7 +140,7 @@ def _locale(lang: str, name: str) -> dict[str, Any]:
 def test_adapter_reads_auth_and_no_provider_as_provider_unavailable(exc: BaseException) -> None:
     ctx = FakeCtx()
     ctx.llm.script(exc)
-    backend = backend_for(ctx=ctx)
+    backend = backend_for(ctx)
     with pytest.raises(T.LLMUnavailable) as info:
         call(backend)
     err = info.value
@@ -151,7 +155,7 @@ def test_the_field_report_error_says_sign_in_again_and_leaks_nothing() -> None:
     ctx = FakeCtx()
     ctx.llm.script(logged_out())
     with pytest.raises(T.LLMUnavailable) as info:
-        call(backend_for(ctx=ctx))
+        call(backend_for(ctx))
     err = info.value
     assert err.message == (
         f"Hermes couldn't reach your AI model ({PROVIDER} · {MODEL}). Sign in to it again, or "
@@ -176,7 +180,7 @@ def test_the_field_report_error_says_sign_in_again_and_leaks_nothing() -> None:
 def test_adapter_other_errors_keep_their_own_message(exc: BaseException) -> None:
     ctx = FakeCtx()
     ctx.llm.script(exc)
-    backend = backend_for(ctx=ctx)
+    backend = backend_for(ctx)
     with pytest.raises(T.TubeError) as info:
         call(backend)
     assert info.value.details.get("reason") != ai.PROVIDER_UNAVAILABLE
@@ -187,22 +191,18 @@ def test_adapter_other_errors_keep_their_own_message(exc: BaseException) -> None
 def test_no_provider_without_a_configured_route_is_still_no_model() -> None:
     ctx = FakeCtx()
     ctx.llm.script(AuxiliaryClientUnavailable("No LLM provider configured for task"))
-    backend = hermes_llm.HermesLLMBackend(ctx, config_reader=lambda: None)  # cannot tell
+    backend = hermes_llm.HermesLLMBackend(ctx)  # no route seen yet
     with pytest.raises(T.LLMUnavailable) as info:
         call(backend)
     assert info.value.message == ai.NO_MODEL_MESSAGE
     assert info.value.details.get("reason") == ai.NO_MODEL
 
 
-def test_pinned_task_provider_wins_over_the_main_one() -> None:
-    cfg = {
-        "model": {"default": "main-m", "provider": "main-p"},
-        "auxiliary": {CURATOR_TASK: {"provider": "openrouter", "model": "aux-m"}},
-    }
+def test_the_route_that_answered_is_the_one_named() -> None:
     ctx = FakeCtx()
     ctx.llm.script(AuthenticationError("401"))
     with pytest.raises(T.LLMUnavailable) as info:
-        call(backend_for(cfg, ctx=ctx))
+        call(backend_for(ctx, provider="openrouter", model="aux-m"))
     assert info.value.details["provider"] == "openrouter"
     assert info.value.details["model"] == "aux-m"
 
@@ -227,7 +227,7 @@ def test_status_says_provider_unavailable_for_the_ttl_then_recovers(
     monkeypatch.setattr(hermes_llm.time, "monotonic", lambda: now[0])
     ctx = FakeCtx()
     ctx.llm.script(logged_out())
-    backend = backend_for(ctx=ctx)
+    backend = backend_for(ctx)
     llm = ai.build(settings=FakeSettings(), llm_backend=backend)
     assert ai.status_of(llm) == T.AiStatus(
         available=True, model=MODEL, reason=None, provider=PROVIDER
@@ -237,7 +237,7 @@ def test_status_says_provider_unavailable_for_the_ttl_then_recovers(
     assert ai.status_of(llm) == T.AiStatus(
         available=False, model=MODEL, reason=ai.PROVIDER_UNAVAILABLE, provider=PROVIDER
     )
-    assert len(ctx.llm.calls) == 1, "status never calls the provider"
+    assert len(ctx.llm.calls) == 2, "status never calls the provider (1 answer + 1 failure)"
     now[0] += hermes_llm.UNAVAILABLE_TTL_S + 1
     assert ai.status_of(llm).reason is None
 
@@ -259,7 +259,7 @@ def test_try_again_calls_the_provider_and_a_success_clears_the_warning() -> None
         ]
     }
     ctx.llm.script(logged_out(), answer)
-    llm = ai.build(settings=FakeSettings(), llm_backend=backend_for(ctx=ctx))
+    llm = ai.build(settings=FakeSettings(), llm_backend=backend_for(ctx))
     with pytest.raises(T.LLMUnavailable) as info:
         llm.complete_structured(T.AiTask.organize, organize_payload())
     assert info.value.details["reason"] == ai.PROVIDER_UNAVAILABLE
@@ -269,10 +269,12 @@ def test_try_again_calls_the_provider_and_a_success_clears_the_warning() -> None
     assert ai.status_of(llm).available is True
 
 
-def test_plugin_host_without_ctx_reports_the_configured_provider() -> None:
-    backend = hermes_llm.HermesLLMBackend(None, config_reader=lambda: MAIN_ROUTE)
+def test_plugin_host_without_ctx_leaves_it_to_the_gateway() -> None:
+    """No ``ctx`` (the REST plugin host): the AI runs in the gateway, which decides on the click;
+    without core's config the route is not named here (plan A10)."""
+    backend = hermes_llm.HermesLLMBackend(None)
     status = ai.status_of(ai.build(settings=FakeSettings(), llm_backend=backend))
-    assert status == T.AiStatus(available=True, model=MODEL, reason=None, provider=PROVIDER)
+    assert status == T.AiStatus(available=True, model=None, reason=None, provider=None)
 
 
 def test_core_llm_no_model_error_is_structured() -> None:

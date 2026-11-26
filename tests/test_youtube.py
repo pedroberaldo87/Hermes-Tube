@@ -935,9 +935,6 @@ def test_unexpected_http_exception_becomes_youtube_error():
         def get(self, *a: Any, **k: Any) -> T.HttpResponse:
             raise KeyError("boom")
 
-        def download_to(self, *a: Any, **k: Any) -> int:
-            raise KeyError("boom")
-
     client = Y.build(http=Boom(), settings=FakeSettings(), clock=FakeClock(NOW))
     with pytest.raises(T.YouTubeError):
         client.fetch_channel_rss(FIRESHIP)
@@ -1108,7 +1105,7 @@ def test_channel_uploads_legacy_video_renderer_format_synthetic():
     client, _ = make({videos_url(LEGACY): _read("channel_videos.legacy.synthetic.html")})
     feed = client.fetch_channel_uploads(LEGACY)
     assert Y.dates_are_approximate(feed)
-    assert feed.channel.id == LEGACY and feed.channel.title == "area-44 Legacy (synthetic)"
+    assert feed.channel.id == LEGACY and feed.channel.title == "area-45 Legacy (synthetic)"
     got = {v.id: v for v in feed.videos}
     expected_age = {
         "5C_HPTJg5ek": 3 * 60,  # 3 minutes ago

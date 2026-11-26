@@ -15,7 +15,15 @@ from collections.abc import Mapping
 from typing import Any
 
 from tube_pkg import wiring
-from tube_pkg.api._common import Envelope, RestHandler, contract, error_envelope, ok
+from tube_pkg.api._common import (
+    MAX_REORDER_IDS,
+    Envelope,
+    RestHandler,
+    cap_ids,
+    contract,
+    error_envelope,
+    ok,
+)
 from tube_pkg.core import types as T
 
 _STR_OR_NULL = (str, type(None))
@@ -60,10 +68,11 @@ def _path_id(query: Mapping[str, str], what: str) -> str:
 
 
 def id_list(body: Mapping[str, Any] | None) -> list[str]:
-    """``IdList``: ``{"ids": [str, ...]}`` with at least 1 item."""
+    """``IdList``: ``{"ids": [str, ...]}`` with 1 to ``MAX_REORDER_IDS`` items."""
     ids = _field(_body(body), "ids", (list,), required=True)
     if not ids or not all(isinstance(i, str) for i in ids):
         raise T.ValidationError("ids: non-empty list of strings", field="ids")
+    cap_ids(ids, "ids", MAX_REORDER_IDS)
     return ids
 
 
@@ -111,15 +120,21 @@ def patch_folder(body: Mapping[str, Any] | None, query: Mapping[str, str]) -> En
     name = _field(data, "name", (str,), required=False)
     color = _field(data, "color", _STR_OR_NULL, required=False)
     parent_id = _field(data, "parent_id", _STR_OR_NULL, required=False)
-    if name is T.UNSET and color is T.UNSET and parent_id is T.UNSET:
-        raise T.ValidationError("provide name, color or parent_id")
+    favorite = data.get("favorite", T.UNSET)
+    if favorite is not T.UNSET and not isinstance(favorite, bool):
+        raise T.ValidationError("favorite: invalid type", field="favorite")
+    if name is T.UNSET and color is T.UNSET and parent_id is T.UNSET and favorite is T.UNSET:
+        raise T.ValidationError("provide name, color, parent_id or favorite")
     tax = wiring.get_taxonomy()
     with wiring.get_db().transaction(), wiring.get_changelog().group("edit folder"):
         if tax.get_folder(folder_id) is None:
             raise T.NotFound(f"folder {folder_id} does not exist", folder_id=folder_id)
         if parent_id is not T.UNSET:
             tax.move_folder(folder_id, parent_id)
-        folder = tax.update_folder(folder_id, name=name, color=color)
+        if favorite is T.UNSET:
+            folder = tax.update_folder(folder_id, name=name, color=color)
+        else:
+            folder = tax.update_folder(folder_id, name=name, color=color, favorite=favorite)
     return ok(folder)
 
 

@@ -1,9 +1,12 @@
 // Local stub server for the extension's background. Mimics the plugin's own server
 // (contract/ext-protocol.md §2–§5) on 127.0.0.1, on a free port of the EXT_PORTS range (the extension finds it by
-// scanning): `/health` without auth (with `proof` for `?device=&nonce=` once it has a token), `POST /pair/complete`
-// with the PAKE rounds like the real server (plugin/ext/proof.py; also the plain code of older extensions), Bearer on
-// the `/ext/*` routes (401 + envelope), and the contract `example` on each route (contract/api.yaml), with the HTTP
-// status from `x-error-codes`.
+// scanning): `/health` without auth (with `proof` for `?device=&nonce=` once it has a token, covering the channel
+// session it announces), `POST /pair/complete` with the PAKE rounds like the real server (plugin/ext/proof.py; round 2
+// answers `sealed_token`, the token sealed with the SPAKE2 key; also the plain code of older extensions), the sealed
+// channel v2 on the `/ext/*` routes like plugin/ext/channel.py (gate before the body, reply sealed under the request's
+// counter, one `401 channel: refused` in clear for every channel failure), Bearer still accepted (loopback), and the
+// contract `example` on each route (contract/api.yaml), with the HTTP status from `x-error-codes`.
+// `StubRequest.via` says how a request was authenticated.
 //
 //   const stub = await StubServer.start({ token: 'tok', pairingCode: '123456' })
 //   stub.set('GET /ext/state', { body: { ok: true, data: {...} } })   // overrides a route
@@ -15,6 +18,19 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { connect } from 'node:net'
 import { EXT_HOST, EXT_PORTS, PLUGIN_ID, extBaseUrl } from '../../../shared/ids.ts'
 import { loadContractExamples } from './contract.ts'
+import {
+  authTag,
+  CHANNEL_REFUSED,
+  CHANNEL_VERSION,
+  deriveKeys,
+  newSession,
+  openWith,
+  sealToken,
+  sealWith,
+  SEALED_HEADER,
+  SEALED_VALUE,
+  signedText,
+} from '../../src/lib/channel.ts'
 import { confirmOf, sameHex, serverProof, serverRound } from '../../src/lib/pake.ts'
 
 export interface StubRequest {
@@ -26,12 +42,16 @@ export interface StubRequest {
   headers: Record<string, string>
   body: unknown
   status: number
+  /** how the stub authenticated it: `channel` (sealed) or `bearer` */
+  via?: { kind: 'channel' | 'bearer'; token: string; counter?: number }
 }
 
 export interface StubReply {
   status?: number
   body: unknown
   headers?: Record<string, string>
+  /** the status line and headers go at once, the body this many ms later (a server busy while it writes) */
+  bodyDelayMs?: number
 }
 
 export type StubHandler = (req: StubRequest, params: Record<string, string>) => StubReply | Promise<StubReply>
@@ -47,7 +67,8 @@ export interface StubServerOptions {
   service?: string
 }
 
-const NO_AUTH = new Set(['GET /health', 'POST /pair/complete'])
+// `GET /ext/uninstalled` is opened by the browser itself after the extension is removed (no token)
+const NO_AUTH = new Set(['GET /health', 'POST /pair/complete', 'GET /ext/uninstalled'])
 
 function portBusy(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -73,11 +94,15 @@ function listen(server: Server, port: number): Promise<boolean> {
   })
 }
 
-async function readBody(req: IncomingMessage): Promise<unknown> {
+async function readRaw(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = []
   for await (const c of req) chunks.push(c as Buffer)
-  if (!chunks.length) return null
-  const text = Buffer.concat(chunks).toString('utf8')
+  return Buffer.concat(chunks)
+}
+
+function parseBody(raw: Buffer): unknown {
+  if (!raw.length) return null
+  const text = raw.toString('utf8')
   try {
     return JSON.parse(text)
   } catch {
@@ -94,6 +119,10 @@ export class StubServer {
   pairingCode: string | null
   /** PAKE round-1 sessions (id → key) */
   private readonly pakeSessions = new Map<string, Uint8Array>()
+  /** channel sessions this stub issued (session → counters accepted); `restart()` forgets them */
+  private readonly channelSessions = new Map<string, Set<number>>()
+  /** sealed requests the gate refused */
+  channelRefusals = 0
   service: string
 
   private constructor(
@@ -152,6 +181,34 @@ export class StubServer {
     })
   }
 
+  /** a restart of Hermes: every channel session issued so far is refused from now on */
+  restart(): void {
+    this.channelSessions.clear()
+  }
+
+  /** a fresh channel session, announced by `/health` (specs that override `GET /health` call this) */
+  issueSession(): string {
+    const session = newSession()
+    this.channelSessions.set(session, new Set())
+    return session
+  }
+
+  /** `GET /health` data as the real server answers it: the channel session and the proof that covers it */
+  async healthData(query: Record<string, string>): Promise<Record<string, unknown>> {
+    const session = this.issueSession()
+    const data: Record<string, unknown> = {
+      service: this.service,
+      instance: this.instance,
+      pairing_open: this.pairingCode !== null,
+      channel: { v: CHANNEL_VERSION, nonce: session }
+    }
+    const { device, nonce } = query
+    if (this.token && device && nonce && /^[0-9a-f]{32,128}$/.test(nonce)) {
+      data.proof = await serverProof(this.token, nonce, this.port, session)
+    }
+    return data
+  }
+
   close(): Promise<void> {
     return new Promise((resolve) => {
       this.server.closeAllConnections?.()
@@ -185,12 +242,7 @@ export class StubServer {
   private async reply(key: string, req: StubRequest, params: Record<string, string>): Promise<StubReply> {
     const override = this.overrides.get(key)
     if (override) return override(req, params)
-    if (key === 'GET /health') {
-      const data: Record<string, unknown> = { service: this.service, instance: this.instance, pairing_open: this.pairingCode !== null }
-      const { device, nonce } = req.query
-      if (this.token && device && nonce && /^[0-9a-f]{32,128}$/.test(nonce)) data.proof = await serverProof(this.token, nonce, this.port)
-      return { body: { ok: true, data } }
-    }
+    if (key === 'GET /health') return { body: { ok: true, data: await this.healthData(req.query) } }
     if (key === 'POST /pair/complete') return this.pairComplete(req)
     // Empty queue by default: the contract example carries an approved item, and with the real executor
     // every scenario that pairs would open the unsubscribe tab. Queue scenarios set their own.
@@ -208,7 +260,7 @@ export class StubServer {
     const err = (c: string, extra: Record<string, unknown> = {}) => ({ body: { ok: false, error: { code: c, message: c, ...extra } } })
     const pake = body?.pake ?? {}
     if (typeof pake.x === 'string') {
-      const r = await serverRound(code, pake.x, this.port)
+      const r = await serverRound(code, pake.x, `127.0.0.1:${this.port}`)
       if (!r) return err('invalid')
       const session = randomBytes(8).toString('hex')
       this.pakeSessions.set(session, r.key)
@@ -218,7 +270,14 @@ export class StubServer {
     if (!key) return err('expired')
     this.pakeSessions.delete(pake.session as string)
     if (!sameHex(pake.confirm, await confirmOf(key, 'client'))) return err('invalid_code', { details: { remaining: Math.max(0, remaining - 1) } })
-    return issue()
+    // round 2 never carries the token in clear: it goes sealed with the SPAKE2 key, bound to the device id
+    const out = issue()
+    const data = (out.body as { data?: { device?: { id?: unknown }; token?: unknown } } | null)?.data
+    if (data && typeof data.token === 'string' && typeof data.device?.id === 'string') {
+      const { token, ...rest } = data
+      return { ...out, body: { ok: true, data: { ...rest, sealed_token: await sealToken(key, data.device.id, token) } } }
+    }
+    return out
   }
 
   private async pairComplete(req: StubRequest): Promise<StubReply> {
@@ -248,11 +307,42 @@ export class StubServer {
     }
   }
 
+  /**
+   * The gate of the sealed channel v2 (device, session, tag over the raw target and the sealed length, counter once),
+   * then the opened body. `null` = refused (the caller answers the one `401 channel: refused` in clear).
+   */
+  private async gate(rec: StubRequest, target: string, raw: Buffer): Promise<{ aad: string; key: Uint8Array } | null> {
+    const h = rec.headers
+    const device = h['x-htbox-device'] ?? ''
+    const session = h['x-htbox-session'] ?? ''
+    const counterText = h['x-htbox-counter'] ?? ''
+    const used = this.channelSessions.get(session)
+    if (!this.token || !used || !/^\d{1,16}$/.test(counterText)) return null
+    const counter = Number(counterText)
+    const keys = await deriveKeys(this.token, session)
+    const signed = signedText('v2', rec.method, target, device, session, counter)
+    if (h['x-htbox-auth'] !== (await authTag(keys.auth, signed, raw.length))) return null
+    if (used.has(counter)) return null
+    used.add(counter)
+    if (raw.length) {
+      try {
+        rec.body = parseBody(Buffer.from(await openWith(keys.c2s, counter, signed, new Uint8Array(raw))))
+      } catch {
+        return null
+      }
+    }
+    rec.via = { kind: 'channel', token: this.token, counter }
+    return { aad: signedText('v2-resp', rec.method, target, device, session, counter), key: keys.s2c }
+  }
+
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', this.url)
     const method = (req.method ?? 'GET').toUpperCase()
     const headers: Record<string, string> = {}
     for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers[k] = v
+    const raw = await readRaw(req)
+    // the target exactly as it came on the request line, which is what the tag signs
+    const target = req.url ?? '/'
     const rec: StubRequest = {
       at: Date.now(),
       method,
@@ -260,18 +350,27 @@ export class StubServer {
       key: `${method} ${url.pathname}`,
       query: Object.fromEntries(url.searchParams.entries()),
       headers,
-      body: await readBody(req),
+      body: headers['x-htbox-device'] === undefined ? parseBody(raw) : null,
       status: 0
     }
     let out: StubReply
+    let seal: { aad: string; key: Uint8Array } | null = null
+    const refused = (): StubReply => {
+      this.channelRefusals++
+      return { status: 401, body: { ok: false, error: { code: 'unauthorized', message: CHANNEL_REFUSED } } }
+    }
     try {
       const m = this.match(method, url.pathname)
       if (m) rec.key = m.key
       if (!m) {
         out = { status: 404, body: { ok: false, error: { code: 'not_found', message: `no route ${rec.key}` } } }
+      } else if (!NO_AUTH.has(m.key) && headers['x-htbox-device'] !== undefined) {
+        seal = await this.gate(rec, target, raw)
+        out = seal ? await this.reply(m.key, rec, m.params) : refused()
       } else if (!NO_AUTH.has(m.key) && (!this.token || headers.authorization !== `Bearer ${this.token}`)) {
         out = { status: 401, headers: { 'WWW-Authenticate': 'Bearer' }, body: { ok: false, error: { code: 'unauthorized', message: 'invalid token' } } }
       } else {
+        if (!NO_AUTH.has(m.key) && this.token) rec.via = { kind: 'bearer', token: this.token }
         out = await this.reply(m.key, rec, m.params)
       }
     } catch (e) {
@@ -288,7 +387,25 @@ export class StubServer {
       }
     }
     const text = typeof out.body === 'string' ? out.body : JSON.stringify(out.body)
+    if (seal) {
+      // after the gate every answer goes sealed, with its real HTTP status
+      const counter = rec.via?.counter ?? 0
+      const sealed = Buffer.from(await sealWith(seal.key, counter, seal.aad, new TextEncoder().encode(text)))
+      res.writeHead(status, { 'Content-Type': 'application/octet-stream', [SEALED_HEADER]: SEALED_VALUE, ...(out.headers ?? {}) })
+      if (out.bodyDelayMs) {
+        res.flushHeaders()
+        await new Promise((r) => setTimeout(r, out.bodyDelayMs))
+        if (res.destroyed) return
+      }
+      res.end(sealed)
+      return
+    }
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...(out.headers ?? {}) })
+    if (out.bodyDelayMs) {
+      res.flushHeaders()
+      await new Promise((r) => setTimeout(r, out.bodyDelayMs))
+      if (res.destroyed) return // the client gave up meanwhile
+    }
     res.end(text)
   }
 }

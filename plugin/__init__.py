@@ -1,14 +1,14 @@
 """Agent side of the plugin: ``register(ctx)``.
 
-In the local Desktop it runs **in the gateway**: tools, ``/tube``, hook, RPC and blueprints live
-here; ``plugin_api`` (REST) runs in another process and only shares the SQLite database.
+In the local Desktop it runs **in the gateway**: tools, ``/tube``, hook and RPC live here;
+``plugin_api`` (REST) runs in another process and only shares the SQLite database.
 
 Registers, from the tables and modules (stub or real):
 
 - the 9 tools of ``tools/catalog.TOOLS`` (= ``provides_tools`` in ``plugin.yaml``);
 - the ``pre_llm_call`` hook of ``tools/directive`` (= ``provides_hooks``);
 - the ``/tube`` command (``commands.handle``);
-- the blueprints of ``blueprints.BLUEPRINTS`` (agent routines);
+- no blueprint: since 0.2.2 ``blueprints.BLUEPRINTS`` is empty (decision D4, review B-01);
 - the AI auxiliary task ``wiring.CURATOR_TASK`` (the ``curator`` key is reserved by Hermes);
 - the RPC methods of ``wiring.RPC_METHODS`` (``ctx.register_rpc``; they never raise);
 - the skills in ``skills/*/SKILL.md`` (explicit load, ``<id>:<name>``);
@@ -46,7 +46,8 @@ def _ensure_alias() -> Any:
     spec.loader.exec_module(module)
     module.ensure()
     # Hermes re-executes this file when reloading the plugin in the same process: if the code on
-    # disk changed, swap the ``tube_pkg`` generation now
+    # disk changed, swap the ``tube_pkg`` generation now. R3SYS (plan B14, D5): only a complete,
+    # stable tree is swapped in (``_bootstrap.refresh``); a half-written one keeps the old code
     module.refresh(force=True)
     return module
 
@@ -65,10 +66,12 @@ CURATOR_DESCRIPTION = (
 )
 
 
-def _module(name: str) -> Any:
-    """Module of the current ``tube_pkg`` generation (first checks if the code on disk changed)."""
-    _BOOT.refresh()
-    return importlib.import_module(name)
+def _module(name: str, *, settle: bool = True) -> Any:
+    """Module of the current ``tube_pkg`` generation (first checks if the code on disk changed;
+    a tree still being written, or with a file that does not compile, is not swapped in). The
+    import waits for a swap under way (``_bootstrap.import_current``). ``settle=False``: never
+    sleeps the settle pause here (the hook path; the next ordinary call swaps)."""
+    return _BOOT.import_current(name, settle=settle)
 
 
 def _tool_handler(name: str) -> Callable[..., str]:
@@ -101,7 +104,7 @@ def _register_tools(ctx: Any) -> None:
 def _register_hook(ctx: Any) -> None:
     def pre_llm_call(**kwargs: Any) -> Any:
         try:
-            return _module("tube_pkg.tools.directive").pre_llm_call(**kwargs)
+            return _module("tube_pkg.tools.directive", settle=False).pre_llm_call(**kwargs)
         except Exception:  # noqa: BLE001 — the hook never breaks the conversation
             logger.exception("%s: pre_llm_call hook failed", PLUGIN_ID)
             return None
@@ -126,13 +129,6 @@ def _register_command(ctx: Any) -> None:
     ctx.register_command(
         commands.NAME, tube, description=commands.DESCRIPTION, args_hint=commands.ARGS_HINT
     )
-
-
-def _register_blueprints(ctx: Any) -> None:
-    for item in _module("tube_pkg.blueprints").BLUEPRINTS:
-        fields = dict(item)
-        key = fields.pop("key")
-        ctx.register_automation_blueprint(key, **fields)
 
 
 def _register_aux_task(ctx: Any) -> None:
@@ -196,7 +192,6 @@ _STEPS: tuple[tuple[str, Callable[[Any], None]], ...] = (
     ("tools", _register_tools),
     ("hook", _register_hook),
     ("command", _register_command),
-    ("blueprints", _register_blueprints),
     ("aux_task", _register_aux_task),
     ("rpc", _register_rpc),
     ("skills", _register_skills),

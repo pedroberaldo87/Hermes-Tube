@@ -37,6 +37,7 @@ import { invalidateRest, useRest } from '../../lib/rest'
 import { useStatus } from '../../lib/status'
 import { cx } from '../../lib/style'
 import { type RequestOutcome, useKeep, useQueueActions } from './actions'
+import { every, later, useQueueCatchUp } from './live'
 import {
   EX_RETENTION_DAYS,
   GROUPS,
@@ -45,6 +46,7 @@ import {
   QUEUE_STATUSES,
   activeChannels,
   groupCandidates,
+  isActive,
   isPluginUnavailable,
   lacksWatchHistory,
   mergeQueue,
@@ -66,10 +68,7 @@ const APPROVAL_LIST_MAX_PX = 232
 
 function useNow(ms: number): number {
   const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), ms)
-    return () => clearInterval(id)
-  }, [ms])
+  useEffect(() => every(() => setNow(Date.now()), ms), [ms])
   return now
 }
 
@@ -114,6 +113,8 @@ export function CleanupView({ initialSelected, initialReview, scanJobId, initial
   const historyQ = useRest('GET /channels', { query: { relation: 'subscribed', limit: 1 } })
 
   const scanData = cleanupQ.data?.scan ?? null
+  // the real setting (plan B16); the default only from an older backend that does not send it
+  const days = cleanupQ.data?.ex_retention_days ?? EX_RETENTION_DAYS
   // a scan without a model: is none configured, or is the configured provider unreachable? (no network on the server)
   const aiStatus = useAiStatus(!!scanData && scanData.model == null)
   const candidateIds = useMemo(() => [...new Set((scanData?.candidates ?? []).map((c) => c.channel_id))].sort(), [scanData])
@@ -145,6 +146,9 @@ export function CleanupView({ initialSelected, initialReview, scanJobId, initial
   )
   const unsubscribing = useMemo(() => activeChannels(queue, 'unsubscribe'), [queue])
   const resubscribing = useMemo(() => activeChannels(queue, 'resubscribe'), [queue])
+  // the extension may finish an item with no event reaching this window, and the poll pauses while it is hidden.
+  // Only the server decides: a local copy of an item the server no longer lists (undone elsewhere) never keeps it alive
+  useQueueCatchUp((queueQ.data?.items ?? []).some(isActive) || (queueQ.data?.pending ?? 0) > 0)
 
   // an item that finished → relations changed (Former subscriptions, candidates)
   const doneSeen = useRef<Set<string> | null>(null)
@@ -205,7 +209,7 @@ export function CleanupView({ initialSelected, initialReview, scanJobId, initial
     setShowAll(false)
     const el = returnFocus.current
     returnFocus.current = null
-    if (el && el.isConnected) setTimeout(() => el.focus(), 0)
+    if (el && el.isConnected) later(() => el.focus(), 0)
   }, [])
 
   // the selection emptied (a channel left the list) → the unsubscribe card does not stay up with no effect
@@ -229,7 +233,11 @@ export function CleanupView({ initialSelected, initialReview, scanJobId, initial
     }
     setBusy(false)
     if (out.kind === 'ok') closeReview()
-    else setProblem(out.kind === 'error' ? { kind: 'error', error: out.error } : { kind: 'unavailable' })
+    else if (out.kind === 'timeout') {
+      // not a failure: the server may have queued it; the queue below was read again and shows what went in
+      closeReview()
+      host.notify({ kind: 'warning', message: t('approve.timeout') })
+    } else setProblem(out.kind === 'error' ? { kind: 'error', error: out.error } : { kind: 'unavailable' })
   }
 
   /** Enter never approves (not even with focus on the button): only click or Space. Esc dismisses. */
@@ -267,7 +275,8 @@ export function CleanupView({ initialSelected, initialReview, scanJobId, initial
           description={t('approve.description')}
           effects={[
             plural(t, 'approve.effect', count, fmt),
-            t('approve.effect_resubscribe', { days: EX_RETENTION_DAYS }),
+            t('approve.effect_resubscribe', { days }),
+            t('run_now.effect'),
             offline ? t('approve.effect_offline') : t('approve.effect_undo')
           ]}
           confirmLabel={plural(t, 'approve.confirm', count, fmt)}
@@ -337,7 +346,7 @@ export function CleanupView({ initialSelected, initialReview, scanJobId, initial
         <ApprovalCard
           title={t('resub.title', { name: ch.title })}
           description={t('resub.description')}
-          effects={[t('resub.effect', { name: ch.title }), offline ? t('approve.effect_offline') : t('resub.effect_undo')]}
+          effects={[t('resub.effect', { name: ch.title }), t('run_now.effect'), offline ? t('approve.effect_offline') : t('resub.effect_undo')]}
           confirmLabel={t('resub.confirm', { name: ch.title })}
           onConfirm={() => void confirm()}
           onCancel={closeReview}
@@ -495,6 +504,7 @@ export function CleanupView({ initialSelected, initialReview, scanJobId, initial
       onResubscribe={(ch) => openReview({ kind: 'resubscribe', channel: ch })}
       onRetry={() => void exQ.refetch()}
       now={now}
+      days={days}
     />
   )
 
@@ -540,6 +550,7 @@ export function CleanupView({ initialSelected, initialReview, scanJobId, initial
             facts={facts}
             selected={selected}
             needsHistory={g === 'ignored' && lacksWatchHistory(historyQ.data?.items)}
+            extensionPaired={neverPaired === false}
             onSelect={select}
             onKeep={(c: CleanupCandidate, ch: Channel) => {
               select([ch.id], false)

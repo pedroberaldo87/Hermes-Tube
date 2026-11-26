@@ -49,6 +49,9 @@ ALLOWED_DIRS = (
     "extension/dist/",
     "plugin/desktop/",
     "plugin/extension/",  # the built extension shipped inside the plugin
+    # the pre-publish battery drives an installed copy from outside (containers, the catalog entry
+    # file, job names): it cannot import the id, and the public cut leaves scripts/dev/ out
+    "scripts/dev/battery/",
 )  # builds embed the id
 
 # without git: folders that are never scanned

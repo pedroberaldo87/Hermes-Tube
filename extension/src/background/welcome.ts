@@ -4,9 +4,10 @@
 // "Load unpacked"), the popup is not visible: the toolbar icon starts hidden in the puzzle menu. So, on a
 // fresh install and only while there is no pairing, the service worker opens the popup page in a tab
 // (`popup/index.html?welcome=1`) and the person only types the 6-digit code Hermes shows. Never on a reload
-// or an update (`reason: 'update'`), never when a token is already stored. The tab is a normal extension
+// or an update (`reason: 'update'`), never when a pairing is already stored. The tab is a normal extension
 // page: it reads nothing from any website and pairing still requires the code.
 import { STORAGE_KEYS } from '../../../shared/ext-messages'
+import { credentialId } from '../lib/token-store'
 
 /** The popup page in tab mode (relative to the extension root). */
 export const WELCOME_PAGE = 'popup/index.html?welcome=1'
@@ -20,7 +21,7 @@ export function isWelcomeSurface(search: string): boolean {
 export async function openWelcomeTab(): Promise<boolean> {
   try {
     const got = await chrome.storage.local.get(STORAGE_KEYS.connection)
-    const paired = Boolean((got[STORAGE_KEYS.connection] as { token?: string } | undefined)?.token)
+    const paired = credentialId(got[STORAGE_KEYS.connection]) !== null
     if (paired) return false
     await chrome.tabs.create({ url: chrome.runtime.getURL(WELCOME_PAGE), active: true })
     return true

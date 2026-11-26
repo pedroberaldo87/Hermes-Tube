@@ -11,6 +11,7 @@
 import { useEffect, useState } from 'react'
 import type { AiStatus, ApiError, Job } from '../../../shared/api-types'
 import { PLUGIN_ID } from '../../../shared/ids'
+import { maybePluginContext } from '../../lib/ctx'
 import { AI_STATUS_DEADLINE_MS } from '../../lib/jobs'
 import { invalidateRestExact, restCall } from '../../lib/rest'
 import { callRpc } from '../../lib/rpc'
@@ -111,14 +112,14 @@ export function useAiProblem(error: AiError | null | undefined): { problem: AiPr
       alive = false
       setRead({ error, problem: afterFailure(status) })
     }
-    const deadline = setTimeout(() => settle(null), AI_STATUS_DEADLINE_MS)
+    const stop = maybePluginContext()?.setTimeout(() => settle(null), AI_STATUS_DEADLINE_MS)
     restCall('GET /ai/status').then(
       (data) => settle(isAiStatus(data) ? data : null),
       () => settle(null)
     )
     return () => {
       alive = false
-      clearTimeout(deadline)
+      stop?.()
     }
   }, [error, needsStatus])
   if (!error || error.code !== 'llm_unavailable') return { problem: null, pending: false }

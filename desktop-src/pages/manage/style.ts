@@ -3,8 +3,8 @@
 // variables, container-based responsiveness, motion off with `prefers-reduced-motion`. Mounted once per document
 // (ref-counted) in a <style data-<prefix>manage>, removed when the last Manage unmounts.
 // Could move to `styles/manage.css` + CSS_ORDER.
-import { useLayoutEffect } from 'react'
-import { CLASS_PREFIX, resolveCss } from '../../lib/style'
+import { useSheet } from '../../components/sheet'
+import { CLASS_PREFIX } from '../../lib/style'
 
 export const MANAGE_STYLE_ATTR = `data-${CLASS_PREFIX}manage`
 
@@ -96,16 +96,23 @@ export const MANAGE_CSS = `
 
 .PFX_mlayout {
   display: flex;
+  flex: 1 1 auto;
   align-items: flex-start;
   gap: var(--PFX_s4);
   min-width: 0;
+  min-height: 0;
   container-type: inline-size;
   container-name: PFX_mlayout;
 }
 
+/* Manage fills the page body (Page fill), which does not scroll: the table is its own scroller */
 .PFX_mmain {
+  display: flex;
   flex: 1 1 auto;
+  flex-direction: column;
+  align-self: stretch;
   min-width: 0;
+  min-height: 0;
 }
 
 .PFX_mrail {
@@ -116,7 +123,7 @@ export const MANAGE_CSS = `
   flex-direction: column;
   gap: 1px;
   width: 208px;
-  max-height: calc(100vh - 160px);
+  max-height: 100%;
   overflow-y: auto;
   padding-top: 2px;
 }
@@ -196,6 +203,35 @@ export const MANAGE_CSS = `
   color: var(--ui-text-primary);
 }
 
+/* ⭐ of a folder: the channel row's star (hidden until hover/focus, always shown when on) */
+.PFX_mrail-fav {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--ui-text-quaternary);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity var(--PFX_dur) var(--PFX_ease);
+}
+
+.PFX_mrail-item:hover .PFX_mrail-fav,
+.PFX_mrail-fav:focus-visible,
+.PFX_mrail-fav[aria-pressed='true'] {
+  opacity: 1;
+}
+
+.PFX_mrail-fav[aria-pressed='true'] {
+  color: var(--ui-text-primary);
+}
+
+.PFX_mrail-fav:hover {
+  background: var(--ui-control-hover-background);
+  color: var(--ui-text-secondary);
+}
+
 .PFX_mrail-input,
 .PFX_mpicker-input {
   width: 100%;
@@ -241,7 +277,11 @@ export const MANAGE_CSS = `
 
 .PFX_mtable {
   position: relative;
+  flex: 0 1 auto;
   min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
   outline: none;
   font-size: var(--PFX_fs-body);
   line-height: var(--PFX_lh-body);
@@ -610,6 +650,24 @@ export const MANAGE_CSS = `
   border-top: 1px solid var(--ui-stroke-quaternary);
 }
 
+/* ------------------------------------------------ backup: what came in, and the notes */
+
+.PFX_mbackup-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: var(--PFX_s3);
+}
+
+.PFX_mbackup-warnings {
+  margin: 4px 0 0;
+  padding-left: 1.1em;
+}
+
+.PFX_mbackup-file {
+  overflow-wrap: anywhere;
+  color: var(--ui-text-primary);
+}
+
 /* ------------------------------------------------ narrow: the folder list leaves (the picker enters the bar) */
 
 @container PFX_mlayout (max-width: 560px) {
@@ -623,35 +681,12 @@ export const MANAGE_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .PFX_mrow,
   .PFX_mrail-item,
+  .PFX_mrail-fav,
   .PFX_mfav {
     transition: none;
   }
 }
 `
 
-let users = 0
-let mounted: HTMLStyleElement | null = null
-
-/** Mounts the Manage sheet while any Manage is on screen. */
-export function useManageStyles(): void {
-  useLayoutEffect(() => {
-    if (typeof document === 'undefined' || !document.head) return
-    users++
-    if (!mounted || !mounted.isConnected) {
-      mounted = document.head.querySelector<HTMLStyleElement>(`style[${MANAGE_STYLE_ATTR}]`)
-      if (!mounted) {
-        mounted = document.createElement('style')
-        mounted.setAttribute(MANAGE_STYLE_ATTR, '')
-        document.head.appendChild(mounted)
-      }
-      mounted.textContent = resolveCss(MANAGE_CSS)
-    }
-    return () => {
-      users = Math.max(0, users - 1)
-      if (!users && mounted) {
-        mounted.remove()
-        mounted = null
-      }
-    }
-  }, [])
-}
+/** Mounts the Manage sheet while any Manage is on screen (components/sheet.ts). */
+export const useManageStyles = (): void => useSheet(MANAGE_STYLE_ATTR, MANAGE_CSS)

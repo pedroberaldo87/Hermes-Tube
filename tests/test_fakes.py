@@ -312,7 +312,7 @@ def test_seed_world_is_deterministic():
 
 def test_prompts_cover_every_ai_task():
     assert set(P.TASKS) == set(T.AiTask)
-    assert len(P.TASKS) == 6
+    assert len(P.TASKS) == 4
     for task, spec in P.TASKS.items():
         assert spec.task is task
         assert re.fullmatch(r"\d+\.\d+\.\d+", spec.version), task
@@ -393,36 +393,23 @@ def test_validator_agrees_with_jsonschema_on_examples():
             assert ours == theirs, (spec.task, value)
 
 
-def test_digest_input_has_title_and_description():
-    spec = P.TASKS[T.AiTask.digest]
-    item = spec.input_schema["properties"]["items"]["items"]
-    assert {"video_id", "title", "description"} <= set(item["required"])
-    bad = {"items": [{"video_id": "abcdefghijk", "title": "t", "channel_title": "c"}]}
-    assert P.validate_input(T.AiTask.digest, bad)
-
-
 def test_prepare_input_trims_to_limits():
-    long_text = "x" * 50_000
-    payload = {"url": "https://example.com/post", "text": long_text}
-    prepared = P.prepare_input(T.AiTask.list_extract, payload)
-    assert len(prepared["text"]) == P.LIST_EXTRACT_MAX_CHARS == 12_000
-    assert payload["text"] == long_text, "does not mutate the input"
-    digest = {
+    organize = {
         "items": [
             {
-                "video_id": "abcdefghijk",
+                "channel_id": UC1,
                 "title": "t" * 1000,
                 "description": "d" * 10_000,
-                "channel_title": "c",
             }
         ]
     }
-    out = P.prepare_input(T.AiTask.digest, digest)
+    out = P.prepare_input(T.AiTask.organize, organize)
+    assert organize["items"][0]["description"] == "d" * 10_000, "does not mutate the input"
     assert len(out["items"][0]["description"]) <= P.LIMITS["description_chars"]
     assert len(out["items"][0]["title"]) <= P.LIMITS["title_chars"]
-    text = P.render_input(T.AiTask.digest, digest)
-    assert len(text) <= P.TASKS[T.AiTask.digest].max_input_chars
-    assert P.render_input(T.AiTask.digest, digest) == text, "deterministic"
+    text = P.render_input(T.AiTask.organize, organize)
+    assert len(text) <= P.TASKS[T.AiTask.organize].max_input_chars
+    assert P.render_input(T.AiTask.organize, organize) == text, "deterministic"
 
 
 def test_batches_respect_count_and_size_without_losing_items():
@@ -449,28 +436,19 @@ def test_batches_respect_count_and_size_without_losing_items():
         assert 1 <= len(chunk["items"]) <= spec.batch_size
         assert chunk["folders"] == big["folders"], "context repeated in each batch"
         assert len(P.render_input(T.AiTask.organize, chunk)) <= spec.max_input_chars
-    tight = P.batches(
-        T.AiTask.digest,
-        {
-            "items": [
-                {"video_id": f"v{i:010d}", "title": "x" * 300, "description": "y" * 900}
-                for i in range(400)
-            ]
-        },
-    )
+    videos = {
+        "query": "ia",
+        "items": [
+            {"video_id": f"v{i:010d}", "title": "x" * 300, "channel_title": "c" * 300}
+            for i in range(400)
+        ],
+    }
+    tight = P.batches(T.AiTask.theme_curate, videos)
     assert all(len(c["items"]) <= T.LLM_BATCH_VIDEOS for c in tight)
     assert sum(len(c["items"]) for c in tight) == 400
     with pytest.raises(T.ValidationError):
-        P.render_input(
-            T.AiTask.digest,
-            {
-                "items": [
-                    {"video_id": f"v{i:010d}", "title": "x" * 300, "description": "y" * 900}
-                    for i in range(400)
-                ]
-            },
-        )
-    merged = P.merge_outputs(T.AiTask.digest, [{"items": [1]}, {"items": [2, 3]}])
+        P.render_input(T.AiTask.theme_curate, videos)
+    merged = P.merge_outputs(T.AiTask.theme_curate, [{"items": [1]}, {"items": [2, 3]}])
     assert merged == {"items": [1, 2, 3]}
     assert P.batches(T.AiTask.theme_expand, {"query": "x"}) == [{"query": "x"}]
 
@@ -479,9 +457,7 @@ def test_batching_metadata():
     assert P.TASKS[T.AiTask.organize].batch_size == T.LLM_BATCH_CHANNELS
     assert P.TASKS[T.AiTask.cleanup_reasons].batch_size == T.LLM_BATCH_CHANNELS
     assert P.TASKS[T.AiTask.theme_curate].batch_size == T.LLM_BATCH_VIDEOS
-    assert P.TASKS[T.AiTask.digest].batch_size == T.LLM_BATCH_VIDEOS
     assert P.TASKS[T.AiTask.theme_expand].batch_size is None
-    assert P.TASKS[T.AiTask.list_extract].batch_size is None
     for spec in P.TASKS.values():
         if spec.batch_size:
             assert spec.list_key == "items"
@@ -514,17 +490,13 @@ def test_prompts_module_is_pure():
 
 def test_fake_llm_scripted_per_task():
     llm = FakeLLM()
-    out = {"items": [{"video_id": "abcdefghijk", "summary": "Resumo."}]}
-    llm.script(T.AiTask.digest, out)
-    payload = {
-        "items": [
-            {"video_id": "abcdefghijk", "title": "t", "description": "d", "channel_title": "c"}
-        ]
-    }
-    assert llm.complete_structured(T.AiTask.digest, payload) == out
-    assert llm.calls == [(T.AiTask.digest, payload)]
-    with pytest.raises(AssertionError, match="digest"):
-        llm.complete_structured(T.AiTask.digest, payload)
+    out = {"items": [{"video_id": "abcdefghijk", "keep": True, "score": 0.5, "why": "Bom."}]}
+    llm.script(T.AiTask.theme_curate, out)
+    payload = {"query": "ia", "items": [{"video_id": "abcdefghijk", "title": "t"}]}
+    assert llm.complete_structured(T.AiTask.theme_curate, payload) == out
+    assert llm.calls == [(T.AiTask.theme_curate, payload)]
+    with pytest.raises(AssertionError, match="theme_curate"):
+        llm.complete_structured(T.AiTask.theme_curate, payload)
 
 
 def test_fake_llm_refuses_output_outside_schema():
@@ -611,7 +583,7 @@ def test_fake_settings():
         s.set("home_on_youtube", 1)
 
 
-def test_fake_clock_and_http(tmp_path):
+def test_fake_clock_and_http():
     clock = FakeClock(100)
     assert clock.now() == 100
     clock.advance(5)
@@ -620,11 +592,9 @@ def test_fake_clock_and_http(tmp_path):
     resp = http.get("https://www.youtube.com/x")
     assert resp.status == 200 and resp.text == "<html>ok</html>"
     assert http.get("https://www.youtube.com/missing").status == 404
-    http.routes["https://hackertube.org/boom"] = T.HttpError("rede")
+    http.routes["https://www.youtube.com/boom"] = T.HttpError("rede")
     with pytest.raises(T.HttpError):
-        http.get("https://hackertube.org/boom")
-    dest = tmp_path / "f.bin"
-    assert http.download_to("https://www.youtube.com/x", str(dest)) == len("<html>ok</html>")
+        http.get("https://www.youtube.com/boom")
     assert [c[0] for c in http.requests][:2] == ["https://www.youtube.com/x"] * 1 + [
         "https://www.youtube.com/missing"
     ]
@@ -836,7 +806,7 @@ def test_fake_ctx_blueprint_uses_real_class():
         pytest.skip("Hermes not importable in this environment")
     ctx = FakeCtx()
     ctx.register_automation_blueprint(
-        "bom-dia",
+        "morning-digest",
         title="Bom dia",
         description="Novos dos favoritos",
         schedule_template="{minute} {hour} * * *",
@@ -845,7 +815,7 @@ def test_fake_ctx_blueprint_uses_real_class():
     )
     (bp,) = ctx.blueprints
     assert isinstance(bp, AutomationBlueprint)
-    assert bp.key.endswith(":bom-dia") and bp.plugin
+    assert bp.key.endswith(":morning-digest") and bp.plugin
     with pytest.raises(ValueError):
         ctx.register_automation_blueprint(
             "bad key!",
@@ -1103,25 +1073,6 @@ def test_cleanup_scan_rules_ai_and_no_model(world, seed_world):
     (manual,) = w.cleanup.propose([s.channels["mkbhd"]], reason="não vejo mais")
     assert manual.group is T.CleanupGroup.manual and w.cleanup.queue() == []
     assert w.cleanup.dismiss([manual.id]) == 1
-
-
-def test_list_importer_flow(fresh_world):
-    w = fresh_world
-    w.llm.auto = True
-    url = "https://example.com/lista"
-    with pytest.raises(T.Conflict):
-        w.lists.import_list(url)
-    w.settings.set("extras_import_lists", True)
-    w.http.routes[url] = "<html><p>Gosto do @canal e do @sumido</p></html>"
-    w.youtube.add_channel(T.ChannelInfo(id=UC1, title="Canal", handle="@canal"))
-    preview = w.lists.import_list(url)
-    assert [e.channel_id for e in preview.entries] == [UC1, None]
-    assert preview.resolved_count == 1
-    assert w.lists.get_preview(preview.id) == preview
-    tab = w.lists.to_tab(preview.id, name="Lista")
-    assert tab.kind is T.TabKind.channels and tab.rules.include.channels == (UC1,)
-    assert w.channels.get(UC1).source is T.ChannelSource.list
-    assert w.lists.get_preview(preview.id).tab_id == tab.id
 
 
 def test_demo_load_clear_and_undo_never_touch_real_data(fresh_world):

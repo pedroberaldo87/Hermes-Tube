@@ -25,10 +25,6 @@
   "mascot": {
     "published": "⭐ {channel}: {title}",
     "published_untitled": "⭐ {channel} just posted a new video",
-    "more": "⭐ {count} more favorites posted new videos",
-    "setting": {
-      "title": "Mascot announces favorites",
-      "description": "A short note from the mascot when a ⭐ channel posts, at most once per channel per day."
-    }
+    "more": "⭐ {count} more favorites posted new videos"
   }
 }

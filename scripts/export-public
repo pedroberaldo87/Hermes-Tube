@@ -284,12 +284,12 @@ def check_dest(repo: Path, dest: Path) -> str | None:
     d = dest.resolve()
     r = repo.resolve()
     if d == r or r in d.parents:
-        return f"the destination must be outside the repository: {d}"
+        return "the destination must be outside the repository"
     if d.exists():
         if not d.is_dir():
-            return f"the destination exists and is not a folder: {d}"
+            return "the destination exists and is not a folder"
         if any(d.iterdir()):
-            return f"the destination exists and is not empty (needs a new or empty folder): {d}"
+            return "the destination exists and is not empty (needs a new or empty folder)"
     return None
 
 
@@ -320,7 +320,7 @@ def export(repo: Path, dest: Path, third_party: bool) -> int:
     files: list[tuple[str, bytes, int]] = []
     for mode, sha, path in chosen:
         if mode == "120000":
-            print(f"export-public: symbolic link in HEAD is not exported: {path}", file=sys.stderr)
+            print("export-public: symbolic link in HEAD is not exported", file=sys.stderr)
             return 2
         data = blobs[sha]
         if path in LABEL_FILES and names:

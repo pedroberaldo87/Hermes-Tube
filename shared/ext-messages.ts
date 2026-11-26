@@ -6,15 +6,30 @@
 
 import type {
   ApiError,
+  BrowserPrefs,
+  BrowserPrefsPatch,
   ChangedResult,
   ChannelIn,
   Envelope,
+  ExtChannelChange,
+  ExtChannelPatch,
+  ExtChannelView,
+  ExtFolderChange,
+  ExtFolderCreate,
+  ExtFollowBody,
+  ExtLibrary,
+  ExtPackageFiles,
+  ExtPlaylistItemsResult,
+  ExtReorderResult,
   ExtState,
+  ExtVideoStateResult,
   FeedPage,
+  PlaylistsView,
   QueueAction,
   ReadScope,
   SyncReport,
   SyncSignal,
+  UndoResult,
   VideoStateChange,
   WatchEvent,
 } from './api-types';
@@ -35,6 +50,8 @@ export type ConnectionState =
 export interface ConnectionStatus {
   state: ConnectionState;
   port: number | null;
+  /** Hermes on another computer of the local network (its private IPv4 address); absent = this computer */
+  host?: string;
   device_id: string | null;
   /** epoch ms of the last successful request */
   last_ok_at: number | null;
@@ -45,12 +62,22 @@ export interface ConnectionStatus {
 export interface ExtRequests {
   /**
    * Scans the ports (only `pairing_open`), `POST /pair/complete`, stores `{port, token, device_id}`.
-   * `port`: the "advanced" address (only that port; the background keeps the choice in `STORAGE_KEYS.pairPort`);
-   * absent = automatic discovery.
+   * `port`: the address typed in "Connect another way" (only that port; the background keeps a port of this computer
+   * in `STORAGE_KEYS.pairPort`); absent = automatic discovery. `host` (with `port`): Hermes on another computer of the
+   * local network, a literal private IPv4 address; the connection keeps it.
    */
-  'pair.submit': { req: { code: string; name?: string; port?: number }; res: ConnectionStatus };
+  'pair.submit': { req: { code: string; name?: string; host?: string; port?: number }; res: ConnectionStatus };
+  /**
+   * Exchanges the invitation in the extension package for a pairing (`POST /pair/invite`), once: a used or refused
+   * one is not sent again (`STORAGE_KEYS.invite`). Also runs by itself when the extension is installed or starts.
+   */
+  'pair.invite': { req: Record<string, never>; res: { outcome: InviteOutcome; reason?: string } };
   /** `POST /ext/unpair` (best effort) and deletes the local token. */
   'pair.unpair': { req: Record<string, never>; res: ConnectionStatus };
+  /** Opens the extension's own update page in a tab (the bar on YouTube cannot open tabs). */
+  'update.open': { req: Record<string, never>; res: { opened: boolean } };
+  /** `GET /ext/package`: the files of the newer extension Hermes ships (only the update page asks; nothing is written). */
+  'update.fetch': { req: Record<string, never>; res: ExtPackageFiles };
   /** Connection state (no network, unless `probe`). */
   'conn.status': { req: { probe?: boolean }; res: ConnectionStatus };
   /** Last `ExtState` (cache of the 30 s alarm); `refresh` forces `GET /ext/state`. */
@@ -61,7 +88,7 @@ export interface ExtRequests {
     res: FeedPage;
   };
   /** `POST /ext/videos/state`. */
-  'videos.state': { req: VideoStateChange; res: ChangedResult };
+  'videos.state': { req: VideoStateChange; res: ExtVideoStateResult };
   /** `POST /ext/read`. */
   'read.mark': { req: ReadScope; res: ChangedResult };
   /** The scraper finished scrolling /feed/channels: the whole list + signal. */
@@ -84,6 +111,34 @@ export interface ExtRequests {
    * what runs is still exclusively what `GET /ext/queue` hands out. Never runs an item on its own.
    */
   'queue.resume': { req: Record<string, never>; res: QueueProgress | null };
+
+  // ---- browser library and actions (0.2; contract/ext-protocol.md §6 "Browser library and actions").
+  // One message per route; the background forwards it and answers the route's envelope. A content script sends a
+  // write message only after a real click (`event.isTrusted`). None of these reaches the unsubscribe queue.
+  /** `GET /ext/library`: folder tree (order, ⭐, new counts) and the channels in it. */
+  'library.get': { req: Record<string, never>; res: ExtLibrary };
+  /** `GET /ext/channels/{id}`: the page's channel; `id` = `UC…` id or `@handle`. Unknown = `known: false`. */
+  'channel.get': { req: { id: string }; res: ExtChannelView };
+  /** `PATCH /ext/channels/{id}`: move to a folder (`folder_id: null` = no folder) and/or ⭐. */
+  'channel.update': { req: ExtChannelPatch & { channel_id: string }; res: ExtChannelChange };
+  /** `POST /ext/channels/follow`: follow without subscribing. */
+  'channel.follow': { req: ExtFollowBody; res: ExtChannelChange };
+  /** `POST /ext/folders`: create a folder; with `channel_id`, also move that channel into it (one undo). */
+  'folder.create': { req: ExtFolderCreate; res: ExtFolderChange };
+  /** `PATCH /ext/folders/{id}`: ⭐ a folder (nothing else). */
+  'folder.update': { req: { folder_id: string; favorite: boolean }; res: ExtFolderChange };
+  /** `POST /ext/folders/reorder`: sibling folders, the given ids first. */
+  'folders.reorder': { req: { ids: string[] }; res: ExtReorderResult };
+  /** `POST /ext/changes/{id}/undo`: the "Undo" of the notice; only a change the extension made. */
+  'change.undo': { req: { change_id: number }; res: UndoResult };
+  /** `GET /ext/prefs` (`refresh: false` may answer `ExtState.prefs` from the state cache, no network). */
+  'prefs.get': { req: { refresh?: boolean }; res: BrowserPrefs };
+  /** `PATCH /ext/prefs` (partial); the background refreshes the state so every tab sees the change. */
+  'prefs.set': { req: BrowserPrefsPatch; res: BrowserPrefs };
+  /** `GET /ext/playlists`: local playlists; with `video_id`, `member_of` lists the ones that hold it. */
+  'playlists.get': { req: { video_id?: string }; res: PlaylistsView };
+  /** `POST /ext/playlists/{id}/items`: add the page's video to a local playlist. */
+  'playlist.add': { req: { playlist_id: string; video_ids: string[] }; res: ExtPlaylistItemsResult };
 }
 
 /** Queue item in progress (service worker restart): `claimed` came from the GET; `running` the server knows; `executing`
@@ -170,9 +225,15 @@ export interface ExtTabMessage<K extends ExtTabCommandType = ExtTabCommandType> 
 export type ExtReply<K extends ExtRequestType> = Envelope<ExtRequests[K]['res']>;
 export type ExtTabReply<K extends ExtTabCommandType> = Envelope<ExtTabCommands[K]['res']>;
 
-/** Keys in chrome.storage.local (Hermes is the source of truth; here only cache and credential). */
+/**
+ * Keys in chrome.storage.local (Hermes is the source of truth; here only cache and the connection's non-secret
+ * fields). The pairing's token is not here: it lives in the extension's own IndexedDB (`extension/src/lib/token-store.ts`).
+ */
 export const STORAGE_KEYS = {
-  /** `{ port, token, device_id, paired_at }` — never log the token. */
+  /**
+   * `{ port, device_id, paired_at, auth?, cred, status? }` (`StoredRecord`, `extension/src/lib/client.ts`): the connection
+   * without its token; `cred` is the non-secret id of the token kept in `lib/token-store`. Never log the token.
+   */
   connection: 'conn',
   /** last `ExtState` + `fetched_at` (ms). */
   stateCache: 'state_cache',
@@ -198,7 +259,39 @@ export const STORAGE_KEYS = {
   queueLedger: 'queue_ledger',
   /** folders open in the youtube.com sidebar (`{expanded: string[]}`). */
   sidebarTree: 'sidebar_tree',
+  /**
+   * `BarUiState`: what only this browser remembers about the bar (block collapsed, dock open). The synced preferences
+   * (position, only favorites) live in the plugin (`ExtState.prefs`), never here.
+   */
+  barUi: 'bar_ui',
+  /**
+   * `InviteRecord`: what became of the invitation in the extension package (a short hash of the ticket, never the
+   * ticket), so a used or refused one is never sent again.
+   */
+  invite: 'invite_state',
 } as const;
+
+/** How the invitation in the extension package went (`pair.invite`). */
+export type InviteOutcome = 'paired' | 'refused' | 'expired' | 'unreachable' | 'none';
+
+/** `STORAGE_KEYS.invite`. */
+export interface InviteRecord {
+  /** first 16 hex digits of sha256(ticket) */
+  id: string;
+  outcome: InviteOutcome;
+  /** `invite_refused` reason (`unknown` | `used` | `expired` | `replaced`) or the error code */
+  reason?: string;
+  /** epoch ms */
+  at: number;
+}
+
+/** `STORAGE_KEYS.barUi`: the bar's local state (valid for every tab of this browser). */
+export interface BarUiState {
+  /** `left` mode: the whole HermesTube block is collapsed to its header line. */
+  collapsed: boolean;
+  /** `right` mode: the dock is open (absent = closed; a video page starts closed). */
+  dock_open?: boolean;
+}
 
 /** State of the last subscriptions sync (the sync writes it, the popup shows it). */
 export interface SyncStatus {

@@ -241,19 +241,16 @@ class _Data:
         return T.DataReport()
 
 
-def test_import_by_path_only_reads_json_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_import_by_path_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # plan B9: no file is read from a body path, JSON or not (tests/test_import_no_path.py)
     data = _Data()
     monkeypatch.setattr(wiring, "get_data", lambda: data)
-    secret = tmp_path / "id_ed25519"
-    secret.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
-    env = api_data.post_import({"path": str(secret)}, {})
-    assert env["ok"] is False and env["error"]["code"] == "invalid"
+    for name in ("id_ed25519", "backup.JSON"):
+        f = tmp_path / name
+        f.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
+        env = api_data.post_import({"path": str(f)}, {})
+        assert env["ok"] is False and env["error"]["code"] == "invalid"
     assert data.got == []
-
-    ok_file = tmp_path / "backup.JSON"
-    ok_file.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
-    env = api_data.post_import({"path": str(ok_file)}, {})
-    assert env["ok"] is True and len(data.got) == 1
 
 
 def test_import_by_path_error_does_not_echo_file_content(tmp_path: Path, monkeypatch):

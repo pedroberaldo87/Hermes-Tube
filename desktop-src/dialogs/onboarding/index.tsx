@@ -5,12 +5,13 @@
 //   1. connect the extension (pair.tsx: code, step by step, live wait, first sync);
 //   2. paste a link or @handle (link.tsx: optimistic, with undo);
 //   3. demo mode (demo.tsx: load, follow the videos, clear).
-// Connected browsers sit in a discreet section (devices.tsx). Keyboard: 1/2/3 only move the focus to that
+// Connected browsers sit in a discreet section (devices.tsx), followed by "In the browser" (where the bar goes on
+// YouTube, only favorites) while a browser is paired. Keyboard: 1/2/3 only move the focus to that
 // path's button (outside a text field, without modifiers); Enter or a click on the focused button opens it — a
 // single key never loads the demo or opens a pairing code. "All paths" goes back, Esc closes. Closes by itself when the channels arrive and, when closing
 // after changing something, tells Home (`invalidateRest`). Rules: only lib/, components/ and shared/.
 import { Button, Codicon, Kbd } from '@hermes/plugin-sdk'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { DialogProps } from '../../../shared/ids'
 import { DialogFrame, Hero, PathCard, PathGroup, Section, Stack } from '../../components'
 import type { DialogControls } from '../../lib/dialogs'
@@ -22,7 +23,7 @@ import { DevicesSection } from './devices'
 import { type LinkItem, LinkPanel } from './link'
 import type { OnboardingView } from './model'
 import { type PairPhase, type PairState, PairPanel } from './pair'
-import { PluginOffNotice, RemoteNotice, usePairReach } from './reach'
+import { PluginOffNotice, usePairReach } from './reach'
 import { useOnboardingStyles } from './style'
 
 /** Pairing subtitle: asks for the code only while it is the next step; afterwards it says the current state. */
@@ -61,8 +62,6 @@ export function OnboardingDialog({ step, onClose, initial }: OnboardingDialogPro
   const [autoLoadDemo, setAutoLoadDemo] = useState(!initial && step === 'demo')
   const [pairPhase, setPairPhase] = useState<PairPhase | null>(initial?.pair?.phase ?? null)
   const reach = usePairReach()
-  // "my browser is on that computer": the steps for a remote gateway, on request
-  const [anyway, setAnyway] = useState(false)
   const backRef = useRef<HTMLButtonElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const chosen = useRef(false)
@@ -100,23 +99,19 @@ export function OnboardingDialog({ step, onClose, initial }: OnboardingDialogPro
     else if (view !== 'link') backRef.current?.focus()
   }, [view])
 
-  // 1/2/3 focus a path's button (the dialog stack only shows the top one; a text field does not trigger it). The
-  // key never acts by itself: the demo would load and a pairing code would open without a click
-  useEffect(() => {
-    if (view !== 'paths' || typeof document === 'undefined') return undefined
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return
-      const index = KEY_TO_CARD[e.key]
-      if (index === undefined) return
-      const cards = rootRef.current?.querySelectorAll('[data-part="path-card"]')
-      const button = cards?.[index]?.querySelector<HTMLButtonElement>('[data-part="path-foot"] button')
-      if (!button) return
-      e.preventDefault()
-      button.focus()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [view])
+  // 1/2/3 focus a path's button, from anywhere inside the dialog (its root's onKeyDown, never a document listener;
+  // a text field does not trigger it). The key never acts by itself: the demo would load and a pairing code would open
+  // without a click
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (view !== 'paths' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return
+    const index = KEY_TO_CARD[e.key]
+    if (index === undefined) return
+    const cards = rootRef.current?.querySelectorAll('[data-part="path-card"]')
+    const button = cards?.[index]?.querySelector<HTMLButtonElement>('[data-part="path-foot"] button')
+    if (!button) return
+    e.preventDefault()
+    button.focus()
+  }
 
   const back = (
     <Stack direction="row">
@@ -129,17 +124,21 @@ export function OnboardingDialog({ step, onClose, initial }: OnboardingDialogPro
 
   let body: ReactNode
   if (view === 'pair') {
-    // a code and steps only where they can work: not on another computer's gateway, not where the plugin is off
-    // (the preview's fixed states skip the check)
-    const blocked = initial ? null : reach.kind === 'remote' && !anyway ? reach : reach.kind === 'off' ? reach : null
+    // a code and steps only where they can work: not where the plugin is off. On a Hermes of another computer, the
+    // way for another computer (./remote.tsx: its network, the download, an address and the code it issues).
+    // The preview's fixed states skip the check
+    const blocked = initial ? null : reach.kind === 'off' ? reach : null
+    // the place is read the same way with a preview seed (the window's connection is not a fixed state)
+    const elsewhere = reach.kind === 'elsewhere'
     const checking = !initial && reach.kind === 'checking'
     body = (
       <>
         {back}
-        <Section title={t('pair.title')} description={blocked ? undefined : t((pairPhase && PAIR_DESC[pairPhase]) || 'pair.desc')}>
-          {blocked?.kind === 'remote' ? (
-            <RemoteNotice name={blocked.name} local={blocked.local} onAnyway={() => setAnyway(true)} />
-          ) : blocked?.kind === 'off' ? (
+        <Section
+          title={t('pair.title')}
+          description={blocked ? undefined : elsewhere ? t('pair.remote.desc') : t((pairPhase && PAIR_DESC[pairPhase]) || 'pair.desc')}
+        >
+          {blocked?.kind === 'off' ? (
             <PluginOffNotice profile={blocked.profile} onRetry={blocked.retry} />
           ) : checking ? null : (
             <PairPanel
@@ -147,11 +146,13 @@ export function OnboardingDialog({ step, onClose, initial }: OnboardingDialogPro
               onFinish={finish}
               onDirty={markDirty}
               onPhase={setPairPhase}
-              aside={<DevicesSection />}
+              // on another computer's Hermes the network part sits right above: no second line for the same state
+              aside={<DevicesSection network={!elsewhere} />}
+              remote={elsewhere}
             />
           )}
         </Section>
-        {/* the connected browsers sit inside the pairing panel (left column); here only while it is not drawn yet */}
+        {/* the connected browsers sit inside the pairing panel (left column); here while it is not drawn yet */}
         {blocked || !checking ? null : <DevicesSection />}
       </>
     )
@@ -180,7 +181,7 @@ export function OnboardingDialog({ step, onClose, initial }: OnboardingDialogPro
   // the pairing step is the widest: setup and code side by side, so it fits a laptop window without scrolling
   const pairing = view === 'pair'
   return (
-    <DialogFrame title={t('title')} onClose={onClose} size={pairing ? 'xl' : 'lg'} className={cx('obdialog')}>
+    <DialogFrame title={t('title')} onClose={onClose} size={pairing ? 'xl' : 'lg'} className={cx('obdialog')} onKeyDown={onKeyDown}>
       <div ref={rootRef} tabIndex={-1} data-part="onboarding" data-view={view}>
         <Stack gap={pairing ? 3 : 5}>{body}</Stack>
       </div>
@@ -228,7 +229,7 @@ function PathsView({ onChoose }: { onChoose: (view: OnboardingView) => void }) {
           hint={hint(t('paths.demo.hint'), '3')}
         />
       </PathGroup>
-      <DevicesSection />
+      <DevicesSection showPrefs />
     </>
   )
 }

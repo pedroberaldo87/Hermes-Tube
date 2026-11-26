@@ -172,6 +172,8 @@ export interface SuggestionListProps extends ListHandlers {
   showModelPerGroup: boolean
   /** Batches still arriving: reserves the geometry of the next one. */
   arriving: boolean
+  /** Folders each new group would create (`A/B` with no `A` yet creates both); absent = only the group's folder. */
+  created?: ReadonlyMap<string, readonly string[]>
 }
 
 export function statusOf(decision: Decision | undefined): SuggestionStatus {
@@ -186,6 +188,7 @@ export function SuggestionList({
   folderOptions,
   showModelPerGroup,
   arriving,
+  created,
   onAccept,
   onReject,
   onEdit
@@ -202,7 +205,7 @@ export function SuggestionList({
           return (
             <SuggestionGroup
               key={g.key}
-              title={<GroupTitle group={g} />}
+              title={<GroupTitle group={g} created={created?.get(g.key)} />}
               // the count goes in the title, with this dialog's plural ("1 suggestion")
               count={null}
               model={model}
@@ -236,9 +239,11 @@ export function SuggestionList({
   )
 }
 
-function GroupTitle({ group }: { group: Group }) {
+function GroupTitle({ group, created }: { group: Group; created?: readonly string[] }) {
   const t = useT('organize')
   const tp = usePlural()
+  // "Tech/AI" with no "Tech" yet creates two folders: say so, with their paths
+  const many = created && created.length > 1 ? created : null
   return (
     <>
       {group.kind === 'tags' ? t('group.tags_only') : group.folder}
@@ -246,7 +251,7 @@ function GroupTitle({ group }: { group: Group }) {
         <>
           {' '}
           <span className={cx('sgroup-meta t-label')} data-part="organize-new-folder">
-            <Dot tone="new" /> {t('group.new')}
+            <Dot tone="new" /> {many ? t('group.new_many', { count: many.length, paths: many.join(', ') }) : t('group.new')}
           </span>
         </>
       ) : null}{' '}

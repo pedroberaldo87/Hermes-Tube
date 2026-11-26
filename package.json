@@ -1,6 +1,6 @@
 {
   "name": "tube-plugin-workspace",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build:desktop": "node desktop-src/esbuild.config.mjs",
-    "build:ext": "test -f extension/manifest.json || { echo 'SKIP build:ext (extension/manifest.json missing)'; exit 0; }; for m in background content main-world popup; do if [ \"$m\" = main-world ] && [ ! -f extension/src/content/main-world.ts ]; then continue; fi; vite build -c extension/vite.config.ts --mode \"$m\" || exit 1; done",
+    "build:ext": "test -f extension/manifest.json || { echo 'SKIP build:ext (extension/manifest.json missing)'; exit 0; }; for m in background content popup; do vite build -c extension/vite.config.ts --mode \"$m\" || exit 1; done; node extension/build-stamp.mjs",
     "build:ext:plugin": "EXT_DIST_DIR=plugin/extension npm run -s build:ext",
     "typecheck": "tsc -p tsconfig.desktop.json && tsc -p tsconfig.ext.json && tsc -p tsconfig.node.json",
     "test:js": "vitest run",

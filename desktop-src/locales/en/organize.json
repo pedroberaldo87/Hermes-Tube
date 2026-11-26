@@ -48,6 +48,7 @@
   },
   "group": {
     "new": "new folder",
+    "new_many": "{count} new folders: {paths}",
     "tags_only": "New tags (the folder stays the same)"
   },
   "row": {

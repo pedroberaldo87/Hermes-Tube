@@ -6,12 +6,9 @@ import { importSpecifiers, listRepoFiles, readRepoFile, repoFileExists, resolveR
 
 /** Areas with their own owner (the most specific first). */
 const AREAS: Array<[string, string]> = [
-  ['desktop-src/pages/manage/history/', 'manage-history'],
-  ['desktop-src/pages/manage/create-tab/', 'manage-create-tab'],
   ['desktop-src/pages/manage/', 'manage'],
   ['desktop-src/pages/home/', 'home'],
   ['desktop-src/pages/cleanup/', 'cleanup'],
-  ['desktop-src/pages/extras/', 'extras-page'],
   ['desktop-src/pages/watch/', 'watch'],
   ['desktop-src/panes/', 'panes'],
   ['desktop-src/chrome/', 'chrome'],
@@ -19,7 +16,7 @@ const AREAS: Array<[string, string]> = [
   ['desktop-src/dialogs/onboarding/', 'onboarding'],
   ['desktop-src/dialogs/organize/', 'organize'],
   ['desktop-src/dialogs/theme/', 'theme'],
-  ['desktop-src/dialogs/list-import/', 'list-import-dialog'],
+  ['desktop-src/dialogs/history/', 'history'],
   ['desktop-src/chat/', 'chat'],
   ['desktop-src/lib/', 'lib'],
   ['desktop-src/components/', 'components'],
@@ -93,10 +90,7 @@ describe('skeletons', () => {
     'desktop-src/main.tsx',
     'desktop-src/pages/home/index.tsx',
     'desktop-src/pages/manage/index.tsx',
-    'desktop-src/pages/manage/history/index.tsx',
-    'desktop-src/pages/manage/create-tab/index.tsx',
     'desktop-src/pages/cleanup/index.tsx',
-    'desktop-src/pages/extras/index.tsx',
     'desktop-src/pages/watch/index.tsx',
     'desktop-src/panes/index.tsx',
     'desktop-src/chrome/index.tsx',
@@ -104,7 +98,7 @@ describe('skeletons', () => {
     'desktop-src/dialogs/onboarding/index.tsx',
     'desktop-src/dialogs/organize/index.tsx',
     'desktop-src/dialogs/theme/index.tsx',
-    'desktop-src/dialogs/list-import/index.tsx',
+    'desktop-src/dialogs/history/index.tsx',
     'desktop-src/chat/index.tsx'
   ]
   it.each(ENTRIES)('%s exists', (f) => {
@@ -131,6 +125,7 @@ const STRICT_CLASSNAMES = [
   'desktop-src/dialogs/onboarding/',
   'desktop-src/dialogs/organize/',
   'desktop-src/dialogs/tab-editor/',
+  'desktop-src/dialogs/history/',
   'desktop-src/panes/',
   'desktop-src/chrome/',
   'desktop-src/chat/',

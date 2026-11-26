@@ -103,6 +103,17 @@ export const SHOTS = [
     height: 900,
     minImages: 3,
     expect: ['A full winter with an Arctic wolf pack on the tundra', 'Snowpatch Cameras', 'Up next', 'Now playing', 'Open on YouTube']
+  },
+  {
+    // the connect dialog at its own width, browser on this computer: the Set up the extension steps and the wait for
+    // the extension, which connects by itself (the code is folded behind "Connect another way")
+    name: 'connect-pairing',
+    scenario: 'docs-connect',
+    width: 1440,
+    height: 900,
+    clip: { selectors: ['[data-slot="dialog-content"]'], pad: 24 },
+    minImages: 0,
+    expect: ['Connect the browser extension', 'Set up the extension', 'Load the extension in your browser', 'It connects by itself with a one-time invitation', 'Reading your subscriptions', 'Ready', 'Connect another way']
   }
 ]
 
@@ -180,6 +191,8 @@ function regionOf({ fullPage, clip }) {
    by a scrolling or clipping ancestor), images (loaded and broken), routes the scenario lacked. */
 function collect({ region, hidden }) {
   const visible = (el) => {
+    // the content of a closed <details> is not painted, but measuring it still gives it a box
+    if (el.closest('details:not([open]) > :not(summary)')) return false
     for (let n = el; n && n !== document.body; n = n.parentElement) {
       const cs = getComputedStyle(n)
       if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity === 0) return false

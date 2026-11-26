@@ -5,7 +5,9 @@
 import { useEffect, useState } from 'react'
 import { PLUGIN_ID } from '../../shared/ids'
 import { setPluginContext } from '../lib/ctx'
-import { registerLocales } from '../lib/i18n'
+import { localeFolder, registerEmbeddedTexts } from '../lib/i18n'
+import { ensureTexts, useTexts } from '../lib/texts'
+import { serveTexts } from '../test/locales'
 import { CLASS_PREFIX, mountStyles } from '../lib/style'
 import { createMockCtx, sdkMock } from '../test/sdk-mock'
 import { type Scenario, type ScenarioRuntime, installScenario } from './scenario'
@@ -61,7 +63,7 @@ function readParams(): Params {
     view,
     scenario: q.get('scenario'),
     theme: q.get('theme') === 'dark' ? 'dark' : 'light',
-    lang: q.get('lang') === 'en' ? 'en' : 'pt',
+    lang: q.get('lang') === 'pt' ? 'pt' : 'en',
     shot: q.get('shot') === '1'
   }
 }
@@ -96,7 +98,9 @@ export function bootPreview(): Boot {
   } else {
     const { ctx } = createMockCtx(PLUGIN_ID)
     setPluginContext(ctx)
-    registerLocales(ctx)
+    sdkMock.restHandler = serveTexts(sdkMock.restHandler)
+    registerEmbeddedTexts(ctx)
+    void ensureTexts(localeFolder(sdkMock.locale.get()))
     g.__previewMissing = () => []
   }
   document.documentElement.classList.toggle('dark', p.theme === 'dark')
@@ -143,8 +147,11 @@ function PreviewBar({ p }: { p: Params }) {
 export function PreviewApp({ boot }: { boot: Boot }) {
   const [b] = useState(boot)
   const p = b.params
-  const [ready, setReady] = useState(false)
-  useEffect(() => setReady(true), [])
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => setMounted(true), [])
+  // a screenshot waits for the interface texts too (asked through `GET /texts` at boot, like the plugin)
+  const texts = useTexts(localeFolder(sdkMock.locale.get()))
+  const ready = mounted && texts.status === 'ready'
   const frame = p.scenario ? 'page' : VIEW_FRAME[p.view]
   return (
     <>

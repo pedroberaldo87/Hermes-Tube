@@ -1,5 +1,5 @@
 // In-page navigation of the single HermesTube page. The plugin has ONE page in the app's center (the Home route);
-// Subscriptions, Manage, Cleanup, Extras and Watch are sections inside it, switched by OUR state — never by
+// Subscriptions, Manage, Cleanup and Watch are sections inside it, switched by OUR state — never by
 // `host.navigate` to another route (each route would be its own center tab).
 //  - `$nav` is the history: a stack of entries (section + what identifies it: the Home tab, the open video).
 //    Each section appears at most once; going to a section already in the stack moves it to the top, so going
@@ -7,19 +7,18 @@
 //  - Swapping the video inside Watch (Up next, N/P) only updates the Watch entry: one Back leaves Watch.
 //  - `openSection` (palette, pane, chip, chat) also brings the page to the front with `host.navigate(home)`;
 //    `showSection` is for clicks inside the page.
-//  - Watch is only valid while a video is open (lib/player registers the guard); Extras only with its page.
+//  - Watch is only valid while a video is open (lib/player registers the guard).
 // No imports from screens: lib/player and the shell read and write this module.
 import { atom, host, useValue } from '@hermes/plugin-sdk'
 import { createContext, useContext, useEffect, useRef } from 'react'
 import { DESKTOP_ROUTES } from '../../shared/ids'
-import { EXTRAS_PAGE_READY } from './extras'
 import { onShellReset } from './lifecycle'
 
-export type PageSectionKey = 'home' | 'manage' | 'cleanup' | 'extras'
+export type PageSectionKey = 'home' | 'manage' | 'cleanup'
 export type SectionKey = PageSectionKey | 'watch'
 
 /** Page sections in the order of the internal tab strip (Watch comes after them, while a video is open). */
-export const PAGE_SECTIONS: readonly PageSectionKey[] = ['home', 'manage', 'cleanup', ...(EXTRAS_PAGE_READY ? (['extras'] as const) : [])]
+export const PAGE_SECTIONS: readonly PageSectionKey[] = ['home', 'manage', 'cleanup']
 
 export interface NavEntry {
   section: SectionKey
@@ -55,7 +54,6 @@ export function setSectionGuard(section: SectionKey, guard: (() => boolean) | nu
 }
 
 export function isSectionAvailable(section: SectionKey): boolean {
-  if (section === 'extras' && !EXTRAS_PAGE_READY) return false
   if (section !== 'watch' && !(PAGE_SECTIONS as readonly string[]).includes(section)) return false
   const guard = guards.get(section)
   if (section === 'watch' && !guard) return false

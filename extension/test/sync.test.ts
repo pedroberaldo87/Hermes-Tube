@@ -24,7 +24,7 @@ import { createBackground } from '../src/lib/background'
 import { ExtClient, chromeConnectionStore } from '../src/lib/client'
 import { ok } from '../src/lib/envelope'
 import { t } from '../src/lib/i18n'
-import { EXT_STATE_EXAMPLE } from '../src/lib/stubs'
+import { EXT_STATE_EXAMPLE } from './contract-examples'
 import { chromeFake } from './setup-chrome'
 import { FakeNet, errorBody, type FakeResponse } from './setup-net'
 
@@ -246,7 +246,7 @@ describe('sync.now', () => {
     expect(w.bodies).toHaveLength(1)
     expect(w.bodies[0].signal).toBe('complete')
     expect(w.bodies[0].channels.map((c) => c.channel_id)).toEqual([id22(1), id22(2), id22(3)])
-    expect(w.net.requests({ path: '/ext/sync/subscriptions' })[0].headers.authorization).toBe('Bearer tok-A')
+    expect(w.net.requests({ path: '/ext/sync/subscriptions' })[0].via).toMatchObject({ kind: 'channel', token: 'tok-A' })
     expect(w.browser.exists(w.browser.syncTabId())).toBe(false) // tab closed
     expect(await status()).toMatchObject({ state: 'ok', signal: 'complete', sent: 3, dropped: 0, error: null, needs_visible: false })
   })

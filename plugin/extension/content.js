@@ -1,8 +1,14 @@
 (function() {
 	// shared/ext-messages.ts
-	/** Keys in chrome.storage.local (Hermes is the source of truth; here only cache and credential). */
+	/**
+	* Keys in chrome.storage.local (Hermes is the source of truth; here only cache and the connection's non-secret
+	* fields). The pairing's token is not here: it lives in the extension's own IndexedDB (`extension/src/lib/token-store.ts`).
+	*/
 	var STORAGE_KEYS = {
-		/** `{ port, token, device_id, paired_at }` — never log the token. */
+		/**
+		* `{ port, device_id, paired_at, auth?, cred, status? }` (`StoredRecord`, `extension/src/lib/client.ts`): the connection
+		* without its token; `cred` is the non-secret id of the token kept in `lib/token-store`. Never log the token.
+		*/
 		connection: "conn",
 		/** last `ExtState` + `fetched_at` (ms). */
 		stateCache: "state_cache",
@@ -27,7 +33,17 @@
 		/** items already started: never run again. */
 		queueLedger: "queue_ledger",
 		/** folders open in the youtube.com sidebar (`{expanded: string[]}`). */
-		sidebarTree: "sidebar_tree"
+		sidebarTree: "sidebar_tree",
+		/**
+		* `BarUiState`: what only this browser remembers about the bar (block collapsed, dock open). The synced preferences
+		* (position, only favorites) live in the plugin (`ExtState.prefs`), never here.
+		*/
+		barUi: "bar_ui",
+		/**
+		* `InviteRecord`: what became of the invitation in the extension package (a short hash of the ticket, never the
+		* ticket), so a used or refused one is never sent again.
+		*/
+		invite: "invite_state"
 	};
 	// shared/api-types.ts
 	/** Every error code, in x-error-codes order. */
@@ -54,6 +70,7 @@
 		"expired",
 		"used",
 		"locked",
+		"invite_refused",
 		"ext_endpoint_down",
 		"internal"
 	];
@@ -103,10 +120,11 @@
 				invalid_response: "Unexpected answer from Hermes",
 				server_unverified: "The program answering on this port could not prove it is your Hermes, so the extension did not send anything. Open Hermes, or pair again.",
 				server_outdated: "Hermes needs a newer version of the HermesTube plugin to pair with this extension.",
-				code_mismatch: "The code did not match the one Hermes is showing."
+				code_mismatch: "The code did not match the one Hermes is showing.",
+				plugin_absent: "HermesTube is not installed or is turned off in the Hermes this browser connects to."
 			},
 			popup: {
-				app_name: "Hermes · Subscriptions",
+				app_name: "HermesTube",
 				loading: "Loading…",
 				pill_connected: "Connected",
 				pill_checking: "Checking…",
@@ -121,27 +139,28 @@
 				pairing: "Looking for Hermes…",
 				where_code: "Where do I find the code?",
 				where_step1: "Open the Hermes desktop app.",
-				where_step2: "Go to the plugin page (YouTube subscriptions).",
-				where_step3: "Click “Connect extension”. A 6-digit code appears; it is valid for 5 minutes.",
-				advanced: "Advanced",
+				where_step2: "Open HermesTube in the Hermes sidebar.",
+				where_step3: "Click “Pair now”. If you don't see it, open Manage, click “Connect a browser” and then “Connect”. A 6-digit code appears; it is valid for 5 minutes.",
+				advanced: "Connect another way",
+				another_computer: "Hermes on another computer: type the address and port that Hermes shows, then the code.",
 				address_label: "Hermes address",
 				address_placeholder: "automatic",
-				address_hint: "Leave empty: the extension finds Hermes on this computer by itself.",
-				address_invalid: "Use an address on this computer, like http://127.0.0.1:47615",
+				address_hint: "Leave empty to find Hermes on this computer by itself.",
+				address_invalid: "Use the address Hermes shows, like 192.168.1.20:47615, or one on this computer, like 127.0.0.1:47615.",
 				err_invalid_code_one: "Wrong code. {count} attempt left.",
 				err_invalid_code_other: "Wrong code. {count} attempts left.",
 				err_invalid_code: "Wrong code. Check the digits in Hermes.",
 				err_expired: "This code has expired (each code lasts 5 minutes). Get a new one in Hermes.",
 				err_used: "This code was already used. Get a new one in Hermes.",
 				err_locked: "Too many wrong tries, so the code was blocked. Get a new one in Hermes.",
-				err_no_active_code: "Hermes is open but has no active code. Click “Connect extension” on the plugin page.",
-				err_ext_endpoint_down: "Can't find Hermes on this computer. Open Hermes and the plugin page, then try again.",
+				err_no_active_code: "Hermes is open but has no active code. Open HermesTube and click “Pair now”, or “Connect a browser” in Manage.",
+				err_ext_endpoint_down: "Can't find Hermes. Open Hermes and the plugin page, then try again. If Hermes is on another computer, check the address and that Hermes is open to your network.",
 				err_invalid: "The code has 6 digits.",
 				err_timeout: "Hermes took too long to answer. Try again.",
 				err_plugin_disabled: "The plugin is turned off in Hermes. Turn it on and try again.",
 				err_refused: "Hermes refused this browser. Get a new code and try again.",
 				err_other: "Couldn't connect. Try again.",
-				err_server_unverified: "Something on this computer answered instead of Hermes, so the code was not used. Open Hermes Desktop on the pairing screen and try again.",
+				err_server_unverified: "Something at that address answered instead of Hermes, so the code was not used. Open Hermes Desktop on the pairing screen and try again.",
 				err_server_outdated: "Update the HermesTube plugin in Hermes, then pair again.",
 				this_browser: "This browser",
 				paired_on: "Paired {date}",
@@ -198,6 +217,7 @@
 				problem_closed_body: "Open Hermes and the plugin page. The extension reconnects by itself.",
 				problem_unauthorized_title: "Hermes no longer recognizes this browser",
 				problem_unauthorized_body: "The pairing was removed in Hermes. Pair again with a new code.",
+				problem_unverified_title: "Hermes couldn't be confirmed",
 				problem_logged_out_title: "Sign in to YouTube",
 				problem_logged_out_body: "To read your subscriptions, sign in to your YouTube account in this browser. Then sync again.",
 				problem_error_title: "Something is off with Hermes",
@@ -207,7 +227,7 @@
 				pair_again: "Pair again",
 				open_youtube: "Open YouTube",
 				seen_last: "Hermes last answered {when}",
-				queue_label: "Unsubscribe queue",
+				queue_label: "Subscription changes",
 				queue_waiting_one: "{count} approved unsubscribe is waiting",
 				queue_waiting_other: "{count} approved unsubscribes are waiting",
 				queue_waiting_changes_one: "{count} approved change is waiting",
@@ -218,7 +238,7 @@
 				queue_run_now: "Run now",
 				queue_not_now: "Not now",
 				queue_starting: "Starting the approved queue…",
-				queue_running_unsubscribe: "Cancelling {index} of {total} · {channel}",
+				queue_running_unsubscribe: "Unsubscribing {index} of {total} · {channel}",
 				queue_running_resubscribe: "Resubscribing {index} of {total} · {channel}",
 				queue_running_note: "Only what you approved in Hermes. A YouTube tab stays in view and closes by itself.",
 				queue_stop: "Stop",
@@ -263,7 +283,49 @@
 				queue_reason_tab_closed: "The tab was closed before the end.",
 				queue_reason_invalid_item: "Invalid item; nothing was done.",
 				queue_reason_page_error: "The YouTube page looked different than expected.",
-				queue_reason_other: "Something unexpected happened on the page."
+				queue_reason_other: "Something unexpected happened on the page.",
+				bar_title: "On YouTube",
+				bar_position: "Where the bar goes",
+				bar_left: "In YouTube's menu",
+				bar_right: "Dock on the right",
+				bar_off: "Hidden",
+				bar_only_favorites: "Only favorites",
+				bar_only_favorites_hint: "Shows only your favorite folders and the Favorites tab.",
+				bar_error: "Couldn't save.",
+				bar_shortcut: "Shortcut to open and close the bar: {keys}",
+				bar_shortcut_none: "No shortcut set for the bar.",
+				bar_shortcut_change: "Change shortcut",
+				bar_error_unreachable: "Couldn't save: Hermes isn't answering. Check that it's open.",
+				bar_error_plugin_absent: "Couldn't save: HermesTube isn't installed or is off in Hermes.",
+				bar_error_unpaired: "Couldn't save: this browser isn't connected to Hermes.",
+				invite_connecting: "Connecting to Hermes…",
+				invite_failed: "The automatic connection didn't work. Connect with the code shown in Hermes.",
+				invite_unreachable: "Hermes isn't answering yet. Open it and try again, or connect with the code.",
+				invite_retry: "Try again",
+				update_available: "Version {version} is ready.",
+				update_button: "Update",
+				update_title: "Update the extension",
+				update_intro: "The new version is written into this extension's folder. Chrome asks for permission to save changes there on every update.",
+				update_pick: "Choose the folder in Downloads",
+				update_pick_hint: "A window opens in Downloads. Click the HermesTube Extension folder once (the one you dragged into Chrome), then click Select. When Chrome asks to save changes, click Save changes. Your connection and settings stay.",
+				update_pick_here: "Choose the folder",
+				update_pick_hint_here: "A window opens. Go to the HermesTube Extension folder at {path}, click it once, then click Select. When Chrome asks to save changes, click Save changes. Your connection and settings stay.",
+				update_drop: "Or drag the HermesTube Extension folder onto this page.",
+				update_dropped: "That's the right folder. Click Update now, then Save changes.",
+				update_not_a_folder: "That's a file. Drag the HermesTube Extension folder (the one that appears when you open the .zip), not the .zip.",
+				update_go: "Update now",
+				update_checking: "Downloading and checking…",
+				update_writing: "Updating…",
+				update_done: "Updated. Restarting the extension…",
+				update_wrong_folder: "That isn't this extension's folder. Choose the HermesTube Extension folder you dragged into Chrome. Nothing was changed.",
+				update_denied: "Chrome didn't get permission to save changes. Nothing was changed. Try again and click Save changes.",
+				update_bad_package: "The download didn't match what Hermes sent. Nothing was changed. Try again.",
+				update_not_newer: "This extension is already up to date.",
+				update_download_failed: "Couldn't get the new version from Hermes. Nothing was changed. Check that Hermes is open and try again.",
+				update_write_failed: "The update stopped halfway. In Hermes, click Update the extension, then click Reload in chrome://extensions.",
+				update_permissions_grow: "This version asks for more access than the extension has now, so it was not installed. Nothing was changed. To accept it, click Set up the extension in Hermes and load its folder in Chrome, which shows what it asks for.",
+				update_unsupported: "This browser can't update the folder. In Hermes, click Update the extension, then click Reload in chrome://extensions.",
+				update_retry: "Try again"
 			},
 			sync: {
 				running: "Syncing subscriptions…",
@@ -290,7 +352,7 @@
 			queue: {
 				overlay_title_unsubscribe: "Hermes is cancelling subscriptions you approved",
 				overlay_title_resubscribe: "Hermes is resubscribing to channels you approved",
-				progress_unsubscribe: "Cancelling {index} of {total} · {channel}",
+				progress_unsubscribe: "Unsubscribing {index} of {total} · {channel}",
 				progress_resubscribe: "Resubscribing {index} of {total} · {channel}",
 				overlay_note: "Only items you approved in Hermes. Keep this tab in view; it closes by itself.",
 				overlay_stop: "Stop",
@@ -320,9 +382,10 @@
 				reason_invalid_item: "invalid item",
 				reason_page_error: "unexpected page"
 			},
-			search: {},
 			sidebar: {
 				title: "HermesTube",
+				tab_all_new: "All new",
+				tab_favorites: "Favorites",
 				tree_label: "HermesTube tabs and folders",
 				refreshing: "Checking for new videos…",
 				new_count_one: "{count} new",
@@ -346,9 +409,84 @@
 				feed_empty_hint: "New videos from these channels will show up here.",
 				feed_error: "Couldn't load the videos",
 				feed_error_hint: "Check that Hermes is open.",
-				retry: "Try again"
-			},
-			home: {}
+				retry: "Try again",
+				settings: "Bar settings",
+				settings_title: "Where the bar goes",
+				pos_left: "In YouTube's menu",
+				pos_right: "Dock on the right",
+				pos_off: "Hidden",
+				only_favorites: "Only favorites",
+				off_note: "Hidden turns the bar off. You can turn it back on from the extension icon or in Hermes.",
+				saving: "Saving…",
+				save_failed: "Couldn't save.",
+				fav_empty: "No favorite folders yet",
+				fav_empty_hint: "Star a folder with Edit in this bar, or in Hermes, and it shows up here.",
+				show_all: "Show everything",
+				open_bar: "Open HermesTube",
+				close_bar: "Close HermesTube",
+				card_label: "This channel",
+				card_unknown: "Not in HermesTube yet",
+				rel_subscribed: "Subscribed",
+				rel_followed: "Followed in HermesTube",
+				follow: "Follow in HermesTube",
+				following: "Following…",
+				follow_hint: "This does not subscribe you on YouTube.",
+				star_label: "Favorite: {name}",
+				folder_label: "Folder",
+				no_folder: "No folder",
+				new_folder: "New folder…",
+				new_folder_name: "New folder name",
+				create: "Create",
+				cancel: "Cancel",
+				watch_later: "Watch later",
+				add_playlist: "Add to playlist",
+				playlists_label: "Your playlists",
+				playlists_loading: "Loading playlists…",
+				playlists_empty: "No playlists yet. Create one in Hermes.",
+				playlists_error: "Couldn't load the playlists. Check that Hermes is open.",
+				card_offline: "Open Hermes to use these actions.",
+				card_unauthorized: "Pair this browser again from the extension icon to use these actions.",
+				card_error: "Hermes couldn't look up this channel.",
+				edit: "Edit",
+				edit_title: "Edit folders and channels",
+				edit_hint: "Drag a folder to reorder it, or a channel to move it. Alt and the arrow keys move a folder too.",
+				edit_loading: "Loading your folders…",
+				edit_error: "Couldn't load your folders. Check that Hermes is open.",
+				move_up: "Move {name} up",
+				move_down: "Move {name} down",
+				move_to: "Move to…",
+				move_to_label: "Move {name} to a folder",
+				channels_one: "{count} channel",
+				channels_other: "{count} channels",
+				n_followed: "Following {name} in HermesTube.",
+				n_starred: "{name} is now a favorite.",
+				n_unstarred: "{name} is no longer a favorite.",
+				n_moved: "Moved {name} to {folder}.",
+				n_unfiled: "Moved {name} out of its folder.",
+				n_created: "Created {folder} with {name} in it.",
+				n_reordered: "Folders reordered.",
+				n_later: "Saved to Watch later.",
+				n_later_already: "Already in Watch later.",
+				n_playlist: "Added to {name}.",
+				n_playlist_already: "Already in {name}.",
+				n_undone: "Change undone.",
+				err_offline: "Nothing changed because Hermes is closed or not answering.",
+				err_unauthorized: "Nothing changed because Hermes no longer accepts this browser.",
+				err_not_found: "Nothing changed because this item is no longer in Hermes.",
+				err_busy: "Nothing changed because Hermes is busy. Try again in a moment.",
+				err_refused: "Nothing changed because Hermes refused the change.",
+				err_video_unknown: "This video is not in HermesTube yet, so it can't go in a playlist.",
+				undo_refused: "This change can only be undone in Hermes.",
+				undo_not_undoable: "This was changed again since. Undo it in Hermes.",
+				undo_other_actor: "This change was made in another browser. Undo it in Hermes.",
+				pos_enter_hint: "With the keyboard, pick a place with the arrow keys and press Enter.",
+				playlist_member: "{name}, already has this video",
+				save_failed_unreachable: "Couldn't save: Hermes isn't answering. Check that it's open.",
+				save_failed_plugin_absent: "Couldn't save: HermesTube isn't installed or is off in Hermes.",
+				save_failed_unpaired: "Couldn't save: this browser isn't connected to Hermes. Open the extension to connect.",
+				update_available: "A new version of the extension is ready ({version}).",
+				update_button: "Update"
+			}
 		},
 		"pt-BR": {
 			common: {
@@ -362,10 +500,11 @@
 				invalid_response: "Resposta inesperada do Hermes",
 				server_unverified: "O programa que respondeu nesta porta não provou que é o seu Hermes, então a extensão não enviou nada. Abra o Hermes ou pareie de novo.",
 				server_outdated: "O Hermes precisa de uma versão mais nova do plugin HermesTube para parear com esta extensão.",
-				code_mismatch: "O código não bateu com o que o Hermes está mostrando."
+				code_mismatch: "O código não bateu com o que o Hermes está mostrando.",
+				plugin_absent: "O HermesTube não está instalado ou está desligado no Hermes ao qual este navegador se conecta."
 			},
 			popup: {
-				app_name: "Hermes · Inscrições",
+				app_name: "HermesTube",
 				loading: "Carregando…",
 				pill_connected: "Conectado",
 				pill_checking: "Verificando…",
@@ -380,27 +519,28 @@
 				pairing: "Procurando o Hermes…",
 				where_code: "Onde acho o código?",
 				where_step1: "Abra o Hermes Desktop.",
-				where_step2: "Entre na página do plugin (inscrições do YouTube).",
-				where_step3: "Clique em “Conectar extensão”. Aparece um código de 6 dígitos, que vale por 5 minutos.",
-				advanced: "Avançado",
+				where_step2: "Abra o HermesTube na barra lateral do Hermes.",
+				where_step3: "Clique em “Parear agora”. Se não aparecer, abra Gerenciar, clique em “Conectar um navegador” e depois em “Conectar”. Aparece um código de 6 dígitos, que vale por 5 minutos.",
+				advanced: "Conectar de outro jeito",
+				another_computer: "Hermes em outro computador: digite o endereço e a porta que o Hermes mostra e depois o código.",
 				address_label: "Endereço do Hermes",
 				address_placeholder: "automático",
-				address_hint: "Deixe vazio: a extensão acha o Hermes sozinha neste computador.",
-				address_invalid: "Use um endereço deste computador, como http://127.0.0.1:47615",
+				address_hint: "Deixe vazio para a extensão achar o Hermes sozinha neste computador.",
+				address_invalid: "Use o endereço que o Hermes mostra, como 192.168.1.20:47615, ou um deste computador, como 127.0.0.1:47615.",
 				err_invalid_code_one: "Código errado. Resta {count} tentativa.",
 				err_invalid_code_other: "Código errado. Restam {count} tentativas.",
 				err_invalid_code: "Código errado. Confira os dígitos no Hermes.",
 				err_expired: "Esse código expirou (cada código vale 5 minutos). Gere um novo no Hermes.",
 				err_used: "Esse código já foi usado. Gere um novo no Hermes.",
 				err_locked: "Muitas tentativas erradas: o código foi bloqueado. Gere um novo no Hermes.",
-				err_no_active_code: "O Hermes está aberto, mas sem código ativo. Clique em “Conectar extensão” na página do plugin.",
-				err_ext_endpoint_down: "Não achei o Hermes neste computador. Abra o Hermes e a página do plugin, e tente de novo.",
+				err_no_active_code: "O Hermes está aberto, mas sem código ativo. Abra o HermesTube e clique em “Parear agora”, ou em “Conectar um navegador” em Gerenciar.",
+				err_ext_endpoint_down: "Não achei o Hermes. Abra o Hermes e a página do plugin, e tente de novo. Se o Hermes estiver em outro computador, confira o endereço e se o Hermes está aberto para a sua rede.",
 				err_invalid: "O código tem 6 dígitos.",
 				err_timeout: "O Hermes demorou para responder. Tente de novo.",
 				err_plugin_disabled: "O plugin está desligado no Hermes. Ligue-o e tente de novo.",
 				err_refused: "O Hermes recusou este navegador. Gere um código novo e tente de novo.",
 				err_other: "Não deu para conectar. Tente de novo.",
-				err_server_unverified: "Outro programa neste computador respondeu no lugar do Hermes, então o código não foi usado. Abra o Hermes Desktop na tela de pareamento e tente de novo.",
+				err_server_unverified: "Outro programa nesse endereço respondeu no lugar do Hermes, então o código não foi usado. Abra o Hermes Desktop na tela de pareamento e tente de novo.",
 				err_server_outdated: "Atualize o plugin HermesTube no Hermes e pareie de novo.",
 				this_browser: "Este navegador",
 				paired_on: "Pareado em {date}",
@@ -457,6 +597,7 @@
 				problem_closed_body: "Abra o Hermes e a página do plugin. A extensão reconecta sozinha.",
 				problem_unauthorized_title: "O Hermes não reconhece mais este navegador",
 				problem_unauthorized_body: "O pareamento foi desfeito no Hermes. Pareie de novo com um código novo.",
+				problem_unverified_title: "Não deu para confirmar que é o seu Hermes",
 				problem_logged_out_title: "Entre no YouTube",
 				problem_logged_out_body: "Para ler suas inscrições, entre na sua conta do YouTube neste navegador. Depois, sincronize de novo.",
 				problem_error_title: "Algo não vai bem com o Hermes",
@@ -466,7 +607,7 @@
 				pair_again: "Parear de novo",
 				open_youtube: "Abrir o YouTube",
 				seen_last: "Última resposta do Hermes {when}",
-				queue_label: "Fila de cancelamento",
+				queue_label: "Mudanças nas inscrições",
 				queue_waiting_one: "{count} cancelamento aprovado está esperando",
 				queue_waiting_other: "{count} cancelamentos aprovados estão esperando",
 				queue_waiting_changes_one: "{count} alteração aprovada está esperando",
@@ -477,7 +618,7 @@
 				queue_run_now: "Executar agora",
 				queue_not_now: "Agora não",
 				queue_starting: "Começando a fila aprovada…",
-				queue_running_unsubscribe: "Cancelando {index} de {total} · {channel}",
+				queue_running_unsubscribe: "Cancelando a inscrição {index} de {total} · {channel}",
 				queue_running_resubscribe: "Reinscrevendo {index} de {total} · {channel}",
 				queue_running_note: "Só o que você aprovou no Hermes. Uma aba do YouTube fica à vista e fecha sozinha.",
 				queue_stop: "Parar",
@@ -522,7 +663,49 @@
 				queue_reason_tab_closed: "A aba foi fechada antes do fim.",
 				queue_reason_invalid_item: "Item inválido; nada foi feito.",
 				queue_reason_page_error: "A página do YouTube estava diferente do esperado.",
-				queue_reason_other: "Algo inesperado aconteceu na página."
+				queue_reason_other: "Algo inesperado aconteceu na página.",
+				bar_title: "No YouTube",
+				bar_position: "Onde fica a barra",
+				bar_left: "No menu do YouTube",
+				bar_right: "Painel à direita",
+				bar_off: "Escondida",
+				bar_only_favorites: "Só favoritos",
+				bar_only_favorites_hint: "Mostra só as suas pastas favoritas e a aba Favoritos.",
+				bar_error: "Não deu para salvar.",
+				bar_shortcut: "Atalho para abrir e fechar a barra: {keys}",
+				bar_shortcut_none: "Nenhum atalho definido para a barra.",
+				bar_shortcut_change: "Trocar atalho",
+				bar_error_unreachable: "Não deu para salvar: o Hermes não responde. Confira se ele está aberto.",
+				bar_error_plugin_absent: "Não deu para salvar: o HermesTube não está instalado ou está desligado no Hermes.",
+				bar_error_unpaired: "Não deu para salvar: este navegador não está conectado ao Hermes.",
+				invite_connecting: "Conectando ao Hermes…",
+				invite_failed: "A conexão automática não funcionou. Conecte com o código que o Hermes mostra.",
+				invite_unreachable: "O Hermes ainda não responde. Abra-o e tente de novo, ou conecte com o código.",
+				invite_retry: "Tentar de novo",
+				update_available: "A versão {version} está pronta.",
+				update_button: "Atualizar",
+				update_title: "Atualizar a extensão",
+				update_intro: "A versão nova é gravada na pasta desta extensão. O Chrome pede permissão para salvar alterações nela a cada atualização.",
+				update_pick: "Escolher a pasta em Downloads",
+				update_pick_hint: "Abre uma janela em Downloads. Clique uma vez na pasta HermesTube Extension (a que você arrastou para o Chrome) e depois em Selecionar. Quando o Chrome pedir para salvar alterações, clique em Salvar alterações. A conexão e as preferências continuam.",
+				update_pick_here: "Escolher a pasta",
+				update_pick_hint_here: "Abre uma janela. Vá até a pasta HermesTube Extension em {path}, clique uma vez nela e depois em Selecionar. Quando o Chrome pedir para salvar alterações, clique em Salvar alterações. A conexão e as preferências continuam.",
+				update_drop: "Ou arraste a pasta HermesTube Extension para esta página.",
+				update_dropped: "É essa a pasta. Clique em Atualizar agora e depois em Salvar alterações.",
+				update_not_a_folder: "Isso é um arquivo. Arraste a pasta HermesTube Extension (a que aparece ao abrir o .zip), não o .zip.",
+				update_go: "Atualizar agora",
+				update_checking: "Baixando e conferindo…",
+				update_writing: "Atualizando…",
+				update_done: "Atualizada. Reiniciando a extensão…",
+				update_wrong_folder: "Essa não é a pasta desta extensão. Escolha a pasta HermesTube Extension que você arrastou para o Chrome. Nada foi alterado.",
+				update_denied: "O Chrome não recebeu permissão para salvar alterações. Nada foi alterado. Tente de novo e clique em Salvar alterações.",
+				update_bad_package: "O download não bateu com o que o Hermes mandou. Nada foi alterado. Tente de novo.",
+				update_not_newer: "Esta extensão já está atualizada.",
+				update_download_failed: "Não deu para pegar a versão nova no Hermes. Nada foi alterado. Confira se o Hermes está aberto e tente de novo.",
+				update_write_failed: "A atualização parou no meio. No Hermes, clique em Atualizar a extensão e depois em Recarregar em chrome://extensions.",
+				update_permissions_grow: "Esta versão pede mais acesso do que a extensão tem hoje, por isso não foi instalada. Nada foi alterado. Para aceitar, clique em Configurar a extensão no Hermes e carregue a pasta dela no Chrome, que mostra o que ela pede.",
+				update_unsupported: "Este navegador não consegue atualizar a pasta. No Hermes, clique em Atualizar a extensão e depois em Recarregar em chrome://extensions.",
+				update_retry: "Tentar de novo"
 			},
 			sync: {
 				running: "Sincronizando inscrições…",
@@ -549,8 +732,8 @@
 			queue: {
 				overlay_title_unsubscribe: "Hermes está cancelando inscrições que você aprovou",
 				overlay_title_resubscribe: "Hermes está reinscrevendo em canais que você aprovou",
-				progress_unsubscribe: "cancelando {index} de {total} · {channel}",
-				progress_resubscribe: "reinscrevendo {index} de {total} · {channel}",
+				progress_unsubscribe: "Cancelando a inscrição {index} de {total} · {channel}",
+				progress_resubscribe: "Reinscrevendo {index} de {total} · {channel}",
 				overlay_note: "Só itens que você aprovou no Hermes. Deixe esta aba à vista; ela fecha sozinha.",
 				overlay_stop: "Parar",
 				overlay_stopped: "Parando. Nada mais será alterado.",
@@ -579,9 +762,10 @@
 				reason_invalid_item: "item inválido",
 				reason_page_error: "página inesperada"
 			},
-			search: {},
 			sidebar: {
 				title: "HermesTube",
+				tab_all_new: "Tudo novo",
+				tab_favorites: "Favoritos",
 				tree_label: "Abas e pastas do HermesTube",
 				refreshing: "Procurando vídeos novos…",
 				new_count_one: "{count} novo",
@@ -605,9 +789,84 @@
 				feed_empty_hint: "Os vídeos novos destes canais aparecem aqui.",
 				feed_error: "Não deu para carregar os vídeos",
 				feed_error_hint: "Confira se o Hermes está aberto.",
-				retry: "Tentar de novo"
-			},
-			home: {}
+				retry: "Tentar de novo",
+				settings: "Ajustes da barra",
+				settings_title: "Onde fica a barra",
+				pos_left: "No menu do YouTube",
+				pos_right: "Painel à direita",
+				pos_off: "Escondida",
+				only_favorites: "Só favoritos",
+				off_note: "Escondida desliga a barra. Dá para ligar de novo pelo ícone da extensão ou no Hermes.",
+				saving: "Salvando…",
+				save_failed: "Não deu para salvar.",
+				fav_empty: "Nenhuma pasta favorita ainda",
+				fav_empty_hint: "Marque uma pasta com estrela em Editar, nesta barra, ou no Hermes, e ela aparece aqui.",
+				show_all: "Mostrar tudo",
+				open_bar: "Abrir o HermesTube",
+				close_bar: "Fechar o HermesTube",
+				card_label: "Este canal",
+				card_unknown: "Ainda não está no HermesTube",
+				rel_subscribed: "Inscrito",
+				rel_followed: "Seguido no HermesTube",
+				follow: "Seguir no HermesTube",
+				following: "Seguindo…",
+				follow_hint: "Isso não faz inscrição no YouTube.",
+				star_label: "Favorito: {name}",
+				folder_label: "Pasta",
+				no_folder: "Sem pasta",
+				new_folder: "Nova pasta…",
+				new_folder_name: "Nome da nova pasta",
+				create: "Criar",
+				cancel: "Cancelar",
+				watch_later: "Ver depois",
+				add_playlist: "Adicionar à playlist",
+				playlists_label: "Suas playlists",
+				playlists_loading: "Carregando playlists…",
+				playlists_empty: "Nenhuma playlist ainda. Crie uma no Hermes.",
+				playlists_error: "Não deu para carregar as playlists. Confira se o Hermes está aberto.",
+				card_offline: "Abra o Hermes para usar estas ações.",
+				card_unauthorized: "Pareie este navegador de novo pelo ícone da extensão para usar estas ações.",
+				card_error: "O Hermes não conseguiu achar este canal.",
+				edit: "Editar",
+				edit_title: "Editar pastas e canais",
+				edit_hint: "Arraste uma pasta para mudar a ordem, ou um canal para mudar de pasta. Alt e as setas também movem uma pasta.",
+				edit_loading: "Carregando suas pastas…",
+				edit_error: "Não deu para carregar suas pastas. Confira se o Hermes está aberto.",
+				move_up: "Subir {name}",
+				move_down: "Descer {name}",
+				move_to: "Mover para…",
+				move_to_label: "Mover {name} para uma pasta",
+				channels_one: "{count} canal",
+				channels_other: "{count} canais",
+				n_followed: "Seguindo {name} no HermesTube.",
+				n_starred: "{name} agora é favorito.",
+				n_unstarred: "{name} não é mais favorito.",
+				n_moved: "{name} foi para {folder}.",
+				n_unfiled: "{name} saiu da pasta.",
+				n_created: "Pasta {folder} criada com {name} dentro.",
+				n_reordered: "Ordem das pastas mudada.",
+				n_later: "Salvo em Ver depois.",
+				n_later_already: "Já está em Ver depois.",
+				n_playlist: "Adicionado a {name}.",
+				n_playlist_already: "Já está em {name}.",
+				n_undone: "Mudança desfeita.",
+				err_offline: "Nada mudou porque o Hermes está fechado ou não responde.",
+				err_unauthorized: "Nada mudou porque o Hermes não aceita mais este navegador.",
+				err_not_found: "Nada mudou porque este item não está mais no Hermes.",
+				err_busy: "Nada mudou porque o Hermes está ocupado. Tente de novo daqui a pouco.",
+				err_refused: "Nada mudou porque o Hermes recusou a mudança.",
+				err_video_unknown: "Este vídeo ainda não está no HermesTube, então não pode entrar numa playlist.",
+				undo_refused: "Esta mudança só pode ser desfeita no Hermes.",
+				undo_not_undoable: "Isso mudou de novo depois. Desfaça no Hermes.",
+				undo_other_actor: "Esta mudança foi feita em outro navegador. Desfaça no Hermes.",
+				pos_enter_hint: "Pelo teclado, escolha o lugar com as setas e aperte Enter.",
+				playlist_member: "{name}, já tem este vídeo",
+				save_failed_unreachable: "Não deu para salvar: o Hermes não responde. Confira se ele está aberto.",
+				save_failed_plugin_absent: "Não deu para salvar: o HermesTube não está instalado ou está desligado no Hermes.",
+				save_failed_unpaired: "Não deu para salvar: este navegador não está conectado ao Hermes. Abra a extensão para conectar.",
+				update_available: "Há uma versão nova da extensão ({version}).",
+				update_button: "Atualizar"
+			}
 		}
 	};
 	function pickLanguage(tag) {
@@ -615,10 +874,26 @@
 	}
 	var browserLanguage = () => typeof navigator === "undefined" ? void 0 : navigator.language;
 	var current = pickLanguage(browserLanguage());
-	/** `ExtState.language` is `auto` when the user has not chosen: then the browser language applies. */
+	var languageListeners = /* @__PURE__ */ new Set();
+	/**
+	* `ExtState.language` is `auto` when the user has not chosen: then the browser language applies. Surfaces do not call
+	* this directly: they go through the shared rule in lib/language.ts.
+	*/
 	function setLanguage(tag) {
-		current = pickLanguage(!tag || tag === "auto" ? browserLanguage() : tag);
+		const next = pickLanguage(!tag || tag === "auto" ? browserLanguage() : tag);
+		const changed = next !== current;
+		current = next;
+		if (changed) for (const cb of [...languageListeners]) try {
+			cb(next);
+		} catch (e) {
+			console.warn("[tube] language listener failed", e);
+		}
 		return current;
+	}
+	/** Called whenever the current language changes (to redraw text already on screen). Returns the unsubscribe. */
+	function onLanguageChange(cb) {
+		languageListeners.add(cb);
+		return () => languageListeners.delete(cb);
 	}
 	function getLanguage() {
 		return current;
@@ -628,6 +903,16 @@
 		const raw = CATALOGS[current][ns][key] ?? CATALOGS.en[ns][key] ?? key;
 		if (!vars) return raw;
 		return raw.replace(/\{(\w+)\}/g, (m, name) => name in vars ? String(vars[name]) : m);
+	}
+	// extension/src/lib/language.ts
+	/** The language Hermes reported, from the state cache value (`{state, fetched_at}`); `null` = none (not paired). */
+	function cachedLanguage(cached) {
+		const lang = cached?.state?.language;
+		return typeof lang === "string" && lang.trim() ? lang : null;
+	}
+	/** Applies the rule to the state cache value (absent = not paired = the browser's language). */
+	function applyCachedLanguage(cached) {
+		return setLanguage(cachedLanguage(cached));
 	}
 	// extension/src/lib/messaging.ts
 	function normalize(res, what) {
@@ -645,7 +930,7 @@
 		}
 	}
 	// extension/src/lib/router.ts
-	function createRouter() {
+	function createRouter(opts = {}) {
 		const handlers = /* @__PURE__ */ new Map();
 		function add(type, entry) {
 			if (handlers.has(type)) throw new Error(`router: duplicate handler for "${type}"`);
@@ -656,6 +941,7 @@
 			const { type, payload } = message;
 			const entry = handlers.get(type);
 			if (!entry) return fail$1("not_found", `unknown message type: ${type}`);
+			if (sender && opts.senderPolicy && !opts.senderPolicy(type, sender)) return fail$1("origin_forbidden", `${type}: not allowed from this sender`, { reason: "sender" });
 			try {
 				const out = await entry.fn(payload ?? {}, sender);
 				if (!entry.wrap) return isEnvelope(out) ? out : fail$1("internal", `handler for ${type} returned no envelope`);
@@ -696,19 +982,71 @@
 	}
 	// extension/src/lib/content.ts
 	var CONTENT_ATTR = "data-tube-ext";
+	/**
+	* This copy of the content script lost its extension (reloaded, updated or removed): Chrome clears
+	* `chrome.runtime.id` in an orphaned content script, and its chrome APIs throw.
+	*/
+	function isOrphaned() {
+		try {
+			return !chrome.runtime?.id;
+		} catch {
+			return true;
+		}
+	}
+	/**
+	* DOM event a new copy of the content script fires as it starts. An older copy in the same page (orphaned when the
+	* extension is reloaded or updated, then replaced by background/reinject) hears it, detaches its modules and
+	* listeners and goes inert. DOM events cross the isolated worlds, and the older copy needs no chrome API to hear it.
+	* Any page script can fire it too (plan C18), so a copy only yields when it is itself orphaned: a live copy
+	* ignores it.
+	*/
+	var TAKEOVER_EVENT = "tube-ext:takeover";
 	async function startContent(opts) {
 		const doc = opts.doc ?? document;
 		const urlOf = opts.url ?? (() => new URL(location.href));
 		const active = /* @__PURE__ */ new Map();
 		let state = null;
-		state = (await chrome.storage.local.get(STORAGE_KEYS.stateCache))[STORAGE_KEYS.stateCache]?.state ?? null;
-		setLanguage(state?.language);
-		const router = createRouter();
+		let disposed = false;
+		const cleanups = [];
+		function dispose() {
+			if (disposed) return;
+			disposed = true;
+			for (const c of cleanups.splice(0).reverse()) try {
+				c();
+			} catch {}
+			for (const [name, { mod }] of [...active]) {
+				active.delete(name);
+				try {
+					mod.stop?.();
+				} catch (e) {
+					console.warn(`[tube] ${name}.stop failed`, e);
+				}
+			}
+		}
+		doc.dispatchEvent(new CustomEvent(TAKEOVER_EVENT));
+		const orphaned = opts.orphaned ?? isOrphaned;
+		const onTakeover = () => {
+			if (orphaned()) dispose();
+		};
+		doc.addEventListener(TAKEOVER_EVENT, onTakeover);
+		cleanups.push(() => doc.removeEventListener(TAKEOVER_EVENT, onTakeover));
+		let chain = Promise.resolve();
+		const schedule = () => chain = chain.then(evaluate, evaluate);
+		const runtime = {
+			active: () => [...active.keys()],
+			refresh: schedule,
+			dispose
+		};
+		const got = await chrome.storage.local.get(STORAGE_KEYS.stateCache);
+		if (disposed) return runtime;
+		state = got[STORAGE_KEYS.stateCache]?.state ?? null;
+		applyCachedLanguage(got[STORAGE_KEYS.stateCache]);
+		const router = createRouter({ senderPolicy: (_type, sender) => !sender.tab });
 		for (const mod of opts.modules) for (const cmd of mod.COMMANDS) {
 			const fn = mod.commands?.[cmd];
 			if (fn) router.on(cmd, fn);
 		}
-		const stopListening = router.listen();
+		cleanups.push(router.listen());
 		function mark() {
 			doc.documentElement.setAttribute(CONTENT_ATTR, "ready");
 			doc.documentElement.setAttribute(`${CONTENT_ATTR}-modules`, [...active.keys()].join(","));
@@ -722,6 +1060,7 @@
 			}
 		}
 		async function evaluate() {
+			if (disposed) return;
 			const url = urlOf();
 			for (const [name, entry] of [...active]) {
 				if (wants(entry.mod, url)) continue;
@@ -733,6 +1072,7 @@
 				}
 			}
 			for (const mod of opts.modules) {
+				if (disposed) return;
 				if (active.has(mod.MODULE) || !wants(mod, url)) continue;
 				const listeners = /* @__PURE__ */ new Set();
 				const ctx = {
@@ -756,48 +1096,58 @@
 					console.warn(`[tube] ${mod.MODULE}.start failed: ${errorMessage(e)}`);
 				}
 			}
-			mark();
+			if (!disposed) mark();
 		}
-		let chain = Promise.resolve();
-		const schedule = () => chain = chain.then(evaluate, evaluate);
 		const onNavigate = () => void schedule();
 		const onStorage = (changes, area) => {
-			if (area !== "local" || !(STORAGE_KEYS.stateCache in changes)) return;
+			if (disposed || area !== "local" || !(STORAGE_KEYS.stateCache in changes)) return;
 			state = changes[STORAGE_KEYS.stateCache].newValue?.state ?? null;
-			setLanguage(state?.language);
+			applyCachedLanguage(changes[STORAGE_KEYS.stateCache].newValue);
 			for (const { listeners } of active.values()) for (const cb of listeners) cb(state);
 			schedule();
 		};
 		doc.addEventListener("yt-navigate-finish", onNavigate);
+		cleanups.push(() => doc.removeEventListener("yt-navigate-finish", onNavigate));
 		doc.defaultView?.addEventListener("popstate", onNavigate);
+		cleanups.push(() => doc.defaultView?.removeEventListener("popstate", onNavigate));
 		chrome.storage.onChanged.addListener(onStorage);
+		cleanups.push(() => chrome.storage.onChanged.removeListener(onStorage));
 		await schedule();
-		return {
-			active: () => [...active.keys()],
-			refresh: schedule,
-			dispose() {
-				doc.removeEventListener("yt-navigate-finish", onNavigate);
-				doc.defaultView?.removeEventListener("popstate", onNavigate);
-				chrome.storage.onChanged.removeListener(onStorage);
-				stopListening();
-				for (const { mod } of active.values()) mod.stop?.();
-				active.clear();
-			}
-		};
+		return runtime;
 	}
-	var home = {
-		MODULE: "content/home",
-		ROUTES: [
-			"GET /ext/feed",
-			"POST /ext/videos/state",
-			"POST /ext/read"
-		],
-		REAL_ROUTES: [],
-		COMMANDS: [],
-		matches: (url, state) => url.pathname === "/" && state?.home_on_youtube === true,
-		start() {},
-		stop() {}
-	};
+	// extension/src/lib/closed-shadow.ts
+	var roots = /* @__PURE__ */ new WeakMap();
+	function attachClosedShadow(host) {
+		const root = host.attachShadow({ mode: "closed" });
+		roots.set(host, root);
+		return root;
+	}
+	// extension/src/content/sidebar/actions.ts
+	/**
+	* Messages a bar control may send (writes; reads go through `ctx.send` directly). `videos.state` is the card's
+	* "Watch later" (the same route the video pane's quick actions use).
+	*/
+	var BAR_ACTIONS = [
+		"prefs.set",
+		"channel.update",
+		"channel.follow",
+		"folder.create",
+		"folder.update",
+		"folders.reorder",
+		"change.undo",
+		"playlist.add",
+		"videos.state"
+	];
+	var isTrustedEvent = (e) => e.isTrusted === true;
+	/**
+	* Sends `type` with `payload` after a real click or key. A synthetic event answers `{ok: false, error: {code:
+	* 'invalid', reason: 'untrusted'}}` without sending anything.
+	*/
+	async function runAction(ctx, trusted, e, type, payload) {
+		if (!e || !trusted(e)) return fail$1("invalid", "not a click from the person", { reason: "untrusted" });
+		if (!BAR_ACTIONS.includes(type)) return fail$1("invalid", `not a bar action: ${type}`);
+		return ctx.send(type, payload);
+	}
 	// extension/src/content/sync-overlay.ts
 	var OVERLAY_TAG = "tube-sync-overlay";
 	var CSS$1 = `
@@ -863,7 +1213,8 @@ button:disabled { cursor: default; opacity: 0.6; }
 		const view = doc.defaultView ?? window;
 		for (const old of Array.from(doc.querySelectorAll(OVERLAY_TAG))) old.remove();
 		const host = doc.createElement(OVERLAY_TAG);
-		const root = host.attachShadow({ mode: "open" });
+		const root = attachClosedShadow(host);
+		const trusted = opts.trusted ?? isTrustedEvent;
 		const style = doc.createElement("style");
 		style.textContent = CSS$1;
 		const card = doc.createElement("div");
@@ -877,22 +1228,28 @@ button:disabled { cursor: default; opacity: 0.6; }
 		text.className = "text";
 		const title = doc.createElement("span");
 		title.className = "title";
-		title.textContent = t$1("sync", "overlay_title");
 		const count = doc.createElement("span");
 		count.className = "count";
 		count.dataset.role = "count";
-		count.textContent = t$1("sync", "overlay_count", { count: 0 });
 		const safe = doc.createElement("span");
 		safe.className = "note";
-		safe.textContent = t$1("sync", "overlay_safe");
 		const keep = doc.createElement("span");
 		keep.className = "note";
-		keep.textContent = t$1("sync", "overlay_keep");
 		text.append(title, count, safe, keep);
 		const button = doc.createElement("button");
 		button.type = "button";
-		button.textContent = t$1("sync", "overlay_cancel");
 		button.setAttribute("aria-keyshortcuts", "Escape");
+		let read = 0;
+		/** All the text, in the current language (again when the language Hermes reports changes). */
+		const write = () => {
+			title.textContent = t$1("sync", "overlay_title");
+			count.textContent = t$1("sync", "overlay_count", { count: read });
+			safe.textContent = t$1("sync", "overlay_safe");
+			keep.textContent = t$1("sync", "overlay_keep");
+			button.textContent = t$1("sync", "overlay_cancel");
+		};
+		write();
+		const offLanguage = onLanguageChange(write);
 		card.append(dot, text, button);
 		root.append(style, card);
 		let removed = false;
@@ -908,21 +1265,26 @@ button:disabled { cursor: default; opacity: 0.6; }
 			}
 		};
 		const onKey = (e) => {
-			if (e.key !== "Escape" || removed) return;
+			if (e.key !== "Escape" || removed || !trusted(e)) return;
 			e.preventDefault();
 			e.stopPropagation();
 			cancel();
 		};
-		button.addEventListener("click", cancel);
+		button.addEventListener("click", (e) => {
+			if (trusted(e)) cancel();
+		});
 		view.addEventListener("keydown", onKey, true);
 		(doc.body ?? doc.documentElement).append(host);
 		return {
 			update(n) {
-				if (!removed) count.textContent = t$1("sync", "overlay_count", { count: Math.max(0, Math.floor(n)) });
+				if (removed) return;
+				read = Math.max(0, Math.floor(n));
+				count.textContent = t$1("sync", "overlay_count", { count: read });
 			},
 			remove() {
 				if (removed) return;
 				removed = true;
+				offLanguage();
 				view.removeEventListener("keydown", onKey, true);
 				host.remove();
 			},
@@ -932,15 +1294,15 @@ button:disabled { cursor: default; opacity: 0.6; }
 		};
 	}
 	// extension/src/content/scraper.ts
-	var MODULE$6 = "content/scraper";
-	var ROUTES$6 = ["POST /ext/sync/subscriptions"];
-	var REAL_ROUTES$6 = ["POST /ext/sync/subscriptions"];
-	var YT$1 = "https://www.youtube.com";
+	var MODULE$4 = "content/scraper";
+	var ROUTES$4 = ["POST /ext/sync/subscriptions"];
+	var REAL_ROUTES$4 = ["POST /ext/sync/subscriptions"];
+	var YT$2 = "https://www.youtube.com";
 	/** DOM event that asks the MAIN world to trigger the continuation (listener: background/sync `installContinuationNudger`) */
 	var NUDGE_EVENT = "tube:nudge-continuation";
 	/** attribute on `<html>` with the MAIN world's response: `called:<method>`, `none`, `already`, `no_element`, `error:<method>` */
 	var NUDGE_ATTR = "data-tube-nudge";
-	var CHANNEL_ID$3 = /^UC[\w-]{22}$/;
+	var CHANNEL_ID$4 = /^UC[\w-]{22}$/;
 	var ITEM = "ytd-channel-renderer, ytd-grid-channel-renderer, yt-lockup-view-model";
 	var ITEM_NAME = [
 		"[id=\"channel-info\"] [id=\"text\"]",
@@ -966,7 +1328,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 	var absUrl = (href) => {
 		if (!href) return null;
 		try {
-			return new URL(href, YT$1).href;
+			return new URL(href, YT$2).href;
 		} catch {
 			return null;
 		}
@@ -992,7 +1354,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 		const m = url ? /\/channel\/(UC[\w-]{22})(?:[/?#]|$)/.exec(url) : null;
 		return m ? m[1] : null;
 	}
-	var isChannelId = (v) => typeof v === "string" && CHANNEL_ID$3.test(v);
+	var isChannelId = (v) => typeof v === "string" && CHANNEL_ID$4.test(v);
 	var rec = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : null;
 	var at = (v, ...path) => {
 		let cur = v;
@@ -1002,7 +1364,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 		}
 		return cur;
 	};
-	var str$1 = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
+	var str$2 = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
 	var DATA_MARKERS$1 = [
 		"var ytInitialData = ",
 		"window[\"ytInitialData\"] = ",
@@ -1048,7 +1410,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 	}
 	function lastThumb(list) {
 		if (!Array.isArray(list) || list.length === 0) return null;
-		return absThumb(str$1(at(list[list.length - 1], "url")));
+		return absThumb(str$2(at(list[list.length - 1], "url")));
 	}
 	/** A channel renderer → `ChannelIn`, or null if it is not a channel. */
 	function fromRenderer(r, kind) {
@@ -1059,26 +1421,26 @@ button:disabled { cursor: default; opacity: 0.6; }
 		let handle = null;
 		if (kind === "lockupViewModel") {
 			const browse = at(r, "rendererContext", "commandContext", "onTap", "innertubeCommand", "browseEndpoint");
-			const browseId = str$1(at(browse, "browseId"));
-			const contentId = str$1(r.contentId);
+			const browseId = str$2(at(browse, "browseId"));
+			const contentId = str$2(r.contentId);
 			if (!(r.contentType === "LOCKUP_CONTENT_TYPE_CHANNEL" || isChannelId(browseId) || isChannelId(contentId))) return null;
 			id = isChannelId(browseId) ? browseId : isChannelId(contentId) ? contentId : null;
 			if (contentId?.startsWith("@")) handle = contentId.toLowerCase();
-			title = str$1(at(r, "metadata", "lockupMetadataViewModel", "title", "content"));
-			url = absUrl(str$1(at(browse, "canonicalBaseUrl")));
-			thumb = absThumb(str$1(at(r, "contentImage", "collectionThumbnailViewModel", "primaryThumbnail", "thumbnailViewModel", "image", "sources", 0, "url"))) ?? absThumb(str$1(at(r, "contentImage", "decoratedAvatarViewModel", "avatar", "avatarViewModel", "image", "sources", 0, "url"))) ?? absThumb(str$1(at(r, "contentImage", "avatarViewModel", "image", "sources", 0, "url")));
+			title = str$2(at(r, "metadata", "lockupMetadataViewModel", "title", "content"));
+			url = absUrl(str$2(at(browse, "canonicalBaseUrl")));
+			thumb = absThumb(str$2(at(r, "contentImage", "collectionThumbnailViewModel", "primaryThumbnail", "thumbnailViewModel", "image", "sources", 0, "url"))) ?? absThumb(str$2(at(r, "contentImage", "decoratedAvatarViewModel", "avatar", "avatarViewModel", "image", "sources", 0, "url"))) ?? absThumb(str$2(at(r, "contentImage", "avatarViewModel", "image", "sources", 0, "url")));
 		} else {
 			id = isChannelId(r.channelId) ? r.channelId : null;
-			title = str$1(at(r, "title", "runs", 0, "text")) ?? str$1(at(r, "title", "simpleText"));
+			title = str$2(at(r, "title", "runs", 0, "text")) ?? str$2(at(r, "title", "simpleText"));
 			thumb = lastThumb(at(r, "thumbnail", "thumbnails"));
-			url = absUrl(str$1(at(r, "navigationEndpoint", "commandMetadata", "webCommandMetadata", "url"))) ?? absUrl(str$1(at(r, "navigationEndpoint", "browseEndpoint", "canonicalBaseUrl")));
+			url = absUrl(str$2(at(r, "navigationEndpoint", "commandMetadata", "webCommandMetadata", "url"))) ?? absUrl(str$2(at(r, "navigationEndpoint", "browseEndpoint", "canonicalBaseUrl")));
 			if (!id) {
-				const b = str$1(at(r, "navigationEndpoint", "browseEndpoint", "browseId"));
+				const b = str$2(at(r, "navigationEndpoint", "browseEndpoint", "browseId"));
 				if (isChannelId(b)) id = b;
 			}
 		}
 		if (!title || !id && !url) return null;
-		if (!url && id) url = `${YT$1}/channel/${id}`;
+		if (!url && id) url = `${YT$2}/channel/${id}`;
 		handle = handleOf(url) ?? handle;
 		if (!id) id = channelIdOf(url);
 		return {
@@ -1146,7 +1508,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 	var domItems = (doc) => Array.from(scope(doc).querySelectorAll(ITEM));
 	var hasContinuation = (doc) => scope(doc).querySelector(CONTINUATION) !== null;
 	function fromDom(el) {
-		const title = str$1(el.querySelector(ITEM_NAME)?.textContent);
+		const title = str$2(el.querySelector(ITEM_NAME)?.textContent);
 		const url = absUrl(el.querySelector(ITEM_LINK)?.getAttribute("href"));
 		if (!title || !url || !handleOf(url) && !channelIdOf(url)) return null;
 		const img = el.querySelector(ITEM_AVATAR);
@@ -1392,9 +1754,9 @@ button:disabled { cursor: default; opacity: 0.6; }
 		}
 	}
 	var scraper = {
-		MODULE: MODULE$6,
-		ROUTES: ROUTES$6,
-		REAL_ROUTES: REAL_ROUTES$6,
+		MODULE: MODULE$4,
+		ROUTES: ROUTES$4,
+		REAL_ROUTES: REAL_ROUTES$4,
 		COMMANDS: ["scrape.subscriptions"],
 		matches: (url) => url.pathname === "/feed/channels",
 		start() {},
@@ -1420,15 +1782,6 @@ button:disabled { cursor: default; opacity: 0.6; }
 			};
 			return result;
 		} }
-	};
-	var searchContent = {
-		MODULE: "content/search",
-		ROUTES: [],
-		REAL_ROUTES: [],
-		COMMANDS: ["search.extract"],
-		matches: (url) => url.pathname === "/results",
-		start() {},
-		commands: { "search.extract": async () => ({ payload: null }) }
 	};
 	// node_modules/preact/dist/preact.module.js
 	var n;
@@ -1695,6 +2048,145 @@ button:disabled { cursor: default; opacity: 0.6; }
 	}, C.prototype.render = S, i$1 = [], o = "function" == typeof Promise ? Promise.prototype.then.bind(Promise.resolve()) : setTimeout, e = function(n, l) {
 		return n.__v.__b - l.__v.__b;
 	}, H.__r = 0, f$1 = Math.random().toString(8), c = "__d" + f$1, a = "__a" + f$1, s = /(PointerCapture)$|Capture$/i, h = 0, p = V(!1), v = V(!0);
+	// extension/src/lib/bar.ts
+	/** Defaults of `BrowserPrefs`: what an `ExtState` without `prefs` (an older plugin) means. */
+	var BROWSER_PREFS_DEFAULTS = {
+		bar_position: "left",
+		only_favorites: false,
+		home_enabled: false,
+		home_replaces_youtube: false,
+		updated_at: null
+	};
+	/** The three positions, in the order the settings show them. */
+	var BAR_POSITIONS = [
+		"left",
+		"right",
+		"off"
+	];
+	var isBarPosition = (v) => typeof v === "string" && BAR_POSITIONS.includes(v);
+	var BOOL_KEYS = [
+		"only_favorites",
+		"home_enabled",
+		"home_replaces_youtube"
+	];
+	/** Untrusted preferences (cache, server, older plugin) → always a full `BrowserPrefs`; anything odd = the default. */
+	function normalizePrefs(raw) {
+		const r = raw && typeof raw === "object" ? raw : {};
+		const out = { ...BROWSER_PREFS_DEFAULTS };
+		if (isBarPosition(r.bar_position)) out.bar_position = r.bar_position;
+		for (const k of BOOL_KEYS) if (typeof r[k] === "boolean") out[k] = r[k];
+		out.updated_at = typeof r.updated_at === "number" && Number.isFinite(r.updated_at) ? r.updated_at : null;
+		return out;
+	}
+	/** The more recent of two (by `updated_at`; never written = oldest); a tie keeps `a`. */
+	function newerPrefs(a, b) {
+		if (!b) return a;
+		return (b.updated_at ?? -1) > (a.updated_at ?? -1) ? b : a;
+	}
+	/** `STORAGE_KEYS.barUi` value (untrusted) → `BarUiState`. */
+	function normalizeBarUi(raw) {
+		const r = raw && typeof raw === "object" ? raw : {};
+		return {
+			collapsed: r.collapsed === true,
+			dock_open: r.dock_open === true
+		};
+	}
+	// shared/ids.ts
+	var EXT_PORT_BASE = 47615;
+	Array.from({ length: 10 }, (_, i) => EXT_PORT_BASE + i);
+	// extension/src/lib/self-update.ts
+	function versionKey(version) {
+		return [
+			...String(version ?? "").split(".").map((p) => /^\d+$/.test(p) ? Number(p) : 0),
+			0,
+			0,
+			0,
+			0
+		].slice(0, 4);
+	}
+	/** `a` newer than `b`. */
+	function isNewer(a, b) {
+		if (!a || !b) return false;
+		const x = versionKey(a);
+		const y = versionKey(b);
+		for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] > y[i];
+		return false;
+	}
+	// extension/src/content/sidebar/dock-layout.ts
+	/** Own element (custom tag: nothing of YouTube's CSS matches it). */
+	var DOCK_TAG = "tube-dock";
+	var DOCK = {
+		/** open width (px); narrower windows keep `minGap` of the page visible */
+		width: 360,
+		minGap: 48,
+		/** collapsed tab: thin, on the very edge */
+		handleW: 24,
+		handleH: 72,
+		/** distance from the window edges and from the player */
+		gap: 8,
+		/** above YouTube's page and masthead (2020), below its own pop-ups and dialogs (2200+) */
+		z: 2185
+	};
+	/** YouTube's selectors the dock reads (never writes). */
+	var YT$1 = {
+		masthead: "#masthead-container",
+		/** the player box: `#movie_player` is the HTML5 player (YouTube moves the same element into the miniplayer, so the
+		*  miniplayer at the bottom right counts too); `ytd-player` wraps it on older layouts */
+		player: "#movie_player, ytd-player#ytd-player",
+		/** the watch page element; `fullscreen` and `theater` are its own attributes */
+		watch: "ytd-watch-flexy",
+		watchAttrs: ["fullscreen", "theater"]
+	};
+	/** Pages where the video is the point: the dock starts collapsed there. */
+	function isVideoPage(url) {
+		const p = url.pathname;
+		return p === "/watch" || p.startsWith("/shorts/") || p.startsWith("/live/");
+	}
+	/** Full screen: the browser's (the player or any element) or YouTube's own flag on the watch page. */
+	function isFullscreen(doc) {
+		if (doc.fullscreenElement) return true;
+		const watch = doc.querySelector(YT$1.watch);
+		return Boolean(watch?.hasAttribute("fullscreen"));
+	}
+	/** The player's box on screen; `null` when there is none or it has no size (hidden, jsdom). */
+	function playerBox(doc) {
+		const r = doc.querySelector(YT$1.player)?.getBoundingClientRect();
+		if (!r || r.width <= 0 || r.height <= 0) return null;
+		return {
+			top: r.top,
+			bottom: r.bottom,
+			left: r.left,
+			right: r.right
+		};
+	}
+	function mastheadBottom$1(doc) {
+		const r = doc.querySelector(YT$1.masthead)?.getBoundingClientRect();
+		return r && r.bottom > 0 && r.bottom < 200 ? r.bottom : 56;
+	}
+	/**
+	* Top of the collapsed tab (px from the top of the window). Mid-height on the edge when that does not touch the player;
+	* when the player reaches the right edge there (theater mode, narrow window): below the player if there is room, else
+	* above it, else in the top corner under the masthead, which is away from the controls at the bottom of the player.
+	*/
+	function handleTop(view, masthead, player) {
+		const h = DOCK.handleH;
+		const min = Math.round(masthead + DOCK.gap);
+		const max = Math.max(min, Math.round(view.height - h - DOCK.gap));
+		const mid = Math.min(max, Math.max(min, Math.round(view.height / 2 - h / 2)));
+		if (!player) return mid;
+		const reachesEdge = player.right > view.width - DOCK.handleW - DOCK.gap;
+		const overlaps = (top) => reachesEdge && top < player.bottom + DOCK.gap && top + h > player.top - DOCK.gap;
+		if (!overlaps(mid)) return mid;
+		const below = Math.round(player.bottom + DOCK.gap);
+		if (below <= max) return below;
+		const above = Math.round(player.top - DOCK.gap - h);
+		if (above >= min) return above;
+		return min;
+	}
+	/** Open width: `DOCK.width`, leaving at least `minGap` of the page visible in a narrow window. */
+	function dockWidth(viewWidth) {
+		return Math.max(240, Math.min(DOCK.width, Math.round(viewWidth - DOCK.minGap)));
+	}
 	// extension/src/content/sidebar/guide.ts
 	var SECTION_TAG = "tube-guide-section";
 	var MINI_TAG = "tube-guide-mini";
@@ -1938,381 +2430,6 @@ button:disabled { cursor: default; opacity: 0.6; }
 			}
 		};
 	}
-	// extension/src/content/sidebar/model.ts
-	/** Stable key of a row (roving tabindex, focus, `data-key`). */
-	var keyOf = (kind, id) => `${kind === "tab" ? "t" : "f"}:${id}`;
-	var str = (v) => typeof v === "string" ? v : null;
-	var nonNeg = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
-	/** Everything coming from the server goes through here: wrong types become empty/zero, nothing throws. */
-	function normalizeState(raw) {
-		const s = raw && typeof raw === "object" ? raw : {};
-		const tabs = [];
-		const seenTabs = /* @__PURE__ */ new Set();
-		for (const t of Array.isArray(s.tabs) ? s.tabs : []) {
-			if (!t || typeof t !== "object") continue;
-			const r = t;
-			const id = str(r.tab_id);
-			if (!id || seenTabs.has(id)) continue;
-			seenTabs.add(id);
-			tabs.push({
-				id,
-				name: str(r.name) ?? "",
-				count: nonNeg(r.count),
-				icon: str(r.icon)
-			});
-		}
-		const folders = [];
-		for (const f of Array.isArray(s.folders) ? s.folders : []) {
-			if (!f || typeof f !== "object") continue;
-			const r = f;
-			const id = str(r.folder_id);
-			if (!id) continue;
-			folders.push({
-				folder_id: id,
-				name: str(r.name) ?? "",
-				count: nonNeg(r.count),
-				parent_id: str(r.parent_id)
-			});
-		}
-		return {
-			total: nonNeg(s.new_total),
-			tabs,
-			folders,
-			refreshing: s.refresh_running === true
-		};
-	}
-	/** Tree by `parent_id`. Missing parent → root; cycle → broken at the root; repeated id → the first. */
-	function buildFolderTree(folders) {
-		const byId = /* @__PURE__ */ new Map();
-		for (const f of folders) if (!byId.has(f.folder_id)) byId.set(f.folder_id, f);
-		const parentOf = /* @__PURE__ */ new Map();
-		for (const f of byId.values()) {
-			let p = f.parent_id && byId.has(f.parent_id) && f.parent_id !== f.folder_id ? f.parent_id : null;
-			if (p) {
-				const seen = /* @__PURE__ */ new Set([f.folder_id]);
-				for (let cur = p; cur; cur = byId.get(cur)?.parent_id ?? null) {
-					if (seen.has(cur)) {
-						p = null;
-						break;
-					}
-					seen.add(cur);
-					if (!byId.has(cur)) break;
-				}
-			}
-			parentOf.set(f.folder_id, p);
-		}
-		const kids = /* @__PURE__ */ new Map();
-		for (const f of byId.values()) {
-			const p = parentOf.get(f.folder_id) ?? null;
-			const list = kids.get(p) ?? [];
-			list.push(f);
-			kids.set(p, list);
-		}
-		const build = (parent, level) => (kids.get(parent) ?? []).map((f) => {
-			const children = build(f.folder_id, level + 1);
-			const sum = children.reduce((a, c) => a + c.count, 0);
-			return {
-				id: f.folder_id,
-				name: f.name,
-				count: Math.max(f.count, sum),
-				level,
-				parentId: parent,
-				children
-			};
-		});
-		return build(null, 1);
-	}
-	/** Visible rows, in screen order: tabs, then folders (descending only into open ones). */
-	function visibleKeys(tabs, tree, expanded) {
-		const out = tabs.map((t) => keyOf("tab", t.id));
-		const walk = (nodes) => {
-			for (const n of nodes) {
-				out.push(keyOf("folder", n.id));
-				if (n.children.length && expanded.has(n.id)) walk(n.children);
-			}
-		};
-		walk(tree);
-		return out;
-	}
-	function findFolder(tree, id) {
-		for (const n of tree) {
-			if (n.id === id) return n;
-			const hit = findFolder(n.children, id);
-			if (hit) return hit;
-		}
-		return null;
-	}
-	var locale = (lang) => lang === "pt-BR" ? "pt-BR" : "en";
-	/** Counter: empty when zero (the counter disappears), compact from a thousand. */
-	function formatCount(n, lang) {
-		if (!n || n <= 0) return "";
-		if (n < 1e3) return String(n);
-		return new Intl.NumberFormat(locale(lang), {
-			notation: "compact",
-			maximumFractionDigits: 1
-		}).format(n);
-	}
-	var UNITS = [
-		["year", 31536e3],
-		["month", 2592e3],
-		["week", 604800],
-		["day", 86400],
-		["hour", 3600],
-		["minute", 60]
-	];
-	/** `published_at` (seconds, server) → "3 hours ago" in the active language. */
-	function relativeAge(publishedAtS, nowMs, lang) {
-		if (typeof publishedAtS !== "number" || !Number.isFinite(publishedAtS) || publishedAtS <= 0) return "";
-		const diff = Math.max(0, nowMs / 1e3 - publishedAtS);
-		const fmt = new Intl.RelativeTimeFormat(locale(lang), { numeric: "always" });
-		for (const [unit, size] of UNITS) if (diff >= size) return fmt.format(-Math.floor(diff / size), unit);
-		return fmt.format(-Math.max(1, Math.floor(diff / 60)), "minute");
-	}
-	function durationLabel(s) {
-		if (typeof s !== "number" || !Number.isFinite(s) || s <= 0) return "";
-		const total = Math.round(s);
-		const h = Math.floor(total / 3600);
-		const m = Math.floor(total % 3600 / 60);
-		const sec = String(total % 60).padStart(2, "0");
-		return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
-	}
-	var VIDEO_ID$1 = /^[A-Za-z0-9_-]{11}$/;
-	var isVideoId = (id) => typeof id === "string" && VIDEO_ID$1.test(id);
-	/** The only link destination the bar creates. */
-	var watchUrl = (id) => `https://www.youtube.com/watch?v=${id}`;
-	/** Thumbnail from the contract (ext-protocol). */
-	var thumbUrl = (id) => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
-	var BUILTIN_TAB_ICONS = {
-		"all-new": "new",
-		favorites: "star",
-		later: "later",
-		":later": "later"
-	};
-	/** Built-in tab (by id) → its icon; the own drawing beats the server's emoji ("▶", "⭐"). */
-	function builtinTabIcon(id) {
-		return Object.prototype.hasOwnProperty.call(BUILTIN_TAB_ICONS, id) ? BUILTIN_TAB_ICONS[id] : null;
-	}
-	/** Tab icon from the server: only a short emoji is shown (as text); anything else uses the default icon. */
-	function tabGlyph(icon) {
-		if (!icon) return null;
-		const s = icon.trim();
-		if (!s || [...s].length > 2 || /[\w<>&"'/\\]/.test(s)) return null;
-		return s;
-	}
-	// extension/src/content/sidebar/styles.ts
-	var PALETTE = `
-:host {
-  --g-row-h: 40px; --g-row-end: 12px; --g-radius: 10px; --g-pad-x: 12px; --g-icon: 24px; --g-icon-gap: 24px;
-  --g-font: Roboto, Arial, sans-serif; --g-fs: 14px; --g-lh: 20px; --g-sec-pad: 12px;
-  --g-head-fs: 16px; --g-head-lh: 22px;
-  --text: #0f0f0f;
-  --text2: #606060;
-  --accent: #065fd4;
-  --hover: rgba(0, 0, 0, 0.05);
-  --active: rgba(0, 0, 0, 0.05);
-  --line: rgba(0, 0, 0, 0.1);
-  --g-sep: 1px solid rgba(0, 0, 0, 0.2);
-  --panel-bg: #ffffff;
-  --chip: rgba(0, 0, 0, 0.05);
-  --chip-hover: rgba(0, 0, 0, 0.1);
-  --skeleton: rgba(0, 0, 0, 0.06);
-  --snack-bg: #0f0f0f;
-  --snack-fg: #ffffff;
-  --snack-action: #3ea6ff;
-  --badge-fg: #ffffff;
-  --shadow: 0 4px 32px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.06);
-  color-scheme: light;
-}
-:host([data-theme='dark']) {
-  --text: #f1f1f1;
-  --text2: #aaaaaa;
-  --accent: #3ea6ff;
-  --hover: rgba(255, 255, 255, 0.1);
-  --active: rgba(255, 255, 255, 0.1);
-  --line: rgba(255, 255, 255, 0.1);
-  --g-sep: 1px solid rgba(255, 255, 255, 0.2);
-  --panel-bg: #212121;
-  --chip: rgba(255, 255, 255, 0.1);
-  --chip-hover: rgba(255, 255, 255, 0.2);
-  --skeleton: rgba(255, 255, 255, 0.08);
-  --snack-bg: #f1f1f1;
-  --snack-fg: #0f0f0f;
-  --snack-action: #065fd4;
-  --badge-fg: #0f0f0f;
-  --shadow: 0 4px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
-  color-scheme: dark;
-}
-* { box-sizing: border-box; }
-.mount { font-family: var(--g-font); color: var(--text); -webkit-font-smoothing: antialiased; }
-button { font: inherit; color: inherit; background: none; border: 0; margin: 0; padding: 0; cursor: pointer; }
-svg { display: block; }
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
-`;
-	var SECTION_CSS = `${PALETTE}
-:host { all: initial !important; display: block !important; }
-.section { padding: var(--g-sec-pad); border-bottom: var(--m-sep, var(--g-sep)); }
-.head {
-  display: flex; align-items: center; gap: 8px; margin: 0 var(--g-row-end) 0 0; padding: 6px 12px 4px;
-  font-size: var(--g-head-fs); line-height: var(--g-head-lh); font-weight: 500; color: var(--text);
-}
-.head-mark { flex: none; display: inline-flex; }
-.head-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.total { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--accent); font-variant-numeric: tabular-nums; }
-.spin {
-  flex: none; width: 12px; height: 12px; border-radius: 50%;
-  border: 2px solid var(--line); border-top-color: var(--text2); animation: tube-spin 900ms linear infinite;
-}
-@keyframes tube-spin { to { transform: rotate(360deg); } }
-.note {
-  display: flex; align-items: flex-start; gap: 8px; margin: 0 var(--g-row-end) 4px 0; padding: 4px 12px;
-  font-size: 12px; line-height: 16px; color: var(--text2);
-}
-.note svg { flex: none; width: 16px; height: 16px; }
-.tree { margin: 0; padding: 0; }
-.tree:focus { outline: none; }
-.tree[data-off] { opacity: 0.55; filter: saturate(0); }
-[role='treeitem'] { display: block; outline: none; }
-[role='group'] { display: block; }
-.row {
-  display: flex; align-items: center; height: var(--g-row-h); margin-right: var(--g-row-end);
-  padding: 0 var(--g-pad-x); padding-left: calc(var(--g-pad-x) + var(--indent, 0px));
-  border-radius: var(--g-radius); cursor: pointer; color: var(--text); user-select: none;
-  transition: background-color 140ms ease-out;
-}
-/* subfolders: no icon, the name aligns under the parent folder's name (+12 px per level) */
-.row.sub { padding-left: calc(var(--g-pad-x) + var(--g-icon) + var(--g-icon-gap) + var(--indent, 0px)); }
-.row:hover { background: var(--hover); }
-[role='treeitem']:focus-visible > .row { outline: 2px solid var(--text); outline-offset: -2px; }
-[aria-selected='true'] > .row { background: var(--active); }
-[aria-selected='true'] > .row .label { font-weight: 500; }
-.icon {
-  flex: none; width: var(--g-icon); height: var(--g-icon); margin-right: var(--g-icon-gap);
-  display: flex; align-items: center; justify-content: center; color: var(--text);
-}
-.icon svg { width: var(--g-icon); height: var(--g-icon); }
-.glyph { font-size: 18px; line-height: var(--g-icon); }
-.label {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: var(--g-fs); line-height: var(--g-lh); font-weight: 400;
-}
-.count {
-  flex: none; margin-left: 8px; font-size: 12px; line-height: var(--g-lh); font-weight: 500;
-  color: var(--accent); font-variant-numeric: tabular-nums;
-}
-.tree[data-off] .count { color: var(--text2); }
-.toggle {
-  flex: none; width: 24px; height: 24px; margin: 0 -6px 0 4px; border-radius: 50%;
-  display: flex; align-items: center; justify-content: center; color: var(--text2);
-}
-.toggle:hover { background: var(--hover); color: var(--text); }
-.toggle svg { width: 16px; height: 16px; transition: transform 160ms ease-out; }
-[aria-expanded='true'] > .row .toggle svg { transform: rotate(90deg); }
-`;
-	var MINI_CSS = `${PALETTE}
-:host { all: initial !important; display: block !important; }
-.mini {
-  position: relative; display: flex; flex-direction: column; align-items: center; width: 64px;
-  padding: 16px 0 14px; border-radius: 10px; color: var(--text); transition: background-color 140ms ease-out;
-}
-.mini:hover { background: var(--hover); }
-.mini:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
-.mini[aria-expanded='true'] { background: var(--active); }
-.mini-icon { position: relative; width: 24px; height: 24px; margin-bottom: 6px; }
-.mini-icon svg { width: 24px; height: 24px; }
-.badge {
-  position: absolute; top: -6px; left: 14px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
-  background: var(--accent); color: var(--badge-fg); font-size: 10px; line-height: 16px; font-weight: 500;
-  text-align: center; font-variant-numeric: tabular-nums;
-}
-.mini-title { max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 16px; }
-`;
-	var PANEL_CSS = `${PALETTE}
-:host { all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; z-index: 2190 !important; display: block !important; }
-.panel {
-  position: fixed; top: var(--top, 64px); left: var(--left, 248px); bottom: 12px;
-  width: min(400px, calc(100vw - var(--left, 248px) - 16px)); min-width: 280px;
-  display: flex; flex-direction: column; overflow: hidden;
-  background: var(--panel-bg); color: var(--text); border-radius: 12px; box-shadow: var(--shadow);
-  font-family: var(--g-font); animation: tube-in 160ms ease-out both;
-}
-.panel[hidden] { display: none; }
-@keyframes tube-in { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
-.p-head { flex: none; display: flex; align-items: center; gap: 4px; padding: 10px 8px 10px 16px; border-bottom: 1px solid var(--line); }
-.p-head.with-back { padding-left: 4px; }
-.p-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.p-title { margin: 0; font-size: 16px; line-height: 22px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none; }
-.p-sub { font-size: 12px; line-height: 16px; color: var(--text2); font-variant-numeric: tabular-nums; }
-.pill {
-  flex: none; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 16px; border-radius: 18px;
-  background: var(--chip); font-size: 14px; line-height: 36px; font-weight: 500; white-space: nowrap;
-  transition: background-color 140ms ease-out;
-}
-.pill svg { width: 20px; height: 20px; margin-left: -4px; }
-.pill:hover { background: var(--chip-hover); }
-.round { flex: none; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; transition: background-color 140ms ease-out; }
-.round:hover { background: var(--hover); }
-.round svg { width: 24px; height: 24px; }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
-.undo {
-  flex: none; position: relative; overflow: hidden; display: flex; align-items: center; gap: 8px; margin: 8px 12px 0;
-  padding: 0 4px 0 16px; min-height: 40px; border-radius: 8px; background: var(--snack-bg); color: var(--snack-fg);
-  font-size: 14px; line-height: 20px;
-}
-.undo-text { flex: 1; min-width: 0; }
-.undo button { height: 32px; padding: 0 12px; border-radius: 16px; color: var(--snack-action); font-weight: 500; }
-.undo button:hover { background: color-mix(in srgb, var(--snack-fg) 12%, transparent); }
-.undo-progress { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--snack-action); transform-origin: left; animation: tube-shrink var(--undo-ms, 5000ms) linear both; }
-@keyframes tube-shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
-.msg { flex: none; margin: 8px 16px 0; font-size: 12px; line-height: 16px; color: var(--text2); }
-.p-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 8px 12px; scrollbar-width: thin; }
-.video {
-  display: flex; gap: 12px; padding: 6px 8px; border-radius: 10px; color: inherit; text-decoration: none;
-  transition: background-color 140ms ease-out;
-}
-.video:hover { background: var(--hover); }
-.thumb { position: relative; flex: none; width: 160px; height: 90px; border-radius: 8px; overflow: hidden; background: var(--skeleton); }
-.thumb img { display: block; width: 100%; height: 100%; object-fit: cover; transition: opacity 180ms ease-out, transform 160ms ease-out; }
-.video:hover .thumb img { transform: scale(1.03); }
-.dur {
-  position: absolute; right: 4px; bottom: 4px; padding: 0 4px; border-radius: 4px; background: rgba(0, 0, 0, 0.6);
-  color: #fff; font-size: 12px; line-height: 18px; font-weight: 500; font-variant-numeric: tabular-nums;
-}
-.meta { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.why { display: flex; align-items: center; gap: 4px; font-size: 12px; line-height: 18px; color: var(--text2); min-width: 0; }
-.why svg { flex: none; width: 14px; height: 14px; }
-.why span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.title {
-  margin: 0 0 2px; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text);
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word;
-}
-.line { font-size: 12px; line-height: 18px; color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.new-dot { display: inline-block; width: 6px; height: 6px; margin: 0 6px 1px 0; border-radius: 50%; background: var(--accent); vertical-align: middle; }
-.seen .thumb img { opacity: 0.78; }
-.seen .title { color: var(--text2); }
-.sk { background: var(--skeleton); border-radius: 4px; position: relative; overflow: hidden; }
-.sk::after {
-  content: ''; position: absolute; inset: 0; transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--panel-bg) 55%, transparent), transparent);
-  animation: tube-shine 1.6s ease-in-out infinite;
-}
-@keyframes tube-shine { to { transform: translateX(100%); } }
-.sk-line { height: 14px; margin: 3px 0 6px; }
-.state { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 40px 24px; text-align: center; }
-.state-title { font-size: 14px; line-height: 20px; font-weight: 500; }
-.state-hint { font-size: 12px; line-height: 16px; color: var(--text2); max-width: 260px; }
-.state .pill { margin-top: 8px; }
-.more { display: flex; justify-content: center; padding: 8px 0 4px; }
-.pick {
-  display: flex; align-items: center; width: 100%; height: 40px; padding: 0 12px; padding-left: calc(12px + var(--indent, 0px));
-  border-radius: 10px; text-align: left; transition: background-color 140ms ease-out;
-}
-.pick:hover { background: var(--hover); }
-.pick .icon { flex: none; width: 24px; height: 24px; margin-right: 24px; display: flex; align-items: center; justify-content: center; }
-.pick .icon svg { width: 24px; height: 24px; }
-.pick .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; }
-.pick .count { flex: none; margin-left: 8px; font-size: 12px; font-weight: 500; color: var(--accent); font-variant-numeric: tabular-nums; }
-`;
 	// node_modules/preact/jsx-runtime/dist/jsxRuntime.module.js
 	var f = 0;
 	Array.isArray;
@@ -2454,6 +2571,565 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 		d: "M3.75 7.25c0-1.1.9-2 2-2h3.6l2 2.25h6.9c1.1 0 2 .9 2 2v7.25c0 1.1-.9 2-2 2H5.75c-1.1 0-2-.9-2-2z",
 		...stroke
 	}), 14);
+	/** Edit mode: move a folder one place up or down. */
+	var UpIcon = () => svg(/* @__PURE__ */ u("path", {
+		d: "M12 18.5V6M6.5 11.5 12 6l5.5 5.5",
+		...stroke
+	}), 16);
+	var DownIcon = () => svg(/* @__PURE__ */ u("path", {
+		d: "M12 5.5V18M6.5 12.5 12 18l5.5-5.5",
+		...stroke
+	}), 16);
+	/** Edit mode: what can be dragged (six dots). */
+	var GripIcon = () => svg([
+		/* @__PURE__ */ u("circle", {
+			cx: "9",
+			cy: "7",
+			r: "1.25",
+			fill: "currentColor"
+		}, "a"),
+		/* @__PURE__ */ u("circle", {
+			cx: "15",
+			cy: "7",
+			r: "1.25",
+			fill: "currentColor"
+		}, "b"),
+		/* @__PURE__ */ u("circle", {
+			cx: "9",
+			cy: "12",
+			r: "1.25",
+			fill: "currentColor"
+		}, "c"),
+		/* @__PURE__ */ u("circle", {
+			cx: "15",
+			cy: "12",
+			r: "1.25",
+			fill: "currentColor"
+		}, "d"),
+		/* @__PURE__ */ u("circle", {
+			cx: "9",
+			cy: "17",
+			r: "1.25",
+			fill: "currentColor"
+		}, "e"),
+		/* @__PURE__ */ u("circle", {
+			cx: "15",
+			cy: "17",
+			r: "1.25",
+			fill: "currentColor"
+		}, "f")
+	], 16);
+	/** "Add to playlist": a list with a plus. */
+	var PlaylistAddIcon = () => svg(/* @__PURE__ */ u("path", {
+		d: "M4 7h11M4 12h11M4 17h7M18 14v6M15 17h6",
+		...stroke
+	}), 18);
+	/** "Follow in HermesTube": a plus. */
+	var PlusIcon = () => svg(/* @__PURE__ */ u("path", {
+		d: "M12 5.5v13M5.5 12h13",
+		...stroke
+	}), 18);
+	/** The header's Edit button when there is no room for its label: a pencil. */
+	var EditIcon = () => svg([/* @__PURE__ */ u("path", {
+		d: "M5 19l.9-3.9L15.6 5.4a2 2 0 0 1 2.9 0l.1.1a2 2 0 0 1 0 2.9L8.9 18.1z",
+		...stroke
+	}, "a"), /* @__PURE__ */ u("path", {
+		d: "M13.75 7.25l3 3",
+		...stroke
+	}, "b")]);
+	/** Bar settings: a small gear. */
+	var GearIcon = () => svg([/* @__PURE__ */ u("circle", {
+		cx: "12",
+		cy: "12",
+		r: "2.75",
+		...stroke
+	}, "a"), /* @__PURE__ */ u("path", {
+		d: "M12 3.75l1.4 2.1 2.45-.6.6 2.45 2.1 1.4-1.1 2.3.6 2.45-2.45.6-1.4 2.1-2.2-1.15-2.3 1.1-1.4-2.1-2.45-.6.6-2.45-1.1-2.25 2.1-1.4.6-2.45 2.45.6z",
+		...stroke
+	}, "b")], 20);
+	// extension/src/content/sidebar/card.tsx
+	/** Value of the "New folder…" choice in the folder picker (never a folder id: ids have no `_` prefix). */
+	var NEW_FOLDER = "__new";
+	var INDENT = "\xA0\xA0\xA0";
+	/**
+	* The notice with Undo. It always sits in the same place (`notice-slot`), which never changes its height when a
+	* notice comes or goes: the notice floats in it (and over what is below when it needs more room), so nothing under it
+	* moves. Its two live regions are always in the page and only their text changes (a region inserted with its text
+	* already in it is often not read): `status` for what happened, `alert` for a refusal or a failure.
+	*/
+	function NoticeView({ t, notice, reserved, on }) {
+		const error = notice?.kind === "error";
+		return /* @__PURE__ */ u("div", {
+			class: "notice-slot",
+			"data-part": "notice-slot",
+			"data-reserved": reserved ? "true" : void 0,
+			children: /* @__PURE__ */ u("div", {
+				class: "notice",
+				"data-part": "notice",
+				"data-kind": notice?.kind,
+				"data-empty": notice ? void 0 : "true",
+				onPointerEnter: on.enter,
+				onPointerLeave: on.leave,
+				onFocusIn: on.enter,
+				onFocusOut: on.leave,
+				children: [/* @__PURE__ */ u("span", {
+					class: "notice-text",
+					"data-part": "notice-text",
+					children: [/* @__PURE__ */ u("span", {
+						role: "status",
+						"aria-live": "polite",
+						"aria-atomic": "true",
+						children: notice && !error ? notice.text : ""
+					}), /* @__PURE__ */ u("span", {
+						role: "alert",
+						"aria-live": "assertive",
+						"aria-atomic": "true",
+						children: notice && error ? notice.text : ""
+					})]
+				}), notice && notice.changeId !== null ? /* @__PURE__ */ u("button", {
+					type: "button",
+					class: "notice-undo",
+					"data-part": "notice-undo",
+					onClick: on.undo,
+					children: t("undo")
+				}) : null]
+			})
+		});
+	}
+	function FolderOptions({ t, choices, withNew }) {
+		return /* @__PURE__ */ u(S, { children: [
+			/* @__PURE__ */ u("option", {
+				value: "",
+				children: t("no_folder")
+			}),
+			choices.map((c) => /* @__PURE__ */ u("option", {
+				value: c.id,
+				children: INDENT.repeat(Math.max(0, c.level - 1)) + c.name
+			}, c.id)),
+			withNew ? /* @__PURE__ */ u("option", {
+				value: NEW_FOLDER,
+				children: t("new_folder")
+			}) : null
+		] });
+	}
+	/** A channel the card can only offer to follow: unknown, or known as `ex`/`ignored` (not in the library). */
+	function needsFollow(view) {
+		if (!view?.known || !view.channel) return true;
+		return view.channel.relation !== "subscribed" && view.channel.relation !== "followed";
+	}
+	function VideoActions({ p }) {
+		const pl = p.playlists;
+		return /* @__PURE__ */ u(S, { children: [/* @__PURE__ */ u("div", {
+			class: "card-actions",
+			children: [/* @__PURE__ */ u("button", {
+				type: "button",
+				class: "chip",
+				"data-part": "later",
+				"data-done": p.later === "done" ? "true" : void 0,
+				disabled: p.later === "saving",
+				onClick: p.on.later,
+				children: [/* @__PURE__ */ u(LaterIcon, {}), /* @__PURE__ */ u("span", { children: p.t("watch_later") })]
+			}), /* @__PURE__ */ u("button", {
+				type: "button",
+				class: "chip",
+				"data-part": "playlist",
+				"aria-expanded": pl.open ? "true" : "false",
+				"aria-controls": "tube-card-playlists",
+				onClick: p.on.playlists,
+				children: [/* @__PURE__ */ u(PlaylistAddIcon, {}), /* @__PURE__ */ u("span", { children: p.t("add_playlist") })]
+			})]
+		}), pl.open ? /* @__PURE__ */ u("div", {
+			class: "card-playlists",
+			id: "tube-card-playlists",
+			"data-part": "playlists",
+			role: "group",
+			"aria-label": p.t("playlists_label"),
+			children: [
+				pl.status === "loading" ? /* @__PURE__ */ u("p", {
+					class: "card-hint",
+					children: p.t("playlists_loading")
+				}) : null,
+				pl.status === "error" ? /* @__PURE__ */ u("p", {
+					class: "card-hint",
+					role: "alert",
+					children: p.t("playlists_error")
+				}) : null,
+				pl.status === "ready" && !pl.items.length ? /* @__PURE__ */ u("p", {
+					class: "card-hint",
+					"data-part": "playlists-empty",
+					children: p.t("playlists_empty")
+				}) : null,
+				pl.status === "ready" ? pl.items.map((item) => {
+					const inIt = pl.member.has(item.id);
+					return /* @__PURE__ */ u("button", {
+						type: "button",
+						class: "pl-item",
+						"data-playlist": item.id,
+						"aria-label": inIt ? p.t("playlist_member", { name: item.name }) : void 0,
+						disabled: pl.adding.has(item.id),
+						onClick: p.on.pick,
+						children: [/* @__PURE__ */ u("span", {
+							class: "pl-name",
+							children: item.name
+						}), inIt ? /* @__PURE__ */ u("span", {
+							class: "pl-check",
+							"aria-hidden": "true",
+							children: "✓"
+						}) : null]
+					}, item.id);
+				}) : null
+			]
+		}) : null] });
+	}
+	function CardView(p) {
+		const { t, view } = p;
+		const ch = view?.known ? view.channel : null;
+		const follow = p.status === "ready" && needsFollow(view);
+		const title = ch?.title || p.handle || t("card_label");
+		const sub = p.status !== "ready" ? null : follow ? t("card_unknown") : ch?.relation === "subscribed" ? t("rel_subscribed") : t("rel_followed");
+		return /* @__PURE__ */ u("section", {
+			class: "card",
+			"data-part": "card",
+			"aria-label": t("card_label"),
+			children: [/* @__PURE__ */ u("div", {
+				class: "card-head",
+				children: [/* @__PURE__ */ u("span", {
+					class: "card-title",
+					"data-part": "card-title",
+					children: title
+				}), p.status === "ready" && !follow && ch ? /* @__PURE__ */ u("button", {
+					type: "button",
+					class: "icon-btn star",
+					"data-part": "card-star",
+					"aria-pressed": ch.favorite ? "true" : "false",
+					"aria-label": t("star_label", { name: ch.title || ch.id }),
+					title: t("star_label", { name: ch.title || ch.id }),
+					onClick: p.on.star,
+					children: /* @__PURE__ */ u(StarIcon, {})
+				}) : null]
+			}), p.note ? /* @__PURE__ */ u("p", {
+				class: "card-hint",
+				"data-part": "card-note",
+				role: "status",
+				children: p.note
+			}) : /* @__PURE__ */ u(S, { children: [
+				sub ? /* @__PURE__ */ u("p", {
+					class: "card-sub",
+					children: sub
+				}) : null,
+				follow ? /* @__PURE__ */ u(S, { children: [/* @__PURE__ */ u("button", {
+					type: "button",
+					class: "chip primary",
+					"data-part": "follow",
+					disabled: p.following,
+					onClick: p.on.follow,
+					children: [/* @__PURE__ */ u(PlusIcon, {}), /* @__PURE__ */ u("span", { children: p.following ? t("following") : t("follow") })]
+				}), /* @__PURE__ */ u("p", {
+					class: "card-hint",
+					children: t("follow_hint")
+				})] }) : ch ? /* @__PURE__ */ u("div", {
+					class: "card-field",
+					children: [
+						/* @__PURE__ */ u("label", {
+							class: "card-label",
+							for: "tube-card-folder",
+							children: t("folder_label")
+						}),
+						/* @__PURE__ */ u("select", {
+							id: "tube-card-folder",
+							class: "card-select",
+							"data-part": "card-folder",
+							"aria-label": t("folder_label"),
+							value: p.creating ? NEW_FOLDER : ch.folder_id ?? "",
+							disabled: p.creating?.saving === true,
+							onChange: p.on.folder,
+							children: /* @__PURE__ */ u(FolderOptions, {
+								t,
+								choices: p.choices,
+								withNew: true
+							})
+						}),
+						p.creating ? /* @__PURE__ */ u("div", {
+							class: "new-folder",
+							"data-part": "new-folder",
+							children: [
+								/* @__PURE__ */ u("input", {
+									type: "text",
+									class: "new-folder-name",
+									"data-part": "new-folder-name",
+									"aria-label": t("new_folder_name"),
+									placeholder: t("new_folder_name"),
+									maxLength: 200,
+									value: p.creating.name,
+									disabled: p.creating.saving,
+									onInput: p.on.newName,
+									onKeyDown: p.on.newKey
+								}),
+								/* @__PURE__ */ u("button", {
+									type: "button",
+									class: "chip primary",
+									"data-part": "new-folder-create",
+									disabled: p.creating.saving,
+									onClick: p.on.create,
+									children: p.creating.saving ? t("saving") : t("create")
+								}),
+								/* @__PURE__ */ u("button", {
+									type: "button",
+									class: "chip",
+									"data-part": "new-folder-cancel",
+									disabled: p.creating.saving,
+									onClick: p.on.cancel,
+									children: t("cancel")
+								})
+							]
+						}) : null
+					]
+				}) : null,
+				p.kind === "video" && p.status === "ready" ? /* @__PURE__ */ u(VideoActions, { p }) : null
+			] })]
+		});
+	}
+	// extension/src/lib/failure.ts
+	var UNREACHABLE = /* @__PURE__ */ new Set(["ext_endpoint_down", "timeout"]);
+	var UNPAIRED = /* @__PURE__ */ new Set(["unauthorized", "not_paired"]);
+	function failureKind(err) {
+		if (!err) return "other";
+		const code = String(err.code);
+		if (err.reason === "plugin_absent" || code === "plugin_disabled") return "plugin_absent";
+		if (UNPAIRED.has(code) || err.reason === "not_paired" || err.reason === "revoked") return "unpaired";
+		if (UNREACHABLE.has(code) || err.reason === "reconnect_needed") return "unreachable";
+		return "other";
+	}
+	/** The locale key for a failed save: `<base>_unreachable` and so on; `other` keeps `<base>`. */
+	function failureKey(base, err) {
+		const kind = failureKind(err);
+		return kind === "other" ? base : `${base}_${kind}`;
+	}
+	// extension/src/content/sidebar/model.ts
+	/** Stable key of a row (roving tabindex, focus, `data-key`). */
+	var keyOf = (kind, id) => `${kind === "tab" ? "t" : "f"}:${id}`;
+	var str$1 = (v) => typeof v === "string" ? v : null;
+	var nonNeg = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+	/** Everything coming from the server goes through here: wrong types become empty/zero, nothing throws. */
+	function normalizeState(raw) {
+		const s = raw && typeof raw === "object" ? raw : {};
+		const tabs = [];
+		const seenTabs = /* @__PURE__ */ new Set();
+		for (const t of Array.isArray(s.tabs) ? s.tabs : []) {
+			if (!t || typeof t !== "object") continue;
+			const r = t;
+			const id = str$1(r.tab_id);
+			if (!id || seenTabs.has(id)) continue;
+			seenTabs.add(id);
+			tabs.push({
+				id,
+				name: str$1(r.name) ?? "",
+				count: nonNeg(r.count),
+				icon: str$1(r.icon)
+			});
+		}
+		const folders = [];
+		for (const f of Array.isArray(s.folders) ? s.folders : []) {
+			if (!f || typeof f !== "object") continue;
+			const r = f;
+			const id = str$1(r.folder_id);
+			if (!id) continue;
+			const folder = {
+				folder_id: id,
+				name: str$1(r.name) ?? "",
+				count: nonNeg(r.count),
+				parent_id: str$1(r.parent_id)
+			};
+			if (r.favorite === true) folder.favorite = true;
+			folders.push(folder);
+		}
+		const data = {
+			total: nonNeg(s.new_total),
+			tabs,
+			folders,
+			refreshing: s.refresh_running === true
+		};
+		const fav = s.favorites_new_total;
+		if (typeof fav === "number" && Number.isFinite(fav) && fav >= 0) data.favoritesTotal = Math.floor(fav);
+		return data;
+	}
+	/** Fixed id of the built-in Favorites tab (channels marked with a star). */
+	var FAVORITES_TAB = "favorites";
+	/**
+	* "Only favorites": the favorite folders with everything inside them, plus the Favorites tab; the rest leaves the bar.
+	* A favorite folder whose parent is not shown becomes a root. The header total is Hermes's own count of distinct new
+	* videos in the favorite folders and channels (`ExtState.favorites_new_total`), so a starred channel inside a starred
+	* folder counts once. A plugin that does not send it yet gets the bar's own sum: the Favorites tab plus the shown
+	* roots (a folder count already includes its subfolders), which counts such a channel twice. Never more than all new.
+	*/
+	function favoritesView(data, on) {
+		if (!on) return {
+			data,
+			empty: false
+		};
+		const byId = new Map(data.folders.map((f) => [f.folder_id, f]));
+		const shown = /* @__PURE__ */ new Set();
+		const insideFavorite = (f) => {
+			const seen = /* @__PURE__ */ new Set();
+			for (let cur = f; cur && !seen.has(cur.folder_id); cur = cur.parent_id ? byId.get(cur.parent_id) : void 0) {
+				if (cur.favorite === true) return true;
+				seen.add(cur.folder_id);
+			}
+			return false;
+		};
+		for (const f of data.folders) if (insideFavorite(f)) shown.add(f.folder_id);
+		const folders = data.folders.filter((f) => shown.has(f.folder_id)).map((f) => f.parent_id && shown.has(f.parent_id) ? f : {
+			...f,
+			parent_id: null
+		});
+		const tabs = data.tabs.filter((tab) => tab.id === FAVORITES_TAB);
+		const sum = data.favoritesTotal ?? tabs.reduce((a, tab) => a + tab.count, 0) + buildFolderTree(folders).reduce((a, root) => a + root.count, 0);
+		return {
+			data: {
+				...data,
+				tabs,
+				folders,
+				total: Math.min(data.total, sum)
+			},
+			empty: folders.length === 0
+		};
+	}
+	/** Built-in tabs (fixed ids): the database keeps a fixed name, the bar shows them in the current language, as the
+	*  Desktop does. Text keys of the `sidebar` namespace. */
+	var BUILTIN_TAB_KEYS = {
+		"all-new": "tab_all_new",
+		favorites: "tab_favorites"
+	};
+	/** The data with the built-in tabs named in the current language (`tr` = the `sidebar` namespace). */
+	function withTabLabels(data, tr) {
+		const keyOfTab = (id) => Object.prototype.hasOwnProperty.call(BUILTIN_TAB_KEYS, id) ? BUILTIN_TAB_KEYS[id] : null;
+		if (!data.tabs.some((tab) => keyOfTab(tab.id))) return data;
+		return {
+			...data,
+			tabs: data.tabs.map((tab) => keyOfTab(tab.id) ? {
+				...tab,
+				name: tr(keyOfTab(tab.id))
+			} : tab)
+		};
+	}
+	/** Tree by `parent_id`. Missing parent → root; cycle → broken at the root; repeated id → the first. */
+	function buildFolderTree(folders) {
+		const byId = /* @__PURE__ */ new Map();
+		for (const f of folders) if (!byId.has(f.folder_id)) byId.set(f.folder_id, f);
+		const parentOf = /* @__PURE__ */ new Map();
+		for (const f of byId.values()) {
+			let p = f.parent_id && byId.has(f.parent_id) && f.parent_id !== f.folder_id ? f.parent_id : null;
+			if (p) {
+				const seen = /* @__PURE__ */ new Set([f.folder_id]);
+				for (let cur = p; cur; cur = byId.get(cur)?.parent_id ?? null) {
+					if (seen.has(cur)) {
+						p = null;
+						break;
+					}
+					seen.add(cur);
+					if (!byId.has(cur)) break;
+				}
+			}
+			parentOf.set(f.folder_id, p);
+		}
+		const kids = /* @__PURE__ */ new Map();
+		for (const f of byId.values()) {
+			const p = parentOf.get(f.folder_id) ?? null;
+			const list = kids.get(p) ?? [];
+			list.push(f);
+			kids.set(p, list);
+		}
+		const build = (parent, level) => (kids.get(parent) ?? []).map((f) => {
+			const children = build(f.folder_id, level + 1);
+			const sum = children.reduce((a, c) => a + c.count, 0);
+			return {
+				id: f.folder_id,
+				name: f.name,
+				count: Math.max(f.count, sum),
+				level,
+				parentId: parent,
+				children
+			};
+		});
+		return build(null, 1);
+	}
+	/** Visible rows, in screen order: tabs, then folders (descending only into open ones). */
+	function visibleKeys(tabs, tree, expanded) {
+		const out = tabs.map((t) => keyOf("tab", t.id));
+		const walk = (nodes) => {
+			for (const n of nodes) {
+				out.push(keyOf("folder", n.id));
+				if (n.children.length && expanded.has(n.id)) walk(n.children);
+			}
+		};
+		walk(tree);
+		return out;
+	}
+	function findFolder(tree, id) {
+		for (const n of tree) {
+			if (n.id === id) return n;
+			const hit = findFolder(n.children, id);
+			if (hit) return hit;
+		}
+		return null;
+	}
+	var locale = (lang) => lang === "pt-BR" ? "pt-BR" : "en";
+	/** Counter: empty when zero (the counter disappears), compact from a thousand. */
+	function formatCount(n, lang) {
+		if (!n || n <= 0) return "";
+		if (n < 1e3) return String(n);
+		return new Intl.NumberFormat(locale(lang), {
+			notation: "compact",
+			maximumFractionDigits: 1
+		}).format(n);
+	}
+	var UNITS = [
+		["year", 31536e3],
+		["month", 2592e3],
+		["week", 604800],
+		["day", 86400],
+		["hour", 3600],
+		["minute", 60]
+	];
+	/** `published_at` (seconds, server) → "3 hours ago" in the active language. */
+	function relativeAge(publishedAtS, nowMs, lang) {
+		if (typeof publishedAtS !== "number" || !Number.isFinite(publishedAtS) || publishedAtS <= 0) return "";
+		const diff = Math.max(0, nowMs / 1e3 - publishedAtS);
+		const fmt = new Intl.RelativeTimeFormat(locale(lang), { numeric: "always" });
+		for (const [unit, size] of UNITS) if (diff >= size) return fmt.format(-Math.floor(diff / size), unit);
+		return fmt.format(-Math.max(1, Math.floor(diff / 60)), "minute");
+	}
+	function durationLabel(s) {
+		if (typeof s !== "number" || !Number.isFinite(s) || s <= 0) return "";
+		const total = Math.round(s);
+		const h = Math.floor(total / 3600);
+		const m = Math.floor(total % 3600 / 60);
+		const sec = String(total % 60).padStart(2, "0");
+		return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+	}
+	var VIDEO_ID$2 = /^[A-Za-z0-9_-]{11}$/;
+	var isVideoId = (id) => typeof id === "string" && VIDEO_ID$2.test(id);
+	/** The only link destination the bar creates. */
+	var watchUrl = (id) => `https://www.youtube.com/watch?v=${id}`;
+	/** Thumbnail from the contract (ext-protocol). */
+	var thumbUrl = (id) => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+	var BUILTIN_TAB_ICONS = {
+		"all-new": "new",
+		favorites: "star",
+		later: "later",
+		":later": "later"
+	};
+	/** Built-in tab (by id) → its icon; the own drawing beats the server's emoji ("▶", "⭐"). */
+	function builtinTabIcon(id) {
+		return Object.prototype.hasOwnProperty.call(BUILTIN_TAB_ICONS, id) ? BUILTIN_TAB_ICONS[id] : null;
+	}
+	/** Tab icon from the server: only a short emoji is shown (as text); anything else uses the default icon. */
+	function tabGlyph(icon) {
+		if (!icon) return null;
+		const s = icon.trim();
+		if (!s || [...s].length > 2 || /[\w<>&"'/\\]/.test(s)) return null;
+		return s;
+	}
 	// extension/src/content/sidebar/view.tsx
 	var OFF_TEXT = {
 		reconnect_needed: "disconnected",
@@ -2520,91 +3196,280 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 			}) : null]
 		});
 	}
+	function SettingsView({ p }) {
+		const prefs = p.prefs;
+		const saving = p.settings?.status === "saving";
+		const draft = p.settings?.draft;
+		const status = p.settings?.status === "saving" ? p.t("saving") : p.settings?.status === "error" ? p.t(failureKey("save_failed", p.settings.error)) : draft ? p.t("pos_enter_hint") : "";
+		return /* @__PURE__ */ u("div", {
+			class: "settings",
+			id: "tube-bar-settings",
+			"data-part": "settings",
+			role: "group",
+			"aria-labelledby": "tube-bar-settings-title",
+			onKeyDown: p.onSettingsKey,
+			onClick: p.onSettingsClick,
+			onPointerDown: p.onSettingsPointer,
+			children: [
+				/* @__PURE__ */ u("p", {
+					class: "settings-title",
+					id: "tube-bar-settings-title",
+					children: p.t("settings_title")
+				}),
+				/* @__PURE__ */ u("div", {
+					class: "opts",
+					role: "radiogroup",
+					"aria-labelledby": "tube-bar-settings-title",
+					children: BAR_POSITIONS.map((pos) => /* @__PURE__ */ u("label", {
+						class: "opt",
+						children: [/* @__PURE__ */ u("input", {
+							type: "radio",
+							name: "tube-bar-position",
+							value: pos,
+							checked: (draft ?? prefs?.bar_position) === pos,
+							disabled: saving,
+							onChange: p.onSetting
+						}), /* @__PURE__ */ u("span", { children: p.t(`pos_${pos}`) })]
+					}, pos))
+				}),
+				/* @__PURE__ */ u("label", {
+					class: "opt opt-check",
+					children: [/* @__PURE__ */ u("input", {
+						type: "checkbox",
+						"data-part": "only-favorites",
+						checked: prefs?.only_favorites === true,
+						disabled: saving,
+						onChange: p.onSetting
+					}), /* @__PURE__ */ u("span", { children: p.t("only_favorites") })]
+				}),
+				/* @__PURE__ */ u("p", {
+					class: "settings-note",
+					children: p.t("off_note")
+				}),
+				/* @__PURE__ */ u("p", {
+					class: "settings-status",
+					"data-part": "settings-status",
+					role: "status",
+					"aria-live": "polite",
+					children: status
+				})
+			]
+		});
+	}
+	function TreeView({ p }) {
+		const off = isOff(p.conn);
+		return /* @__PURE__ */ u("div", {
+			class: "tree",
+			role: "tree",
+			"aria-label": p.t("tree_label"),
+			"data-off": off ? "true" : void 0,
+			onClick: p.onClick,
+			onKeyDown: p.onKeyDown,
+			onFocusIn: p.onFocusIn,
+			children: [p.data.tabs.map((tab) => {
+				const key = keyOf("tab", tab.id);
+				return /* @__PURE__ */ u("div", {
+					role: "treeitem",
+					"data-key": key,
+					"aria-level": 1,
+					"aria-selected": p.openKey === key ? "true" : "false",
+					"aria-label": itemLabel(p, tab.name, tab.count),
+					tabIndex: p.focusKey === key ? 0 : -1,
+					children: /* @__PURE__ */ u("div", {
+						class: "row",
+						children: [
+							/* @__PURE__ */ u(TabIconBox, { tab }),
+							/* @__PURE__ */ u("span", {
+								class: "label",
+								children: tab.name
+							}),
+							/* @__PURE__ */ u(Count, {
+								n: tab.count,
+								lang: p.lang
+							})
+						]
+					})
+				}, key);
+			}), p.tree.map((n) => /* @__PURE__ */ u(FolderItem, {
+				node: n,
+				p
+			}, keyOf("folder", n.id)))]
+		});
+	}
 	function SectionView(p) {
 		const { t, data } = p;
 		const off = isOff(p.conn);
+		const left = (p.placement ?? "left") === "left";
+		const collapsed = left && p.collapsed === true;
 		const empty = data.tabs.length === 0 && data.folders.length === 0;
 		const total = formatCount(data.total, p.lang);
+		const gear = p.onGear ? /* @__PURE__ */ u("button", {
+			type: "button",
+			class: "gear",
+			"data-part": "gear",
+			"aria-label": t("settings"),
+			title: t("settings"),
+			"aria-expanded": p.settings ? "true" : "false",
+			"aria-controls": "tube-bar-settings",
+			onClick: p.onGear,
+			children: /* @__PURE__ */ u(GearIcon, {})
+		}) : null;
+		const edit = p.onEdit ? /* @__PURE__ */ u("button", {
+			type: "button",
+			class: "edit-btn",
+			"data-part": "edit",
+			"aria-pressed": p.editing ? "true" : "false",
+			"aria-label": t("edit"),
+			title: t("edit_title"),
+			onClick: p.onEdit,
+			children: [/* @__PURE__ */ u(EditIcon, {}), /* @__PURE__ */ u("span", {
+				class: "edit-label",
+				children: t("edit")
+			})]
+		}) : null;
+		let body;
+		if (p.editing && p.editBody) body = /* @__PURE__ */ u(S, { children: p.editBody });
+		else if (p.favEmpty) body = /* @__PURE__ */ u(S, { children: [data.tabs.length ? /* @__PURE__ */ u(TreeView, { p }) : null, /* @__PURE__ */ u("div", {
+			class: "note fav-empty",
+			"data-part": "fav-empty",
+			children: [/* @__PURE__ */ u(StarIcon, {}), /* @__PURE__ */ u("span", {
+				class: "fav-text",
+				children: [
+					/* @__PURE__ */ u("span", {
+						class: "fav-title",
+						children: t("fav_empty")
+					}),
+					/* @__PURE__ */ u("span", { children: t("fav_empty_hint") }),
+					/* @__PURE__ */ u("button", {
+						type: "button",
+						class: "link",
+						"data-part": "show-all",
+						onClick: p.onShowAll,
+						children: t("show_all")
+					})
+				]
+			})]
+		})] });
+		else if (empty) body = /* @__PURE__ */ u("p", {
+			class: "note",
+			"data-part": "empty",
+			children: [/* @__PURE__ */ u(InfoIcon, {}), /* @__PURE__ */ u("span", { children: t("empty_hint") })]
+		});
+		else body = /* @__PURE__ */ u(TreeView, { p });
 		return /* @__PURE__ */ u("div", {
 			class: "section",
 			"data-part": "section",
 			"data-off": off ? "true" : void 0,
-			children: [
-				/* @__PURE__ */ u("h3", {
-					class: "head",
-					children: [
-						/* @__PURE__ */ u("span", {
-							class: "head-mark",
-							"data-part": "wing",
-							children: /* @__PURE__ */ u(WingIcon, {})
-						}),
-						/* @__PURE__ */ u("span", {
-							class: "head-title",
-							children: t("title")
-						}),
-						data.refreshing ? /* @__PURE__ */ u("span", {
-							class: "spin",
-							"data-part": "refreshing",
-							role: "img",
-							"aria-label": t("refreshing"),
-							title: t("refreshing")
-						}) : null,
-						total ? /* @__PURE__ */ u("span", {
-							class: "total",
-							"data-part": "total",
-							"aria-label": plural(t, p.lang, "new_count", data.total),
-							children: total
-						}) : null
-					]
-				}),
-				off ? /* @__PURE__ */ u("p", {
-					class: "note",
-					"data-part": "conn",
-					role: "status",
-					children: [/* @__PURE__ */ u(OffIcon, {}), /* @__PURE__ */ u("span", { children: t(OFF_TEXT[p.conn]) })]
-				}) : null,
-				empty ? /* @__PURE__ */ u("p", {
-					class: "note",
-					"data-part": "empty",
-					children: [/* @__PURE__ */ u(InfoIcon, {}), /* @__PURE__ */ u("span", { children: t("empty_hint") })]
-				}) : /* @__PURE__ */ u("div", {
-					class: "tree",
-					role: "tree",
-					"aria-label": t("tree_label"),
-					"data-off": off ? "true" : void 0,
-					onClick: p.onClick,
-					onKeyDown: p.onKeyDown,
-					onFocusIn: p.onFocusIn,
-					children: [data.tabs.map((tab) => {
-						const key = keyOf("tab", tab.id);
-						return /* @__PURE__ */ u("div", {
-							role: "treeitem",
-							"data-key": key,
-							"aria-level": 1,
-							"aria-selected": p.openKey === key ? "true" : "false",
-							"aria-label": itemLabel(p, tab.name, tab.count),
-							tabIndex: p.focusKey === key ? 0 : -1,
-							children: /* @__PURE__ */ u("div", {
-								class: "row",
-								children: [
-									/* @__PURE__ */ u(TabIconBox, { tab }),
-									/* @__PURE__ */ u("span", {
-										class: "label",
-										children: tab.name
-									}),
-									/* @__PURE__ */ u(Count, {
-										n: tab.count,
-										lang: p.lang
-									})
-								]
-							})
-						}, key);
-					}), p.tree.map((n) => /* @__PURE__ */ u(FolderItem, {
-						node: n,
-						p
-					}, keyOf("folder", n.id)))]
-				})
-			]
+			"data-collapsed": collapsed ? "true" : void 0,
+			"data-placement": left ? "left" : "right",
+			children: [/* @__PURE__ */ u("h3", {
+				class: "head",
+				onClick: p.onHead,
+				children: [
+					/* @__PURE__ */ u("span", {
+						class: "head-mark",
+						"data-part": "wing",
+						children: /* @__PURE__ */ u(WingIcon, {})
+					}),
+					left && p.onHead ? /* @__PURE__ */ u("button", {
+						type: "button",
+						class: "head-title",
+						"data-part": "collapse",
+						"aria-expanded": collapsed ? "false" : "true",
+						"aria-controls": "tube-bar-body",
+						children: t("title")
+					}) : /* @__PURE__ */ u("span", {
+						class: "head-title",
+						children: t("title")
+					}),
+					data.refreshing ? /* @__PURE__ */ u("span", {
+						class: "spin",
+						"data-part": "refreshing",
+						role: "img",
+						"aria-label": t("refreshing"),
+						title: t("refreshing")
+					}) : null,
+					total ? /* @__PURE__ */ u("span", {
+						class: "total",
+						"data-part": "total",
+						"aria-label": plural(t, p.lang, "new_count", data.total),
+						children: total
+					}) : /* @__PURE__ */ u("span", {
+						class: "total",
+						"aria-hidden": "true"
+					}),
+					left && p.onHead ? /* @__PURE__ */ u("span", {
+						class: "head-chev",
+						"data-part": "collapse-icon",
+						"aria-hidden": "true",
+						children: /* @__PURE__ */ u(ChevronIcon, {})
+					}) : null,
+					collapsed ? null : edit,
+					collapsed ? null : gear,
+					!left && p.onCloseBar ? /* @__PURE__ */ u("button", {
+						type: "button",
+						class: "gear",
+						"data-part": "close-bar",
+						"aria-label": t("close_bar"),
+						title: t("close_bar"),
+						onClick: p.onCloseBar,
+						children: /* @__PURE__ */ u(CloseIcon, {})
+					}) : null
+				]
+			}), collapsed ? null : /* @__PURE__ */ u("div", {
+				id: "tube-bar-body",
+				"data-part": "body",
+				children: [
+					p.settings ? /* @__PURE__ */ u(SettingsView, { p }) : null,
+					p.top ? /* @__PURE__ */ u("div", {
+						class: "top-slot",
+						"data-part": "top-slot",
+						children: p.top
+					}) : null,
+					off ? /* @__PURE__ */ u("p", {
+						class: "note",
+						"data-part": "conn",
+						role: "status",
+						children: [/* @__PURE__ */ u(OffIcon, {}), /* @__PURE__ */ u("span", { children: t(OFF_TEXT[p.conn]) })]
+					}) : null,
+					body
+				]
+			})]
+		});
+	}
+	function DockView(p) {
+		const badge = formatCount(p.total, p.lang);
+		const label = p.total > 0 ? `${p.t("open_bar")}, ${plural(p.t, p.lang, "new_count", p.total)}` : p.t("open_bar");
+		return /* @__PURE__ */ u("div", {
+			class: "dock",
+			"data-part": "dock",
+			style: {
+				"--handle-top": `${Math.round(p.handleTop)}px`,
+				"--dock-w": `${Math.round(p.width)}px`,
+				"--top": `${Math.round(p.top + 8)}px`
+			},
+			children: p.open ? /* @__PURE__ */ u("div", {
+				class: "dock-body",
+				"data-part": "dock-body",
+				role: "complementary",
+				"aria-label": p.t("title"),
+				onKeyDown: p.onKeyDown,
+				children: /* @__PURE__ */ u(SectionView, { ...p.bar })
+			}) : /* @__PURE__ */ u("button", {
+				type: "button",
+				class: "handle",
+				"data-part": "handle",
+				"aria-label": label,
+				title: label,
+				"aria-expanded": "false",
+				onClick: p.onHandle,
+				children: [/* @__PURE__ */ u(HermesIcon, {}), badge && !isOff(p.conn) ? /* @__PURE__ */ u("span", {
+					class: "handle-count",
+					"data-part": "badge",
+					"aria-hidden": "true",
+					children: badge
+				}) : null]
+			})
 		});
 	}
 	function MiniView(p) {
@@ -2872,8 +3737,10 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 			"aria-modal": "false",
 			"aria-labelledby": "tube-panel-title",
 			hidden: !s,
+			"data-side": p.side ?? "left",
 			style: {
 				"--left": `${Math.round(p.left + 8)}px`,
+				"--right": `${Math.round((p.right ?? 0) + 8)}px`,
 				"--top": `${Math.round(p.top + 8)}px`,
 				"--undo-ms": `${p.undoMs}ms`
 			},
@@ -2960,18 +3827,2163 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 			] }) : null
 		});
 	}
+	/** A newer extension in Hermes: one line and Update (opens the extension's update page; nothing updates by itself). */
+	function UpdateNoticeView({ t, version, onUpdate }) {
+		return /* @__PURE__ */ u("div", {
+			class: "update-note",
+			"data-part": "update-note",
+			role: "status",
+			children: [/* @__PURE__ */ u("span", {
+				class: "update-text",
+				children: t("update_available", { version })
+			}), /* @__PURE__ */ u("button", {
+				type: "button",
+				class: "update-btn",
+				"data-part": "update",
+				onClick: onUpdate,
+				children: t("update_button")
+			})]
+		});
+	}
+	// extension/src/content/sidebar/edit.tsx
+	function ChannelRow({ c, p }) {
+		const key = `c:${c.id}`;
+		return /* @__PURE__ */ u("li", {
+			class: "edit-item",
+			"data-edit": key,
+			draggable: true,
+			"data-dragging": p.dragging === key ? "true" : void 0,
+			children: /* @__PURE__ */ u("div", {
+				class: "edit-row ch",
+				children: [
+					/* @__PURE__ */ u("span", {
+						class: "grip",
+						"aria-hidden": "true",
+						children: /* @__PURE__ */ u(GripIcon, {})
+					}),
+					/* @__PURE__ */ u("span", {
+						class: "edit-name",
+						children: c.title
+					}),
+					/* @__PURE__ */ u("button", {
+						type: "button",
+						class: "icon-btn star",
+						"data-act": "star",
+						"aria-pressed": c.favorite ? "true" : "false",
+						"aria-label": p.t("star_label", { name: c.title }),
+						title: p.t("star_label", { name: c.title }),
+						children: /* @__PURE__ */ u(StarIcon, {})
+					}),
+					p.moving === c.id ? /* @__PURE__ */ u("select", {
+						class: "move-select",
+						"data-act": "move-select",
+						"aria-label": p.t("move_to_label", { name: c.title }),
+						value: c.folder_id ?? "",
+						children: /* @__PURE__ */ u(FolderOptions, {
+							t: p.t,
+							choices: p.choices,
+							withNew: false
+						})
+					}) : /* @__PURE__ */ u("button", {
+						type: "button",
+						class: "mini-btn",
+						"data-act": "move",
+						"aria-label": p.t("move_to_label", { name: c.title }),
+						children: p.t("move_to")
+					})
+				]
+			})
+		});
+	}
+	function Disclosure({ p, id, name, count }) {
+		const label = plural(p.t, p.lang, "channels", count);
+		return /* @__PURE__ */ u("button", {
+			type: "button",
+			class: "mini-btn count-btn",
+			"data-act": "open",
+			"aria-expanded": p.open.has(id) ? "true" : "false",
+			"aria-label": `${name}, ${label}`,
+			title: label,
+			children: String(count)
+		});
+	}
+	function FolderRow({ n, p }) {
+		const f = n.folder;
+		const key = `f:${f.id}`;
+		const open = p.open.has(key);
+		return /* @__PURE__ */ u("li", {
+			class: "edit-item",
+			"data-edit": key,
+			draggable: true,
+			"data-dragging": p.dragging === key ? "true" : void 0,
+			children: [
+				/* @__PURE__ */ u("div", {
+					class: "edit-row",
+					style: { "--indent": `${(n.level - 1) * 14}px` },
+					children: [
+						/* @__PURE__ */ u("span", {
+							class: "grip",
+							"aria-hidden": "true",
+							children: /* @__PURE__ */ u(GripIcon, {})
+						}),
+						/* @__PURE__ */ u("span", {
+							class: "edit-icon",
+							"aria-hidden": "true",
+							children: /* @__PURE__ */ u(FolderIcon, {})
+						}),
+						/* @__PURE__ */ u("span", {
+							class: "edit-name",
+							children: f.name
+						}),
+						/* @__PURE__ */ u(Disclosure, {
+							p,
+							id: key,
+							name: f.name,
+							count: n.channels.length
+						}),
+						/* @__PURE__ */ u("button", {
+							type: "button",
+							class: "icon-btn star",
+							"data-act": "star",
+							"aria-pressed": f.favorite ? "true" : "false",
+							"aria-label": p.t("star_label", { name: f.name }),
+							title: p.t("star_label", { name: f.name }),
+							children: /* @__PURE__ */ u(StarIcon, {})
+						}),
+						/* @__PURE__ */ u("button", {
+							type: "button",
+							class: "icon-btn",
+							"data-act": "up",
+							"aria-label": p.t("move_up", { name: f.name }),
+							title: p.t("move_up", { name: f.name }),
+							disabled: n.index === 0,
+							children: /* @__PURE__ */ u(UpIcon, {})
+						}),
+						/* @__PURE__ */ u("button", {
+							type: "button",
+							class: "icon-btn",
+							"data-act": "down",
+							"aria-label": p.t("move_down", { name: f.name }),
+							title: p.t("move_down", { name: f.name }),
+							disabled: n.index >= n.siblings - 1,
+							children: /* @__PURE__ */ u(DownIcon, {})
+						})
+					]
+				}),
+				open && n.channels.length ? /* @__PURE__ */ u("ul", {
+					class: "edit-sub chans",
+					style: { "--indent": `${n.level * 14}px` },
+					children: n.channels.map((c) => /* @__PURE__ */ u(ChannelRow, {
+						c,
+						p
+					}, c.id))
+				}) : null,
+				n.children.length ? /* @__PURE__ */ u("ul", {
+					class: "edit-sub",
+					children: n.children.map((c) => /* @__PURE__ */ u(FolderRow, {
+						n: c,
+						p
+					}, c.folder.id))
+				}) : null
+			]
+		});
+	}
+	function EditView(p) {
+		const tree = p.tree;
+		return /* @__PURE__ */ u("div", {
+			class: "edit",
+			"data-part": "edit-body",
+			children: [/* @__PURE__ */ u("p", {
+				class: "edit-hint",
+				children: p.t("edit_hint")
+			}), p.status !== "ready" || !tree ? /* @__PURE__ */ u("p", {
+				class: "note",
+				"data-part": "edit-status",
+				role: p.status === "error" ? "alert" : "status",
+				children: p.t(p.status === "error" ? "edit_error" : "edit_loading")
+			}) : /* @__PURE__ */ u("ul", {
+				class: "edit-tree",
+				"data-part": "edit-tree",
+				"aria-label": p.t("edit_title"),
+				onClick: p.on.click,
+				onChange: p.on.change,
+				onKeyDown: p.on.keydown,
+				onDragStart: p.on.dragstart,
+				onDragOver: p.on.dragover,
+				onDrop: p.on.drop,
+				onDragEnd: p.on.dragend,
+				children: [tree.roots.map((n) => /* @__PURE__ */ u(FolderRow, {
+					n,
+					p
+				}, n.folder.id)), /* @__PURE__ */ u("li", {
+					class: "edit-item",
+					"data-edit": "none",
+					children: [/* @__PURE__ */ u("div", {
+						class: "edit-row",
+						children: [
+							/* @__PURE__ */ u("span", {
+								class: "grip",
+								"aria-hidden": "true"
+							}),
+							/* @__PURE__ */ u("span", {
+								class: "edit-icon",
+								"aria-hidden": "true",
+								children: /* @__PURE__ */ u(FolderIcon, {})
+							}),
+							/* @__PURE__ */ u("span", {
+								class: "edit-name",
+								children: p.t("no_folder")
+							}),
+							/* @__PURE__ */ u(Disclosure, {
+								p,
+								id: "none",
+								name: p.t("no_folder"),
+								count: tree.unfiled.length
+							})
+						]
+					}), p.open.has("none") && tree.unfiled.length ? /* @__PURE__ */ u("ul", {
+						class: "edit-sub chans",
+						style: { "--indent": "14px" },
+						children: tree.unfiled.map((c) => /* @__PURE__ */ u(ChannelRow, {
+							c,
+							p
+						}, c.id))
+					}) : null]
+				})]
+			})]
+		});
+	}
+	// extension/src/content/sidebar/library-model.ts
+	var str = (v) => typeof v === "string" && v ? v : null;
+	function normalizeLibrary(raw) {
+		const r = raw && typeof raw === "object" ? raw : {};
+		const folders = [];
+		const seen = /* @__PURE__ */ new Set();
+		(Array.isArray(r.folders) ? r.folders : []).forEach((f, i) => {
+			if (!f || typeof f !== "object") return;
+			const o = f;
+			const id = str(o.folder_id);
+			if (!id || seen.has(id)) return;
+			seen.add(id);
+			folders.push({
+				id,
+				name: str(o.name) ?? "",
+				parent_id: str(o.parent_id),
+				favorite: o.favorite === true,
+				sort: typeof o.sort === "number" && Number.isFinite(o.sort) ? o.sort : i
+			});
+		});
+		const channels = [];
+		const seenC = /* @__PURE__ */ new Set();
+		for (const c of Array.isArray(r.channels) ? r.channels : []) {
+			if (!c || typeof c !== "object") continue;
+			const o = c;
+			const id = str(o.id);
+			if (!id || seenC.has(id)) continue;
+			seenC.add(id);
+			channels.push({
+				id,
+				title: str(o.title) ?? id,
+				folder_id: str(o.folder_id),
+				favorite: o.favorite === true
+			});
+		}
+		return {
+			folders,
+			channels
+		};
+	}
+	/** Siblings of a parent, in their order (`sort`, then the order of the list). */
+	function siblingIds(lib, parentId) {
+		return lib.folders.map((f, i) => ({
+			f,
+			i
+		})).filter(({ f }) => (f.parent_id ?? null) === parentId).sort((a, b) => a.f.sort - b.f.sort || a.i - b.i).map(({ f }) => f.id);
+	}
+	/** The parent the bar draws a folder under (missing parent = a root). */
+	function parentOf(lib, folderId) {
+		const f = lib.folders.find((x) => x.id === folderId);
+		if (!f?.parent_id) return null;
+		return lib.folders.some((x) => x.id === f.parent_id) ? f.parent_id : null;
+	}
+	function editTree(lib) {
+		const known = new Set(lib.folders.map((f) => f.id));
+		const byFolder = /* @__PURE__ */ new Map();
+		const unfiled = [];
+		for (const c of lib.channels) if (c.folder_id && known.has(c.folder_id)) {
+			const list = byFolder.get(c.folder_id) ?? [];
+			list.push(c);
+			byFolder.set(c.folder_id, list);
+		} else unfiled.push(c);
+		const norm = {
+			...lib,
+			folders: lib.folders.map((f) => ({
+				...f,
+				parent_id: f.parent_id && known.has(f.parent_id) && f.parent_id !== f.id ? f.parent_id : null
+			}))
+		};
+		const visited = /* @__PURE__ */ new Set();
+		const build = (parent, level) => {
+			const ids = siblingIds(norm, parent).filter((id) => !visited.has(id));
+			for (const id of ids) visited.add(id);
+			return ids.map((id, index) => ({
+				folder: norm.folders.find((f) => f.id === id),
+				level,
+				channels: byFolder.get(id) ?? [],
+				children: build(id, level + 1),
+				index,
+				siblings: ids.length
+			}));
+		};
+		const roots = build(null, 1);
+		for (const f of norm.folders) {
+			if (visited.has(f.id)) continue;
+			visited.add(f.id);
+			roots.push({
+				folder: f,
+				level: 1,
+				channels: byFolder.get(f.id) ?? [],
+				children: [],
+				index: roots.length,
+				siblings: roots.length + 1
+			});
+		}
+		return {
+			roots,
+			unfiled
+		};
+	}
+	function withChannel(lib, id, patch) {
+		return {
+			...lib,
+			channels: lib.channels.map((c) => c.id === id ? {
+				...c,
+				...patch
+			} : c)
+		};
+	}
+	function withFolder(lib, id, patch) {
+		return {
+			...lib,
+			folders: lib.folders.map((f) => f.id === id ? {
+				...f,
+				...patch
+			} : f)
+		};
+	}
+	/** Puts the siblings in `ids` in that order (others keep theirs). */
+	function withOrder(lib, ids) {
+		const at = new Map(ids.map((id, i) => [id, i]));
+		return {
+			...lib,
+			folders: lib.folders.map((f) => at.has(f.id) ? {
+				...f,
+				sort: at.get(f.id)
+			} : f)
+		};
+	}
+	function withNewFolder(lib, folder) {
+		return lib.folders.some((f) => f.id === folder.id) ? lib : {
+			...lib,
+			folders: [...lib.folders, folder]
+		};
+	}
+	/** The order after moving `id` one place up (`-1`) or down (`+1`); `null` when it cannot move. */
+	function stepOrder(ids, id, delta) {
+		const i = ids.indexOf(id);
+		const j = i + delta;
+		if (i < 0 || j < 0 || j >= ids.length) return null;
+		const out = [...ids];
+		[out[i], out[j]] = [out[j], out[i]];
+		return out;
+	}
+	/** The order after dropping `dragged` on `target` (it takes the target's place); `null` when nothing changes. */
+	function dropOrder(ids, dragged, target) {
+		const from = ids.indexOf(dragged);
+		const to = ids.indexOf(target);
+		if (from < 0 || to < 0 || from === to) return null;
+		const out = ids.filter((x) => x !== dragged);
+		out.splice(to, 0, dragged);
+		return out;
+	}
+	/** Every folder in tree order, for a "Move to…" picker (from the state the bar already has). */
+	function folderChoices(folders) {
+		const out = [];
+		const walk = (nodes) => {
+			for (const n of nodes) {
+				out.push({
+					id: n.id,
+					name: n.name,
+					level: n.level
+				});
+				walk(n.children);
+			}
+		};
+		walk(buildFolderTree(folders));
+		return out;
+	}
+	/** The same choices from the library (edit mode), in the order the edit tree draws them. */
+	function libraryChoices(lib) {
+		const out = [];
+		const walk = (nodes) => {
+			for (const n of nodes) {
+				out.push({
+					id: n.folder.id,
+					name: n.folder.name,
+					level: n.level
+				});
+				walk(n.children);
+			}
+		};
+		walk(editTree(lib).roots);
+		return out;
+	}
+	/** A `Channel` from an answer, as the bar keeps it. */
+	var libChannel = (c) => ({
+		id: c.id,
+		title: c.title || c.id,
+		folder_id: c.folder_id ?? null,
+		favorite: c.favorite === true
+	});
+	// extension/src/content/sidebar/optimistic.ts
+	var FieldWrites = class {
+		same;
+		seq = 0;
+		fields = /* @__PURE__ */ new Map();
+		constructor(same = Object.is) {
+			this.same = same;
+		}
+		/** A write of `value` starts while the bar shows `current`; returns its number (for `failed`/`done`). */
+		begin(field, current, value) {
+			const seq = ++this.seq;
+			let f = this.fields.get(field);
+			if (!f) {
+				f = {
+					base: current,
+					baseSeq: 0,
+					pending: []
+				};
+				this.fields.set(field, f);
+			}
+			f.pending.push({
+				seq,
+				value
+			});
+			return seq;
+		}
+		/** Write `seq` failed; the bar shows `current` now. */
+		failed(field, seq, current) {
+			const f = this.fields.get(field);
+			const w = f ? this.take(f, seq) : null;
+			if (!f || !w) return null;
+			const out = this.same(current, w.value) ? { value: f.pending.length ? f.pending[f.pending.length - 1].value : f.base } : null;
+			this.drop(field, f);
+			return out;
+		}
+		/** Write `seq` succeeded and Hermes now has `server`. */
+		done(field, seq, server) {
+			const f = this.fields.get(field);
+			const w = f ? this.take(f, seq) : null;
+			if (!f || !w) return null;
+			if (seq > f.baseSeq) {
+				f.base = server;
+				f.baseSeq = seq;
+			}
+			const newer = f.pending.some((p) => p.seq > seq);
+			this.drop(field, f);
+			return newer ? null : { value: server };
+		}
+		/** Writes of `field` still in flight. */
+		inFlight(field) {
+			return this.fields.get(field)?.pending.length ?? 0;
+		}
+		take(f, seq) {
+			const i = f.pending.findIndex((p) => p.seq === seq);
+			return i < 0 ? null : f.pending.splice(i, 1)[0];
+		}
+		/** Nothing in flight: forget the field (the next write starts from what the bar shows then). */
+		drop(field, f) {
+			if (!f.pending.length) this.fields.delete(field);
+		}
+	};
+	/** Same ids in the same order. */
+	var sameIds = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+	// extension/src/content/tracker.ts
+	var MODULE$3 = "content/tracker";
+	var ROUTES$3 = ["POST /ext/sync/watch"];
+	var REAL_ROUTES$3 = ["POST /ext/sync/watch"];
+	/** slack on the accepted advance: delta ≤ wall × speed × 1.25 + 1 s */
+	var SLACK_FACTOR = 1.25;
+	var SLACK_S = 1;
+	var VIDEO_ID$1 = /^[\w-]{11}$/;
+	var CHANNEL_ID$3 = /^UC[\w-]{22}$/;
+	/** Pure rule: takes player samples, returns the `WatchEvent` when it passes the threshold (once per video). */
+	var WatchCounter = class {
+		videoId = null;
+		watched = 0;
+		lastPos = null;
+		lastAt = 0;
+		sent = /* @__PURE__ */ new Set();
+		/** seconds of real playback of the current video */
+		watchedSeconds() {
+			return this.watched;
+		}
+		/** resets the baseline (seek, ad, long pause): the next sample only fixes the position */
+		resetBase() {
+			this.lastPos = null;
+		}
+		sample(s) {
+			if (!s.videoId || !VIDEO_ID$1.test(s.videoId)) {
+				this.lastPos = null;
+				return null;
+			}
+			if (s.videoId !== this.videoId) {
+				this.videoId = s.videoId;
+				this.watched = 0;
+				this.lastPos = null;
+			}
+			if (s.ad || !Number.isFinite(s.currentTime)) {
+				this.lastPos = null;
+				return null;
+			}
+			if (this.lastPos !== null && !s.paused) {
+				const delta = s.currentTime - this.lastPos;
+				const wall = Math.max(0, (s.at - this.lastAt) / 1e3);
+				const rate = Number.isFinite(s.rate) && s.rate > 0 ? s.rate : 1;
+				if (delta > 0 && delta <= wall * rate * SLACK_FACTOR + SLACK_S) this.watched += delta;
+			}
+			this.lastPos = s.currentTime;
+			this.lastAt = s.at;
+			if (this.sent.has(s.videoId)) return null;
+			if (!(Number.isFinite(s.duration) && s.duration > 0 && this.watched / s.duration > .6) && !(this.watched > 240)) return null;
+			this.sent.add(s.videoId);
+			const ev = {
+				video_id: s.videoId,
+				watched_at: Math.floor(s.at / 1e3)
+			};
+			ev.channel_id = s.channelId && CHANNEL_ID$3.test(s.channelId) ? s.channelId : null;
+			return ev;
+		}
+	};
+	var PLAYER = "#movie_player";
+	/** retry delivering to the background: 2 s, 4 s, … up to 60 s */
+	var RETRY_MIN_MS = 2e3;
+	var RETRY_MAX_MS = 6e4;
+	var AD_CLASSES = ["ad-showing", "ad-interrupting"];
+	function videoIdOf(url) {
+		if (url.pathname !== "/watch") return null;
+		const v = url.searchParams.get("v");
+		return v && VIDEO_ID$1.test(v) ? v : null;
+	}
+	/** Cuts out the JSON object starting at `start`, respecting strings and escapes. */
+	function sliceJsonObject$1(text, start) {
+		if (text[start] !== "{") return null;
+		let depth = 0;
+		let inStr = false;
+		for (let i = start; i < text.length; i++) {
+			const c = text[i];
+			if (inStr) {
+				if (c === "\\") i++;
+				else if (c === "\"") inStr = false;
+				continue;
+			}
+			if (c === "\"") inStr = true;
+			else if (c === "{") depth++;
+			else if (c === "}") {
+				depth--;
+				if (depth === 0) return text.slice(start, i + 1);
+			}
+		}
+		return null;
+	}
+	var DETAILS_MARKER = "\"videoDetails\":";
+	/**
+	* Owner id from the inline player response (`ytInitialPlayerResponse.videoDetails`) of the page as it was loaded, only
+	* when that object describes `videoId`. After a SPA switch the inline script still describes the first video: no id.
+	*/
+	function inlineOwnerOf(doc, videoId) {
+		for (const s of Array.from(doc.querySelectorAll("script:not([src])"))) {
+			const text = s.textContent ?? "";
+			const idx = text.indexOf(DETAILS_MARKER);
+			if (idx === -1) continue;
+			const json = sliceJsonObject$1(text, idx + 15);
+			if (!json) continue;
+			try {
+				const d = JSON.parse(json);
+				if (d.videoId !== videoId) return null;
+				return typeof d.channelId === "string" && CHANNEL_ID$3.test(d.channelId) ? d.channelId : null;
+			} catch {
+				return null;
+			}
+		}
+		return null;
+	}
+	/**
+	* Owner of the video, only if the page already shows the current video (in the SPA the old DOM lingers for a while).
+	* The signed-in page links the owner as `/@handle` (no id): then the inline player response, if it is this video's.
+	* `cache` keeps the inline answer per video (the inline scripts never change after load; samples arrive ~4×/s).
+	*/
+	function channelIdFor(doc, videoId, cache) {
+		const flexy = doc.querySelector("ytd-watch-flexy");
+		const shown = flexy?.getAttribute("video-id");
+		if (shown && shown !== videoId) return null;
+		const root = flexy ?? doc;
+		for (const a of Array.from(root.querySelectorAll("ytd-video-owner-renderer a[href*=\"/channel/UC\"]"))) {
+			const m = /\/channel\/(UC[\w-]{22})/.exec(a.getAttribute("href") ?? "");
+			if (m) return m[1];
+		}
+		if (!cache.has(videoId)) cache.set(videoId, inlineOwnerOf(doc, videoId));
+		return cache.get(videoId) ?? null;
+	}
+	function createTracker(opts = {}) {
+		const doc = opts.doc ?? document;
+		const urlOf = opts.url ?? (() => new URL(doc.defaultView?.location.href ?? location.href));
+		const now = opts.now ?? (() => Date.now());
+		const send = opts.send ?? ((type, ev) => sendRequest(type, ev));
+		const counter = opts.counter ?? new WatchCounter();
+		const pending = [];
+		const owners = /* @__PURE__ */ new Map();
+		let delivering = false;
+		let on = false;
+		let retryTimer = null;
+		let backoff = RETRY_MIN_MS;
+		/** delivers to the background; failed → retries on the next sample **or** by timer (the video may have ended) */
+		async function deliver() {
+			if (delivering || pending.length === 0) return;
+			delivering = true;
+			let failed = false;
+			try {
+				while (pending.length > 0) {
+					const res = await send("sync.watch", pending[0]);
+					if (!res.ok) {
+						if (res.error.code === "invalid") pending.shift();
+						else failed = true;
+						break;
+					}
+					pending.shift();
+				}
+			} catch {
+				failed = true;
+			} finally {
+				delivering = false;
+			}
+			if (failed && !retryTimer) {
+				retryTimer = setTimeout(() => {
+					retryTimer = null;
+					deliver();
+				}, backoff);
+				backoff = Math.min(backoff * 2, RETRY_MAX_MS);
+			} else if (!failed) backoff = RETRY_MIN_MS;
+		}
+		const onSample = (e) => {
+			const video = e.target;
+			if (!(video instanceof HTMLMediaElement)) return;
+			const player = video.closest(PLAYER);
+			if (!player) return;
+			const videoId = videoIdOf(urlOf());
+			const ad = AD_CLASSES.some((c) => player.classList.contains(c));
+			const ev = counter.sample({
+				videoId,
+				currentTime: video.currentTime,
+				duration: video.duration,
+				paused: video.paused,
+				ad,
+				rate: video.playbackRate,
+				at: now(),
+				channelId: videoId ? channelIdFor(doc, videoId, owners) : null
+			});
+			if (ev) pending.push(ev);
+			deliver();
+		};
+		const onJump = (e) => {
+			if (e.target instanceof HTMLMediaElement && e.target.closest(PLAYER)) counter.resetBase();
+		};
+		return {
+			counter,
+			start() {
+				if (on) return;
+				on = true;
+				doc.addEventListener("timeupdate", onSample, true);
+				doc.addEventListener("seeking", onJump, true);
+				doc.addEventListener("emptied", onJump, true);
+			},
+			stop() {
+				if (!on) return;
+				on = false;
+				doc.removeEventListener("timeupdate", onSample, true);
+				doc.removeEventListener("seeking", onJump, true);
+				doc.removeEventListener("emptied", onJump, true);
+				counter.resetBase();
+			}
+		};
+	}
+	/** one per page: the runtime calls stop/start on every navigation; videos already sent are remembered */
+	var sessionCounter = new WatchCounter();
+	var active = null;
+	var tracker = {
+		MODULE: MODULE$3,
+		ROUTES: ROUTES$3,
+		REAL_ROUTES: REAL_ROUTES$3,
+		COMMANDS: [],
+		matches: (url, state) => state !== null && url.pathname === "/watch",
+		start(ctx) {
+			active?.stop();
+			active = createTracker({
+				counter: sessionCounter,
+				send: (type, ev) => ctx.send(type, ev)
+			});
+			active.start();
+		},
+		stop() {
+			active?.stop();
+			active = null;
+		}
+	};
+	// extension/src/content/sidebar/page-channel.ts
+	var CHANNEL_ID$2 = /^UC[A-Za-z0-9_-]{22}$/;
+	var HANDLE = /^@[\p{L}\p{N}_.\-·]{1,100}$/u;
+	var VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+	function decode(segment) {
+		try {
+			return decodeURIComponent(segment);
+		} catch {
+			return null;
+		}
+	}
+	/** `/channel/UC…` or `/@handle` (with any tab after it), as found in an address or a link. */
+	function channelFromPath(pathname) {
+		const parts = pathname.split("/");
+		if (parts[1] === "channel" && parts[2] && CHANNEL_ID$2.test(parts[2])) return {
+			channelId: parts[2],
+			handle: null
+		};
+		const first = parts[1] ? decode(parts[1]) : null;
+		if (first && HANDLE.test(first)) return {
+			channelId: null,
+			handle: first
+		};
+		return null;
+	}
+	function fromHref(href, base) {
+		if (!href) return null;
+		try {
+			const u = new URL(href, base);
+			if (u.hostname !== "www.youtube.com") return null;
+			return channelFromPath(u.pathname);
+		} catch {
+			return null;
+		}
+	}
+	function make(kind, ch, videoId) {
+		return {
+			kind,
+			ref: ch.channelId ?? ch.handle,
+			channelId: ch.channelId,
+			handle: ch.handle,
+			videoId
+		};
+	}
+	/** The page's channel when it is certain; otherwise `null`. */
+	function pageChannel(url, doc) {
+		if (url.protocol !== "https:" || url.hostname !== "www.youtube.com") return null;
+		if (url.pathname === "/watch") {
+			const v = url.searchParams.get("v");
+			if (!v || !VIDEO_ID.test(v)) return null;
+			const flexy = doc.querySelector("ytd-watch-flexy");
+			const shown = flexy?.getAttribute("video-id");
+			if (flexy && shown) {
+				if (shown !== v) return null;
+				const links = Array.from(flexy.querySelectorAll("ytd-video-owner-renderer a[href]"));
+				for (const a of links) {
+					const ch = fromHref(a.getAttribute("href"), url);
+					if (ch?.channelId) return make("video", ch, v);
+				}
+				for (const a of links) {
+					const ch = fromHref(a.getAttribute("href"), url);
+					if (ch) return make("video", ch, v);
+				}
+			}
+			const owner = inlineOwnerOf(doc, v);
+			return owner ? make("video", {
+				channelId: owner,
+				handle: null
+			}, v) : null;
+		}
+		const ch = channelFromPath(url.pathname);
+		return ch ? make("channel", ch, null) : null;
+	}
+	var samePageChannel = (a, b) => a === b || a !== null && b !== null && a.ref === b.ref && a.videoId === b.videoId && a.kind === b.kind;
+	/**
+	* The only data a drag carries: a fixed value of an own type. The row being dragged stays in memory; the page (which
+	* sees drag events cross the closed Shadow DOM) learns no channel or folder id, and a drop on a page field pastes
+	* nothing.
+	*/
+	var DRAG_TYPE = "application/x-bar-row";
+	var DRAG_VALUE = "row";
+	var OFFLINE = /* @__PURE__ */ new Set([
+		"ext_endpoint_down",
+		"timeout",
+		"internal",
+		"http_error"
+	]);
+	var noPlaylists = () => ({
+		open: false,
+		status: "loading",
+		items: [],
+		member: /* @__PURE__ */ new Set(),
+		adding: /* @__PURE__ */ new Set()
+	});
+	/** The history entry an answer offers to undo; anything but a positive whole number means no Undo. */
+	var changeIdOf = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
+	/** Keys pressed while a text is being composed (IME) belong to the composition, not to the field. */
+	var composing = (e) => e.isComposing === true || e.keyCode === 229;
+	function createLibraryUi(d) {
+		const noticeMs = d.noticeMs ?? 8e3;
+		let stopped = false;
+		/** writes in flight per field: a channel's star or folder, a folder's star */
+		const fieldWrites = new FieldWrites();
+		/** folder orders in flight, per parent */
+		const orderWrites = new FieldWrites(sameIds);
+		let notice = null;
+		let noticeOrigin = null;
+		let noticeTimer = null;
+		/** the pointer is on the notice (it stays until it leaves) */
+		let noticeHover = false;
+		const noticeEl = () => d.root()?.querySelector("[data-part=\"notice\"]") ?? null;
+		const noticeHasFocus = () => {
+			const active = d.root()?.activeElement ?? null;
+			return Boolean(active && noticeEl()?.contains(active));
+		};
+		function clearNoticeTimer() {
+			if (noticeTimer) clearTimeout(noticeTimer);
+			noticeTimer = null;
+		}
+		/** The notice goes away after `noticeMs`, unless the pointer or the focus is on it then (it waits for them to leave). */
+		function armNoticeTimer() {
+			clearNoticeTimer();
+			if (!notice) return;
+			const mine = noticeTimer = setTimeout(d.guard(() => {
+				if (noticeTimer !== mine) return;
+				noticeTimer = null;
+				if (noticeHover || noticeHasFocus()) return;
+				notice = null;
+				noticeOrigin = null;
+				d.draw();
+			}), noticeMs);
+		}
+		function showNotice(text, changeId, kind = "info", origin = null) {
+			notice = {
+				text,
+				changeId,
+				kind
+			};
+			noticeOrigin = origin;
+			armNoticeTimer();
+		}
+		const onNoticeEnter = d.guard((e) => {
+			if (e.type === "pointerenter") noticeHover = true;
+			clearNoticeTimer();
+		});
+		const onNoticeLeave = d.guard((e) => {
+			if (e.type === "pointerleave") noticeHover = false;
+			if (e.type === "focusout") {
+				const next = e.relatedTarget;
+				if (next && noticeEl()?.contains(next)) return;
+			}
+			if (!noticeHover) armNoticeTimer();
+		});
+		/** Puts the focus on the control a change came from (when it is still there), or on the closest one that is. */
+		function focusOrigin(origin) {
+			const root = d.root();
+			if (!root) return;
+			(origin?.() ?? root.querySelector("[data-part=\"card-star\"]") ?? root.querySelector("[data-part=\"card-folder\"]") ?? root.querySelector("[data-part=\"follow\"]") ?? root.querySelector("[data-part=\"edit\"]"))?.focus();
+		}
+		/** After a re-render: the focus was lost (its control is gone), so it goes back to where the change came from. */
+		function keepFocus(origin) {
+			const active = d.root()?.activeElement ?? null;
+			if (!active || !active.isConnected) focusOrigin(origin);
+		}
+		/** One sentence for a refused or failed write. */
+		function errorText(err, what) {
+			const code = err?.code;
+			if (!code || OFFLINE.has(code)) return d.t("err_offline");
+			if (code === "unauthorized") return d.t("err_unauthorized");
+			if (code === "busy") return d.t("err_busy");
+			if (code === "undo_refused") {
+				if (err?.reason === "not_undoable") return d.t("undo_not_undoable");
+				if (err?.reason === "other_actor") return d.t("undo_other_actor");
+				return d.t("undo_refused");
+			}
+			if (code === "not_found") return d.t(what === "playlist" ? "err_video_unknown" : "err_not_found");
+			return d.t("err_refused");
+		}
+		function failed(res, what) {
+			const err = res.ok ? void 0 : res.error;
+			showNotice(errorText(err, what), null, "error");
+			if (!err || OFFLINE.has(err.code) || err.code === "unauthorized") d.refreshConn();
+		}
+		/** writes of the bar still in flight; a card read never lands over one of them */
+		let writesInFlight = 0;
+		/** goes up when a write starts and when it ends: a card read sent before that answers what Hermes had before */
+		let writeEpoch = 0;
+		/** Sends one write after a real event; `null` when the bar stopped meanwhile. */
+		async function write(e, type, payload) {
+			writesInFlight++;
+			writeEpoch++;
+			try {
+				const res = await runAction({ send: d.send }, d.trusted, e, type, payload);
+				return stopped ? null : res;
+			} finally {
+				writesInFlight--;
+				writeEpoch++;
+				if (staleCard && writesInFlight === 0 && !stopped) d.later(Promise.resolve().then(() => refreshCard()));
+			}
+		}
+		const onUndo = d.guard((e) => {
+			const id = notice?.changeId;
+			if (id === null || id === void 0 || !d.trusted(e)) return;
+			const origin = noticeOrigin;
+			focusOrigin(origin);
+			notice = {
+				...notice,
+				changeId: null
+			};
+			d.draw();
+			keepFocus(origin);
+			d.later((async () => {
+				const res = await write(e, "change.undo", { change_id: id });
+				if (!res) return;
+				if (!res.ok) {
+					failed(res);
+					d.draw();
+					return keepFocus(origin);
+				}
+				if (created.some((c) => c.changeId === id)) created = created.filter((c) => c.changeId !== id);
+				undoneVideoChange(id);
+				showNotice(d.t("n_undone"), null, "info", origin);
+				reloadCard();
+				if (editing) loadLibrary();
+				else lib = null;
+				d.draw();
+				keepFocus(origin);
+			})());
+		});
+		let page = null;
+		let cardSeq = 0;
+		let cardStatus = "loading";
+		let cardError = null;
+		let view = null;
+		let following = false;
+		let creating = null;
+		let later = "idle";
+		let playlists = noPlaylists();
+		/** "Watch later" and playlist adds that offered Undo, by change id */
+		const videoChanges = /* @__PURE__ */ new Map();
+		/** folders created from the card, until the next state lists them */
+		let created = [];
+		let retryTimer = null;
+		let retries = 0;
+		let retryHref = "";
+		/** each card read; only the latest one's answer lands (`cardSeq` stays the page's, writes compare it) */
+		let readSeq = 0;
+		/** the second ask after an `unauthorized` refusal */
+		let authRetryTimer = null;
+		/** the library changed while the card could not read it (tab hidden, a write in flight): read when it can */
+		let staleCard = false;
+		const authRetryMs = d.cardRetryMs ?? 1500;
+		function clearAuthRetry() {
+			if (authRetryTimer) clearTimeout(authRetryTimer);
+			authRetryTimer = null;
+		}
+		const cardPart = (name) => () => d.root()?.querySelector(`[data-part="${name}"]`) ?? null;
+		/** The Undo of a "Watch later" or a playlist add succeeded: the card no longer says the video is there. */
+		function undoneVideoChange(id) {
+			const change = videoChanges.get(id);
+			if (!change) return;
+			videoChanges.delete(id);
+			if (change.kind === "later") {
+				if (change.card === cardSeq) later = "idle";
+			} else change.list.member.delete(change.playlistId);
+		}
+		function cardChoices() {
+			const base = folderChoices(d.folders());
+			const known = new Set(base.map((c) => c.id));
+			if (created.some((c) => known.has(c.id))) created = created.filter((c) => !known.has(c.id));
+			return [...base, ...created.map(({ id, name, level }) => ({
+				id,
+				name,
+				level
+			}))];
+		}
+		function folderName(id) {
+			if (!id) return d.t("no_folder");
+			return lib?.folders.find((f) => f.id === id)?.name ?? cardChoices().find((c) => c.id === id)?.name ?? id;
+		}
+		/**
+		* Reads the card's channel. `quiet`: a read again of a card already on screen (after an undo, or because the library
+		* changed), which keeps what the card shows until the answer comes and only replaces it with a good answer.
+		* `retried`: this is the second ask after an `unauthorized` refusal (there is no third).
+		*/
+		function loadCard(quiet = false, retried = false) {
+			if (!page) return;
+			clearAuthRetry();
+			staleCard = false;
+			const mine = ++readSeq;
+			const card = cardSeq;
+			const epoch = writeEpoch;
+			const ref = page.ref;
+			if (!view && !quiet) cardStatus = "loading";
+			d.later((async () => {
+				const res = await d.send("channel.get", { id: ref });
+				if (stopped || mine !== readSeq || card !== cardSeq) return;
+				if (res?.ok && res.data && typeof res.data === "object") {
+					if (quiet && (epoch !== writeEpoch || writesInFlight > 0)) {
+						if (writesInFlight > 0) staleCard = true;
+						else loadCard(true);
+						return;
+					}
+					view = res.data;
+					cardStatus = "ready";
+					cardError = null;
+				} else {
+					const err = res && !res.ok ? res.error : null;
+					if (err?.code === "unauthorized" && !retried) {
+						authRetryTimer = setTimeout(d.guard(() => {
+							authRetryTimer = null;
+							if (mine === readSeq && card === cardSeq) loadCard(quiet, true);
+						}), authRetryMs);
+						return;
+					}
+					if (quiet && view && cardStatus === "ready") return;
+					cardStatus = "error";
+					cardError = err;
+				}
+				d.draw();
+			})());
+		}
+		function reloadCard() {
+			if (page && cardStatus === "ready") loadCard(true);
+		}
+		/** The library may have changed in Hermes: the card on screen reads its channel again when it can. */
+		function refreshCard() {
+			if (stopped || !page) return;
+			if (writesInFlight > 0 || d.doc.visibilityState === "hidden") {
+				staleCard = true;
+				return;
+			}
+			loadCard(true);
+		}
+		function resetCard() {
+			cardSeq++;
+			readSeq++;
+			clearAuthRetry();
+			staleCard = false;
+			view = null;
+			cardStatus = "loading";
+			cardError = null;
+			following = false;
+			creating = null;
+			later = "idle";
+			playlists = noPlaylists();
+		}
+		function navigate() {
+			if (stopped) return;
+			const url = d.url();
+			const next = pageChannel(url, d.doc);
+			if (url.href !== retryHref) {
+				retryHref = url.href;
+				retries = 0;
+			}
+			if (retryTimer) {
+				clearTimeout(retryTimer);
+				retryTimer = null;
+			}
+			if (!samePageChannel(next, page)) {
+				page = next;
+				resetCard();
+				if (page) loadCard();
+				d.draw();
+			}
+			if (!next && url.pathname === "/watch" && retries < 20) {
+				retries++;
+				retryTimer = setTimeout(d.guard(() => {
+					retryTimer = null;
+					navigate();
+				}), 250);
+			}
+		}
+		/** The card's channel, when the card shows a channel in the library. */
+		const cardChannel = () => cardStatus === "ready" && view?.known && view.channel && !needsFollow(view) ? view.channel : null;
+		function setCardChannel(patch) {
+			if (view?.channel) view = {
+				...view,
+				channel: {
+					...view.channel,
+					...patch
+				}
+			};
+		}
+		const onFollow = d.guard((e) => {
+			if (!page || following || !d.trusted(e)) return;
+			const mine = cardSeq;
+			const ref = page.channelId ?? page.handle;
+			following = true;
+			d.draw();
+			d.later((async () => {
+				const res = await write(e, "channel.follow", { url_or_handle: ref });
+				if (!res) return;
+				const here = mine === cardSeq;
+				if (here) following = false;
+				if (!res.ok) {
+					failed(res);
+					return d.draw();
+				}
+				const ch = res.data.channel;
+				if (here) view = {
+					known: true,
+					channel: ch,
+					folder_path: [],
+					new_count: view?.new_count ?? 0
+				};
+				if (lib) lib = {
+					...lib,
+					channels: [...lib.channels.filter((c) => c.id !== ch.id), libChannel(ch)]
+				};
+				showNotice(d.t("n_followed", { name: ch.title || ref }), changeIdOf(res.data.change_id), "info", here ? cardPart("card-star") : null);
+				d.draw();
+			})());
+		});
+		/** What the bar shows now for one field of a channel (the card when it shows it, else the edit library). */
+		function channelValue(channelId, field) {
+			const card = cardChannel();
+			const c = card?.id === channelId ? card : lib?.channels.find((x) => x.id === channelId);
+			if (!c) return void 0;
+			return field === "folder_id" ? c.folder_id ?? null : c.favorite === true;
+		}
+		/** A channel write, applied at once to the card and the edit tree; each field goes back on its own if Hermes says no. */
+		function channelWrite(e, channelId, patch, done, origin) {
+			const fromCard = cardChannel()?.id === channelId ? cardChannel() : null;
+			const fromLib = lib?.channels.find((c) => c.id === channelId) ?? null;
+			if (!fromCard && !fromLib) return;
+			const title = fromCard?.title || fromLib?.title || channelId;
+			const fields = Object.keys(patch).filter((f) => f === "folder_id" || f === "favorite");
+			const key = (f) => `c:${channelId}:${f}`;
+			const apply = (p) => {
+				if (cardChannel()?.id === channelId) setCardChannel(p);
+				if (lib) lib = withChannel(lib, channelId, p);
+			};
+			const seqs = fields.map((f) => fieldWrites.begin(key(f), channelValue(channelId, f) ?? null, patch[f] ?? null));
+			apply(patch);
+			d.draw();
+			d.later((async () => {
+				const res = await write(e, "channel.update", {
+					channel_id: channelId,
+					...patch
+				});
+				if (!res) return;
+				const back = {};
+				fields.forEach((f, i) => {
+					let out;
+					if (!res.ok) out = fieldWrites.failed(key(f), seqs[i], channelValue(channelId, f) ?? null);
+					else {
+						const ch = res.data.channel;
+						const server = f === "folder_id" ? ch?.folder_id ?? patch.folder_id ?? null : ch?.favorite ?? patch.favorite ?? null;
+						out = fieldWrites.done(key(f), seqs[i], server);
+					}
+					if (out) back[f] = out.value;
+				});
+				if (Object.keys(back).length) apply(back);
+				if (!res.ok) failed(res);
+				else showNotice(done(title), changeIdOf(res.data.change_id), "info", origin);
+				d.draw();
+			})());
+		}
+		const movedText = (folderId) => (title) => folderId ? d.t("n_moved", {
+			name: title,
+			folder: folderName(folderId)
+		}) : d.t("n_unfiled", { name: title });
+		const starText = (on) => (title) => d.t(on ? "n_starred" : "n_unstarred", { name: title });
+		const onCardStar = d.guard((e) => {
+			const ch = cardChannel();
+			if (!ch || !d.trusted(e)) return;
+			channelWrite(e, ch.id, { favorite: !ch.favorite }, starText(!ch.favorite), cardPart("card-star"));
+		});
+		const onCardFolder = d.guard((e) => {
+			const select = e.currentTarget;
+			const ch = cardChannel();
+			if (!select || !ch || !d.trusted(e)) return d.draw();
+			const value = select.value;
+			if (value === "__new") {
+				creating = {
+					name: "",
+					saving: false
+				};
+				d.draw();
+				d.root()?.querySelector("[data-part=\"new-folder-name\"]")?.focus();
+				return;
+			}
+			creating = null;
+			const folderId = value || null;
+			if (folderId === (ch.folder_id ?? null)) return d.draw();
+			channelWrite(e, ch.id, { folder_id: folderId }, movedText(folderId), cardPart("card-folder"));
+		});
+		const onNewName = d.guard((e) => {
+			const input = e.currentTarget;
+			if (creating && input) creating = {
+				...creating,
+				name: input.value
+			};
+		});
+		function cancelNew() {
+			creating = null;
+			d.draw();
+			d.root()?.querySelector("[data-part=\"card-folder\"]")?.focus();
+		}
+		function createFolder(e) {
+			const ch = cardChannel();
+			if (!ch || !creating || creating.saving || !d.trusted(e)) return;
+			const name = creating.name.trim();
+			if (!name) {
+				d.root()?.querySelector("[data-part=\"new-folder-name\"]")?.focus();
+				return;
+			}
+			const mine = cardSeq;
+			creating = {
+				name,
+				saving: true
+			};
+			d.draw();
+			d.later((async () => {
+				const res = await write(e, "folder.create", {
+					name,
+					channel_id: ch.id
+				});
+				if (!res) return;
+				const here = mine === cardSeq;
+				if (!res.ok) {
+					if (here) creating = creating ? {
+						...creating,
+						saving: false
+					} : null;
+					failed(res);
+					return d.draw();
+				}
+				const f = res.data.folder;
+				const changeId = changeIdOf(res.data.change_id);
+				created = [...created.filter((c) => c.id !== f.id), {
+					id: f.id,
+					name: f.name,
+					level: 1,
+					changeId
+				}];
+				if (here) {
+					creating = null;
+					if (cardChannel()?.id === ch.id) setCardChannel({ folder_id: f.id });
+				}
+				if (lib) {
+					const folder = {
+						id: f.id,
+						name: f.name,
+						parent_id: f.parent_id ?? null,
+						favorite: f.favorite === true,
+						sort: f.sort
+					};
+					lib = withChannel(withNewFolder(lib, folder), ch.id, { folder_id: f.id });
+				}
+				showNotice(d.t("n_created", {
+					folder: f.name,
+					name: ch.title || ch.id
+				}), changeId, "info", here ? cardPart("card-folder") : null);
+				d.draw();
+			})());
+		}
+		const onCreate = d.guard((e) => createFolder(e));
+		const onCancel = d.guard(() => cancelNew());
+		const onNewKey = d.guard((e) => {
+			if (composing(e)) return e.stopPropagation();
+			if (e.key === "Enter") {
+				e.preventDefault();
+				createFolder(e);
+			} else if (e.key === "Escape") {
+				e.preventDefault();
+				cancelNew();
+			}
+		});
+		const onLater = d.guard((e) => {
+			const v = page?.videoId;
+			if (!v || later === "saving" || !d.trusted(e)) return;
+			if (later === "done") {
+				showNotice(d.t("n_later_already"), null);
+				return d.draw();
+			}
+			const mine = cardSeq;
+			const prev = later;
+			later = "saving";
+			d.draw();
+			d.later((async () => {
+				const res = await write(e, "videos.state", {
+					video_ids: [v],
+					state: "later"
+				});
+				if (!res) return;
+				const here = mine === cardSeq;
+				if (!res.ok) {
+					if (here) later = prev;
+					failed(res);
+				} else {
+					if (here) later = "done";
+					const changeId = res.data?.changed ? changeIdOf(res.data.change_id) : null;
+					if (changeId !== null) videoChanges.set(changeId, {
+						kind: "later",
+						card: mine
+					});
+					showNotice(d.t(res.data?.changed ? "n_later" : "n_later_already"), changeId, "info", here ? cardPart("later") : null);
+				}
+				d.draw();
+			})());
+		});
+		const onPlaylists = d.guard(() => {
+			const v = page?.videoId;
+			if (!v) return;
+			if (playlists.open) {
+				playlists = {
+					...playlists,
+					open: false
+				};
+				return d.draw();
+			}
+			const mine = cardSeq;
+			playlists = {
+				...noPlaylists(),
+				open: true
+			};
+			d.draw();
+			d.later((async () => {
+				const res = await d.send("playlists.get", { video_id: v });
+				if (stopped || mine !== cardSeq || !playlists.open) return;
+				if (res?.ok && res.data && Array.isArray(res.data.items)) {
+					const items = res.data.items.filter((p) => p && typeof p.id === "string" && typeof p.name === "string");
+					const member = new Set((Array.isArray(res.data.member_of) ? res.data.member_of : []).filter((x) => typeof x === "string"));
+					playlists = {
+						...playlists,
+						status: "ready",
+						items,
+						member
+					};
+				} else playlists = {
+					...playlists,
+					status: "error"
+				};
+				d.draw();
+			})());
+		});
+		const onPick = d.guard((e) => {
+			const v = page?.videoId;
+			const id = e.currentTarget?.getAttribute("data-playlist");
+			if (!v || !id || !d.trusted(e)) return;
+			const pl = playlists;
+			const item = pl.items.find((p) => p.id === id);
+			if (!item) return;
+			if (pl.member.has(id)) {
+				showNotice(d.t("n_playlist_already", { name: item.name }), null);
+				return d.draw();
+			}
+			pl.member.add(id);
+			pl.adding.add(id);
+			d.draw();
+			d.later((async () => {
+				const res = await write(e, "playlist.add", {
+					playlist_id: id,
+					video_ids: [v]
+				});
+				if (!res) return;
+				pl.adding.delete(id);
+				if (!res.ok) {
+					pl.member.delete(id);
+					failed(res, "playlist");
+				} else {
+					const changeId = res.data?.changed ? changeIdOf(res.data.change_id) : null;
+					if (changeId !== null) videoChanges.set(changeId, {
+						kind: "playlist",
+						list: pl,
+						playlistId: id
+					});
+					const origin = () => {
+						return [...d.root()?.querySelectorAll("[data-playlist]") ?? []].find((el) => el.getAttribute("data-playlist") === id) ?? d.root()?.querySelector("[data-part=\"playlist\"]") ?? null;
+					};
+					showNotice(d.t(res.data?.changed ? "n_playlist" : "n_playlist_already", { name: item.name }), changeId, "info", origin);
+				}
+				d.draw();
+			})());
+		});
+		function cardNote() {
+			if (cardStatus !== "error") return null;
+			const code = cardError?.code;
+			if (code === "unauthorized") return d.t("card_unauthorized");
+			if (!code || OFFLINE.has(code)) return d.t("card_offline");
+			return d.t("card_error");
+		}
+		function cardNode() {
+			if (!page || cardStatus === "loading" || isOff(d.conn())) return null;
+			return k(CardView, {
+				t: d.t,
+				kind: page.kind,
+				handle: page.handle,
+				status: cardStatus === "ready" ? "ready" : "error",
+				view,
+				note: cardNote(),
+				following,
+				choices: cardChoices(),
+				creating,
+				later,
+				playlists,
+				on: {
+					follow: onFollow,
+					star: onCardStar,
+					folder: onCardFolder,
+					newName: onNewName,
+					newKey: onNewKey,
+					create: onCreate,
+					cancel: onCancel,
+					later: onLater,
+					playlists: onPlaylists,
+					pick: onPick
+				}
+			});
+		}
+		let editing = false;
+		let lib = null;
+		let libStatus = "loading";
+		let libSeq = 0;
+		const openRows = /* @__PURE__ */ new Set();
+		let moving = null;
+		let dragging = null;
+		function loadLibrary() {
+			const mine = ++libSeq;
+			if (!lib) libStatus = "loading";
+			d.later((async () => {
+				const res = await d.send("library.get", {});
+				if (stopped || mine !== libSeq || !editing) return;
+				if (res?.ok && res.data) {
+					lib = normalizeLibrary(res.data);
+					libStatus = "ready";
+				} else if (!lib) libStatus = "error";
+				d.draw();
+			})());
+		}
+		const onEditToggle = d.guard(() => {
+			editing = !editing;
+			moving = null;
+			dragging = null;
+			if (editing) {
+				d.closePanel();
+				loadLibrary();
+			} else libSeq++;
+			d.draw();
+			d.root()?.querySelector("[data-part=\"edit\"]")?.focus();
+		});
+		/** Row element by key (ids come from the server: text comparison, never a built selector). */
+		function rowEl(key) {
+			const root = d.root();
+			if (!root) return null;
+			for (const el of root.querySelectorAll("[data-edit]")) if (el.getAttribute("data-edit") === key) return el;
+			return null;
+		}
+		/** A control of a row (`act` when it is there and enabled, else the row's star). */
+		function actEl(key, act) {
+			const row = rowEl(key);
+			const btn = row?.querySelector(`:scope > .edit-row [data-act="${act}"]`);
+			if (btn && !btn.hasAttribute("disabled")) return btn;
+			return row?.querySelector(":scope > .edit-row [data-act=\"star\"]") ?? null;
+		}
+		function focusAct(key, act) {
+			actEl(key, act)?.focus();
+		}
+		const rowAct = (key, act) => () => actEl(key, act);
+		const parseKey = (key) => {
+			if (!key) return null;
+			if (key === "none") return {
+				kind: "none",
+				id: null
+			};
+			if (key.startsWith("f:")) return {
+				kind: "f",
+				id: key.slice(2)
+			};
+			if (key.startsWith("c:")) return {
+				kind: "c",
+				id: key.slice(2)
+			};
+			return null;
+		};
+		const rowOf = (e) => parseKey(e.target?.closest?.("[data-edit]")?.getAttribute("data-edit") ?? null);
+		/** A new order of the folders under `parent`; on a refusal it goes back only while the bar still shows it. */
+		function reorder(e, parent, ids, origin) {
+			if (!lib) return;
+			const key = `o:${parent ?? ""}`;
+			const seq = orderWrites.begin(key, siblingIds(lib, parent), ids);
+			lib = withOrder(lib, ids);
+			d.draw();
+			d.later((async () => {
+				const res = await write(e, "folders.reorder", { ids });
+				if (!res) return;
+				const now = lib ? siblingIds(lib, parent) : ids;
+				const out = res.ok ? orderWrites.done(key, seq, ids) : orderWrites.failed(key, seq, now);
+				if (out && lib && !sameIds(now, out.value)) lib = withOrder(lib, out.value);
+				if (!res.ok) failed(res);
+				else showNotice(d.t("n_reordered"), changeIdOf(res.data.change_id), "info", origin);
+				d.draw();
+			})());
+		}
+		function stepFolder(e, id, delta, act) {
+			if (!lib || !d.trusted(e)) return;
+			const parent = parentOf(lib, id);
+			const next = stepOrder(siblingIds(lib, parent), id, delta);
+			if (!next) return;
+			reorder(e, parent, next, rowAct(`f:${id}`, act));
+			focusAct(`f:${id}`, act);
+		}
+		function starFolder(e, id) {
+			const f = lib?.folders.find((x) => x.id === id);
+			if (!f || !d.trusted(e)) return;
+			const on = !f.favorite;
+			const key = `f:${id}:favorite`;
+			const current = () => lib?.folders.find((x) => x.id === id)?.favorite === true;
+			const seq = fieldWrites.begin(key, f.favorite, on);
+			lib = withFolder(lib, id, { favorite: on });
+			d.draw();
+			d.later((async () => {
+				const res = await write(e, "folder.update", {
+					folder_id: id,
+					favorite: on
+				});
+				if (!res) return;
+				const out = res.ok ? fieldWrites.done(key, seq, res.data.folder?.favorite ?? on) : fieldWrites.failed(key, seq, current());
+				if (out && lib) lib = withFolder(lib, id, { favorite: out.value === true });
+				if (!res.ok) failed(res);
+				else showNotice(d.t(on ? "n_starred" : "n_unstarred", { name: f.name }), changeIdOf(res.data.change_id), "info", rowAct(`f:${id}`, "star"));
+				d.draw();
+			})());
+		}
+		function moveChannel(e, id, folderId, origin) {
+			const c = lib?.channels.find((x) => x.id === id);
+			if (!c || (c.folder_id ?? null) === folderId) return;
+			openRows.add(folderId ? `f:${folderId}` : "none");
+			channelWrite(e, id, { folder_id: folderId }, movedText(folderId), origin);
+		}
+		const onEditClick = d.guard((e) => {
+			const control = e.target?.closest?.("[data-act]");
+			const row = rowOf(e);
+			if (!control || !row) return;
+			const act = control.getAttribute("data-act");
+			if (act === "open") {
+				const key = row.kind === "none" ? "none" : `${row.kind}:${row.id}`;
+				if (openRows.has(key)) openRows.delete(key);
+				else openRows.add(key);
+				return d.draw();
+			}
+			if (row.kind === "none") return;
+			if (act === "move" && row.kind === "c") {
+				moving = row.id;
+				d.draw();
+				rowEl(`c:${row.id}`)?.querySelector("[data-act=\"move-select\"]")?.focus();
+				return;
+			}
+			if (!d.trusted(e)) return;
+			if (act === "star") {
+				if (row.kind === "f") starFolder(e, row.id);
+				else {
+					const c = lib?.channels.find((x) => x.id === row.id);
+					if (c) channelWrite(e, c.id, { favorite: !c.favorite }, starText(!c.favorite), rowAct(`c:${c.id}`, "star"));
+				}
+			} else if ((act === "up" || act === "down") && row.kind === "f") stepFolder(e, row.id, act === "up" ? -1 : 1, act);
+		});
+		const onEditChange = d.guard((e) => {
+			const select = e.target?.closest?.("[data-act=\"move-select\"]");
+			const row = rowOf(e);
+			if (!select || row?.kind !== "c") return;
+			if (!d.trusted(e)) return d.draw();
+			moving = null;
+			moveChannel(e, row.id, select.value || null, rowAct(`c:${row.id}`, "move"));
+			focusAct(`c:${row.id}`, "move");
+		});
+		const onEditKey = d.guard((e) => {
+			const row = rowOf(e);
+			if (!row) return;
+			if (e.key === "Escape" && moving) {
+				e.preventDefault();
+				const id = moving;
+				moving = null;
+				d.draw();
+				focusAct(`c:${id}`, "move");
+				return;
+			}
+			if (!e.altKey || e.key !== "ArrowUp" && e.key !== "ArrowDown" || row.kind !== "f") return;
+			e.preventDefault();
+			const act = e.target?.closest?.("[data-act]")?.getAttribute("data-act") ?? "star";
+			stepFolder(e, row.id, e.key === "ArrowUp" ? -1 : 1, act);
+		});
+		const onDragStart = d.guard((e) => {
+			const row = rowOf(e);
+			if (!row || row.kind === "none" || !d.trusted(e)) {
+				dragging = null;
+				return;
+			}
+			dragging = {
+				kind: row.kind,
+				id: row.id
+			};
+			try {
+				e.dataTransfer?.setData(DRAG_TYPE, DRAG_VALUE);
+				if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+			} catch {}
+			e.stopPropagation();
+		});
+		/** Where a drop on `e.target` would land, or `null` when it would do nothing. */
+		function dropPlan(e) {
+			const target = rowOf(e);
+			if (!dragging || !target || !lib) return null;
+			if (dragging.kind === "f") {
+				if (target.kind !== "f") return null;
+				const parent = parentOf(lib, dragging.id);
+				if (parentOf(lib, target.id) !== parent) return null;
+				const next = dropOrder(siblingIds(lib, parent), dragging.id, target.id);
+				return next ? {
+					kind: "reorder",
+					parent,
+					ids: next
+				} : null;
+			}
+			let folder;
+			if (target.kind === "f") folder = target.id;
+			else if (target.kind === "none") folder = null;
+			else folder = lib.channels.find((c) => c.id === target.id)?.folder_id ?? null;
+			const c = lib.channels.find((x) => x.id === dragging.id);
+			if (!c || (c.folder_id ?? null) === folder) return null;
+			return {
+				kind: "move",
+				id: c.id,
+				folder
+			};
+		}
+		const onDragOver = d.guard((e) => {
+			if (!dropPlan(e)) return;
+			e.preventDefault();
+			if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+		});
+		const onDrop = d.guard((e) => {
+			const plan = dropPlan(e);
+			const from = dragging;
+			e.preventDefault();
+			dragging = null;
+			if (!plan || !from || !d.trusted(e)) return d.draw();
+			const origin = rowAct(`${from.kind}:${from.id}`, "star");
+			if (plan.kind === "reorder") reorder(e, plan.parent, plan.ids, origin);
+			else moveChannel(e, plan.id, plan.folder, origin);
+		});
+		const onDragEnd = d.guard(() => {
+			if (!dragging) return;
+			dragging = null;
+			d.draw();
+		});
+		function editBody() {
+			if (!editing) return null;
+			return k(EditView, {
+				t: d.t,
+				lang: d.lang(),
+				status: libStatus,
+				tree: lib ? editTree(lib) : null,
+				choices: lib ? libraryChoices(lib) : [],
+				open: openRows,
+				moving,
+				dragging: dragging ? `${dragging.kind}:${dragging.id}` : null,
+				on: {
+					click: onEditClick,
+					change: onEditChange,
+					keydown: onEditKey,
+					dragstart: onDragStart,
+					dragover: onDragOver,
+					drop: onDrop,
+					dragend: onDragEnd
+				}
+			});
+		}
+		return {
+			top() {
+				const card = cardNode();
+				const reserved = Boolean(card) || editing && !isOff(d.conn());
+				return [card, k(NoticeView, {
+					t: d.t,
+					notice,
+					reserved,
+					on: {
+						undo: onUndo,
+						enter: onNoticeEnter,
+						leave: onNoticeLeave
+					}
+				})];
+			},
+			editing: () => editing && !isOff(d.conn()),
+			editBody: () => isOff(d.conn()) ? null : editBody(),
+			onEditToggle,
+			navigate,
+			libraryChanged: () => refreshCard(),
+			visible() {
+				if (staleCard) refreshCard();
+			},
+			stop() {
+				stopped = true;
+				clearNoticeTimer();
+				clearAuthRetry();
+				if (retryTimer) clearTimeout(retryTimer);
+				retryTimer = null;
+			}
+		};
+	}
+	// extension/src/content/sidebar/styles.ts
+	var PALETTE = `
+:host {
+  --g-row-h: 40px; --g-row-end: 12px; --g-radius: 10px; --g-pad-x: 12px; --g-icon: 24px; --g-icon-gap: 24px;
+  --g-font: Roboto, Arial, sans-serif; --g-fs: 14px; --g-lh: 20px; --g-sec-pad: 12px;
+  --g-head-fs: 16px; --g-head-lh: 22px;
+  --text: #0f0f0f;
+  --text2: #606060;
+  --accent: #065fd4;
+  --hover: rgba(0, 0, 0, 0.05);
+  --active: rgba(0, 0, 0, 0.05);
+  --line: rgba(0, 0, 0, 0.1);
+  --g-sep: 1px solid rgba(0, 0, 0, 0.2);
+  --panel-bg: #ffffff;
+  --chip: rgba(0, 0, 0, 0.05);
+  --chip-hover: rgba(0, 0, 0, 0.1);
+  --skeleton: rgba(0, 0, 0, 0.06);
+  --snack-bg: #0f0f0f;
+  --snack-fg: #ffffff;
+  --snack-action: #3ea6ff;
+  --badge-fg: #ffffff;
+  --shadow: 0 4px 32px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  color-scheme: light;
+}
+:host([data-theme='dark']) {
+  --text: #f1f1f1;
+  --text2: #aaaaaa;
+  --accent: #3ea6ff;
+  --hover: rgba(255, 255, 255, 0.1);
+  --active: rgba(255, 255, 255, 0.1);
+  --line: rgba(255, 255, 255, 0.1);
+  --g-sep: 1px solid rgba(255, 255, 255, 0.2);
+  --panel-bg: #212121;
+  --chip: rgba(255, 255, 255, 0.1);
+  --chip-hover: rgba(255, 255, 255, 0.2);
+  --skeleton: rgba(255, 255, 255, 0.08);
+  --snack-bg: #f1f1f1;
+  --snack-fg: #0f0f0f;
+  --snack-action: #065fd4;
+  --badge-fg: #0f0f0f;
+  --shadow: 0 4px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+.mount { font-family: var(--g-font); color: var(--text); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; background: none; border: 0; margin: 0; padding: 0; cursor: pointer; }
+svg { display: block; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+`;
+	/** The bar itself (header, settings, tree): the same rules in the guide section and in the dock. */
+	var BAR_RULES = `
+.section { padding: var(--g-sec-pad); border-bottom: var(--m-sep, var(--g-sep)); }
+/* the header line: only the title may shrink (the ellipsis is the last resort, for a guide narrower than YouTube's
+   240 px); the room left over goes before the total; when the line is short, the Edit label goes first (see the
+   @container block below) */
+.head {
+  display: flex; align-items: center; gap: 8px; margin: 0 var(--g-row-end) 0 0; padding: 6px 12px 4px;
+  font-size: var(--g-head-fs); line-height: var(--g-head-lh); font-weight: 500; color: var(--text);
+  position: relative; container: tube-head / inline-size;
+}
+.head-mark { flex: none; display: inline-flex; }
+.head-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.total { flex: none; margin-left: auto; font-size: 12px; font-weight: 500; color: var(--accent); font-variant-numeric: tabular-nums; }
+.spin {
+  flex: none; width: 12px; height: 12px; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--text2); animation: tube-spin 900ms linear infinite;
+}
+@keyframes tube-spin { to { transform: rotate(360deg); } }
+.note {
+  display: flex; align-items: flex-start; gap: 8px; margin: 0 var(--g-row-end) 4px 0; padding: 4px 12px;
+  font-size: 12px; line-height: 16px; color: var(--text2);
+}
+.note svg { flex: none; width: 16px; height: 16px; }
+.tree { margin: 0; padding: 0; }
+.tree:focus { outline: none; }
+.tree[data-off] { opacity: 0.55; filter: saturate(0); }
+[role='treeitem'] { display: block; outline: none; }
+[role='group'] { display: block; }
+.row {
+  display: flex; align-items: center; height: var(--g-row-h); margin-right: var(--g-row-end);
+  padding: 0 var(--g-pad-x); padding-left: calc(var(--g-pad-x) + var(--indent, 0px));
+  border-radius: var(--g-radius); cursor: pointer; color: var(--text); user-select: none;
+  transition: background-color 140ms ease-out;
+}
+/* subfolders: no icon, the name aligns under the parent folder's name (+12 px per level) */
+.row.sub { padding-left: calc(var(--g-pad-x) + var(--g-icon) + var(--g-icon-gap) + var(--indent, 0px)); }
+.row:hover { background: var(--hover); }
+[role='treeitem']:focus-visible > .row { outline: 2px solid var(--text); outline-offset: -2px; }
+[aria-selected='true'] > .row { background: var(--active); }
+[aria-selected='true'] > .row .label { font-weight: 500; }
+.icon {
+  flex: none; width: var(--g-icon); height: var(--g-icon); margin-right: var(--g-icon-gap);
+  display: flex; align-items: center; justify-content: center; color: var(--text);
+}
+.icon svg { width: var(--g-icon); height: var(--g-icon); }
+.glyph { font-size: 18px; line-height: var(--g-icon); }
+.label {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--g-fs); line-height: var(--g-lh); font-weight: 400;
+}
+.count {
+  flex: none; margin-left: 8px; font-size: 12px; line-height: var(--g-lh); font-weight: 500;
+  color: var(--accent); font-variant-numeric: tabular-nums;
+}
+.tree[data-off] .count { color: var(--text2); }
+.toggle {
+  flex: none; width: 24px; height: 24px; margin: 0 -6px 0 4px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; color: var(--text2);
+}
+.toggle:hover { background: var(--hover); color: var(--text); }
+.toggle svg { width: 16px; height: 16px; transition: transform 160ms ease-out; }
+[aria-expanded='true'] > .row .toggle svg { transform: rotate(90deg); }
+.head { cursor: default; }
+.head-title { font: inherit; color: inherit; text-align: left; border-radius: 6px; }
+button.head-title { cursor: pointer; }
+.section[data-placement='left'] .head { cursor: pointer; }
+.head-chev { flex: none; display: inline-flex; color: var(--text2); }
+.head-chev svg { width: 16px; height: 16px; transform: rotate(90deg); transition: transform 160ms ease-out; }
+.section[data-collapsed] .head-chev svg { transform: none; }
+.gear {
+  flex: none; width: 28px; height: 28px; margin: -4px -6px -4px 0; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; color: var(--text2); cursor: pointer;
+  transition: background-color 140ms ease-out;
+}
+.gear:hover, .gear[aria-expanded='true'] { background: var(--hover); color: var(--text); }
+.gear svg { width: 18px; height: 18px; }
+.head button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.settings {
+  margin: 4px var(--g-row-end) 8px 0; padding: 8px 12px; border-radius: var(--g-radius);
+  background: var(--chip); font-size: 13px; line-height: 18px; color: var(--text);
+}
+.settings-title { margin: 0 0 4px; font-weight: 500; }
+.opts { display: flex; flex-direction: column; }
+.opt { display: flex; align-items: center; gap: 8px; min-height: 28px; cursor: pointer; }
+.opt input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+.opt input:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.opt-check { margin-top: 4px; }
+.settings-note { margin: 6px 0 0; font-size: 12px; line-height: 16px; color: var(--text2); }
+.settings-status { margin: 4px 0 0; min-height: 0; font-size: 12px; line-height: 16px; color: var(--text2); }
+.settings-status:empty { display: none; }
+.top-slot { margin: 0 var(--g-row-end) 0 0; }
+.top-slot > .card { margin-bottom: 8px; }
+.update-note { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--chip); font-size: 12px; line-height: 16px; }
+.update-text { flex: 1; min-width: 0; }
+.update-btn { flex: none; padding: 4px 10px; border: 0; border-radius: 14px; background: var(--accent); color: #ffffff; font: inherit; font-weight: 500; cursor: pointer; }
+.fav-empty svg { flex: none; width: 16px; height: 16px; }
+.fav-text { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.fav-title { font-weight: 500; color: var(--text); }
+.link { margin-top: 4px; padding: 0; color: var(--accent); font-size: 12px; font-weight: 500; cursor: pointer; }
+.link:hover { text-decoration: underline; }
+.link:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 4px; }
+/* actions: Edit button, notice with Undo, the "this channel" card, the edit tree */
+.edit-btn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; height: 24px; margin: -2px 0; padding: 0 10px; border-radius: 12px;
+  font-size: 12px; line-height: 24px; font-weight: 500; color: var(--text2); cursor: pointer;
+  transition: background-color 140ms ease-out;
+}
+.edit-btn svg { display: none; width: 18px; height: 18px; }
+.edit-btn:hover { background: var(--hover); color: var(--text); }
+.edit-btn[aria-pressed='true'] { background: var(--text); color: var(--panel-bg); }
+/* open in the guide: the header line spans the whole section, as YouTube's own section headers do (the room on the
+   right is left only by the entries); the last button's box may reach a few px into the section padding */
+.section[data-placement='left']:not([data-collapsed]) .head { margin-right: 0; padding-right: 0; }
+/* a short header line (always so in the 240 px guide; a dock in a narrow window): the Edit button shows only its
+   icon (its name stays in aria-label) and the buttons sit closer, their boxes overlapping the blank around the
+   chevron; the refresh ring moves onto the wing's free corner. Everything but the title keeps its size. */
+@container tube-head (max-width: 299.98px) {
+  .edit-label { display: none; }
+  .edit-btn svg { display: block; }
+  .edit-btn { width: 24px; padding: 0; border-radius: 50%; margin: -2px 0 -2px -4px; }
+  .head-chev + .edit-btn { margin-left: -8px; }
+  .gear { width: 24px; height: 24px; margin: -2px 0 -2px -8px; }
+  .gear:last-child { margin-right: -4px; }
+  .head-title { margin-right: -6px; }
+  .section:not([data-collapsed]) .head-chev { margin: 0 -6px 0 -8px; }
+  .spin { position: absolute; left: 26px; top: 20px; width: 10px; height: 10px; }
+}
+/* the notice never moves what is below it: its place keeps one height (reserved while the card or the edit tree is
+   shown, none otherwise) and the notice floats in it, over the rows below when it needs more room */
+.notice-slot {
+  position: relative; height: 0;
+}
+.notice-slot[data-reserved] {
+  height: 44px;
+}
+.notice {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 1;
+  display: flex; align-items: center; gap: 8px; padding: 6px 4px 6px 12px; min-height: 36px;
+  border-radius: 8px; background: var(--snack-bg); color: var(--snack-fg); font-size: 13px; line-height: 18px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+.notice[data-empty] { min-height: 0; padding: 0; background: none; box-shadow: none; pointer-events: none; }
+.notice-text { flex: 1; min-width: 0; }
+.notice-undo { flex: none; height: 28px; padding: 0 10px; border-radius: 14px; color: var(--snack-action); font-weight: 500; }
+.notice-undo:hover { background: color-mix(in srgb, var(--snack-fg) 12%, transparent); }
+.notice button:focus-visible { outline: 2px solid var(--snack-fg); outline-offset: -2px; }
+.card {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--g-radius);
+  background: var(--chip); font-size: 13px; line-height: 18px; color: var(--text);
+}
+.card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.card-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 14px; }
+.card-sub, .card-hint { margin: 0; font-size: 12px; line-height: 16px; color: var(--text2); }
+.card-field { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.card-label { font-size: 12px; color: var(--text2); }
+.card-select, .move-select, .new-folder-name {
+  min-width: 0; max-width: 100%; height: 28px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--panel-bg); color: var(--text); font: inherit; font-size: 13px;
+}
+.card-select { flex: 1; }
+.new-folder { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.new-folder-name { flex: 1 1 120px; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 14px;
+  background: var(--chip-hover); font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  transition: background-color 140ms ease-out;
+}
+.chip svg { width: 16px; height: 16px; }
+.chip.primary { align-self: flex-start; background: var(--text); color: var(--panel-bg); }
+.chip[disabled] { opacity: 0.6; cursor: default; }
+.chip[data-done] { color: var(--accent); }
+.card-playlists { display: flex; flex-direction: column; gap: 2px; }
+.pl-item { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px; border-radius: 6px; text-align: left; }
+.pl-item:hover { background: var(--hover); }
+.pl-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-check { color: var(--accent); }
+.icon-btn {
+  flex: none; width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  color: var(--text2); cursor: pointer; transition: background-color 140ms ease-out;
+}
+.icon-btn:hover { background: var(--hover); color: var(--text); }
+.icon-btn[disabled] { opacity: 0.35; cursor: default; background: none; }
+.icon-btn svg { width: 16px; height: 16px; }
+.star[aria-pressed='true'] { color: #f2b400; }
+.star[aria-pressed='true'] svg path { fill: currentColor; }
+.card button:focus-visible, .card select:focus-visible, .card input:focus-visible,
+.edit button:focus-visible, .edit select:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.edit { margin: 0 var(--g-row-end) 0 0; }
+.edit-hint { margin: 0 0 6px; padding: 0 12px; font-size: 12px; line-height: 16px; color: var(--text2); }
+.edit-tree, .edit-sub { list-style: none; margin: 0; padding: 0; }
+.edit-row {
+  display: flex; align-items: center; gap: 4px; min-height: 34px; padding: 0 4px 0 calc(4px + var(--indent, 0px));
+  border-radius: 8px; font-size: var(--g-fs); line-height: var(--g-lh);
+}
+.edit-sub.chans .edit-row { padding-left: calc(4px + var(--indent, 0px)); font-size: 13px; }
+.edit-row:hover { background: var(--hover); }
+.edit-item[draggable='true'] > .edit-row { cursor: grab; }
+.edit-item[data-dragging] > .edit-row { opacity: 0.5; }
+.grip { flex: none; width: 16px; display: flex; color: var(--text2); opacity: 0.6; }
+.grip svg { width: 16px; height: 16px; }
+.edit-icon { flex: none; display: flex; color: var(--text2); }
+.edit-icon svg { width: 18px; height: 18px; }
+.edit-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mini-btn { flex: none; height: 22px; padding: 0 8px; border-radius: 11px; font-size: 12px; color: var(--text2); background: var(--chip); }
+.mini-btn:hover { background: var(--chip-hover); color: var(--text); }
+.count-btn { min-width: 26px; font-variant-numeric: tabular-nums; }
+.move-select { flex: 0 1 140px; height: 24px; font-size: 12px; }
+`;
+	var SECTION_CSS = `${PALETTE}
+:host { all: initial !important; display: block !important; }
+${BAR_RULES}`;
+	/**
+	* Right-hand dock: fixed to the right edge, over the page (it never takes room from YouTube's layout). Collapsed: a thin
+	* tab with the total (`--handle-top` keeps it off the player). Open: the bar in a sheet of `--dock-w`. Hidden in full
+	* screen (`hidden` on the host).
+	*/
+	var DOCK_CSS = `${PALETTE}
+:host { all: initial !important; position: fixed !important; top: 0 !important; right: 0 !important; width: 0 !important; height: 0 !important; z-index: 2185 !important; display: block !important; }
+:host([hidden]) { display: none !important; }
+${BAR_RULES}
+.handle {
+  position: fixed; right: 0; top: var(--handle-top, 50vh); width: 24px; min-height: 72px; padding: 10px 0;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  border-radius: 10px 0 0 10px; background: var(--panel-bg); color: var(--text); box-shadow: var(--shadow);
+  opacity: 0.86; transition: opacity 140ms ease-out, width 140ms ease-out;
+}
+.handle:hover, .handle:focus-visible { opacity: 1; width: 28px; }
+.handle:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.handle svg { width: 18px; height: 18px; }
+.handle-count {
+  min-width: 18px; padding: 0 3px; border-radius: 9px; background: var(--accent); color: var(--badge-fg);
+  font-size: 10px; line-height: 16px; font-weight: 500; text-align: center; font-variant-numeric: tabular-nums;
+}
+.dock-body {
+  position: fixed; top: var(--top, 64px); right: 8px; bottom: 8px; width: var(--dock-w, 360px);
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  background: var(--panel-bg); color: var(--text); border-radius: 12px; box-shadow: var(--shadow);
+  animation: tube-dock-in 160ms ease-out both;
+}
+@keyframes tube-dock-in { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
+.dock-body .section { border-bottom: 0; padding: 8px 0 8px 8px; }
+`;
+	var MINI_CSS = `${PALETTE}
+:host { all: initial !important; display: block !important; }
+.mini {
+  position: relative; display: flex; flex-direction: column; align-items: center; width: 64px;
+  padding: 16px 0 14px; border-radius: 10px; color: var(--text); transition: background-color 140ms ease-out;
+}
+.mini:hover { background: var(--hover); }
+.mini:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.mini[aria-expanded='true'] { background: var(--active); }
+.mini-icon { position: relative; width: 24px; height: 24px; margin-bottom: 6px; }
+.mini-icon svg { width: 24px; height: 24px; }
+.badge {
+  position: absolute; top: -6px; left: 14px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--accent); color: var(--badge-fg); font-size: 10px; line-height: 16px; font-weight: 500;
+  text-align: center; font-variant-numeric: tabular-nums;
+}
+.mini-title { max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 16px; }
+`;
+	var PANEL_CSS = `${PALETTE}
+:host { all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; z-index: 2190 !important; display: block !important; }
+.panel {
+  position: fixed; top: var(--top, 64px); left: var(--left, 248px); bottom: 12px;
+  width: min(400px, calc(100vw - var(--left, 248px) - 16px)); min-width: 280px;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--panel-bg); color: var(--text); border-radius: 12px; box-shadow: var(--shadow);
+  font-family: var(--g-font); animation: tube-in 160ms ease-out both;
+}
+.panel[hidden] { display: none; }
+.panel[data-side='right'] { left: auto; right: var(--right, 376px); width: min(400px, calc(100vw - var(--right, 376px) - 16px)); animation-name: tube-in-right; }
+@keyframes tube-in-right { from { opacity: 0; transform: translateX(6px); } to { opacity: 1; transform: none; } }
+@keyframes tube-in { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
+.p-head { flex: none; display: flex; align-items: center; gap: 4px; padding: 10px 8px 10px 16px; border-bottom: 1px solid var(--line); }
+.p-head.with-back { padding-left: 4px; }
+.p-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.p-title { margin: 0; font-size: 16px; line-height: 22px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none; }
+.p-sub { font-size: 12px; line-height: 16px; color: var(--text2); font-variant-numeric: tabular-nums; }
+.pill {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 16px; border-radius: 18px;
+  background: var(--chip); font-size: 14px; line-height: 36px; font-weight: 500; white-space: nowrap;
+  transition: background-color 140ms ease-out;
+}
+.pill svg { width: 20px; height: 20px; margin-left: -4px; }
+.pill:hover { background: var(--chip-hover); }
+.round { flex: none; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; transition: background-color 140ms ease-out; }
+.round:hover { background: var(--hover); }
+.round svg { width: 24px; height: 24px; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.undo {
+  flex: none; position: relative; overflow: hidden; display: flex; align-items: center; gap: 8px; margin: 8px 12px 0;
+  padding: 0 4px 0 16px; min-height: 40px; border-radius: 8px; background: var(--snack-bg); color: var(--snack-fg);
+  font-size: 14px; line-height: 20px;
+}
+.undo-text { flex: 1; min-width: 0; }
+.undo button { height: 32px; padding: 0 12px; border-radius: 16px; color: var(--snack-action); font-weight: 500; }
+.undo button:hover { background: color-mix(in srgb, var(--snack-fg) 12%, transparent); }
+.undo-progress { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--snack-action); transform-origin: left; animation: tube-shrink var(--undo-ms, 5000ms) linear both; }
+@keyframes tube-shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+.msg { flex: none; margin: 8px 16px 0; font-size: 12px; line-height: 16px; color: var(--text2); }
+.p-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 8px 12px; scrollbar-width: thin; }
+.video {
+  display: flex; gap: 12px; padding: 6px 8px; border-radius: 10px; color: inherit; text-decoration: none;
+  transition: background-color 140ms ease-out;
+}
+.video:hover { background: var(--hover); }
+.thumb { position: relative; flex: none; width: 160px; height: 90px; border-radius: 8px; overflow: hidden; background: var(--skeleton); }
+.thumb img { display: block; width: 100%; height: 100%; object-fit: cover; transition: opacity 180ms ease-out, transform 160ms ease-out; }
+.video:hover .thumb img { transform: scale(1.03); }
+.dur {
+  position: absolute; right: 4px; bottom: 4px; padding: 0 4px; border-radius: 4px; background: rgba(0, 0, 0, 0.6);
+  color: #fff; font-size: 12px; line-height: 18px; font-weight: 500; font-variant-numeric: tabular-nums;
+}
+.meta { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.why { display: flex; align-items: center; gap: 4px; font-size: 12px; line-height: 18px; color: var(--text2); min-width: 0; }
+.why svg { flex: none; width: 14px; height: 14px; }
+.why span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title {
+  margin: 0 0 2px; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word;
+}
+.line { font-size: 12px; line-height: 18px; color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.new-dot { display: inline-block; width: 6px; height: 6px; margin: 0 6px 1px 0; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.seen .thumb img { opacity: 0.78; }
+.seen .title { color: var(--text2); }
+.sk { background: var(--skeleton); border-radius: 4px; position: relative; overflow: hidden; }
+.sk::after {
+  content: ''; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--panel-bg) 55%, transparent), transparent);
+  animation: tube-shine 1.6s ease-in-out infinite;
+}
+@keyframes tube-shine { to { transform: translateX(100%); } }
+.sk-line { height: 14px; margin: 3px 0 6px; }
+.state { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 40px 24px; text-align: center; }
+.state-title { font-size: 14px; line-height: 20px; font-weight: 500; }
+.state-hint { font-size: 12px; line-height: 16px; color: var(--text2); max-width: 260px; }
+.state .pill { margin-top: 8px; }
+.more { display: flex; justify-content: center; padding: 8px 0 4px; }
+.pick {
+  display: flex; align-items: center; width: 100%; height: 40px; padding: 0 12px; padding-left: calc(12px + var(--indent, 0px));
+  border-radius: 10px; text-align: left; transition: background-color 140ms ease-out;
+}
+.pick:hover { background: var(--hover); }
+.pick .icon { flex: none; width: 24px; height: 24px; margin-right: 24px; display: flex; align-items: center; justify-content: center; }
+.pick .icon svg { width: 24px; height: 24px; }
+.pick .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; }
+.pick .count { flex: none; margin-left: 8px; font-size: 12px; font-weight: 500; color: var(--accent); font-variant-numeric: tabular-nums; }
+`;
 	// extension/src/content/sidebar/controller.ts
 	/** Own key in chrome.storage.local: open folders in the tree (`{expanded: string[]}`). */
 	var SIDEBAR_TREE_KEY = STORAGE_KEYS.sidebarTree;
+	/** Own key in chrome.storage.local: the bar's local state (`BarUiState`), shared by every tab of this browser. */
+	var BAR_UI_KEY = STORAGE_KEYS.barUi;
 	var UNDO_MS = 5e3;
 	/** More than this many re-placements in 10 s = a fight with YouTube: the bar gives up (disappears). */
 	var MAX_PLACEMENTS = 40;
+	/** Start stamp of a copy of the bar, written on its hosts. After a reload or update of the extension an older copy
+	*  can linger in the page: its hosts are removed, and a copy that finds a newer stamp turns itself off. */
+	var GEN_ATTR = "data-tube-gen";
+	var HOST_TAGS = new Set([
+		SECTION_TAG,
+		MINI_TAG,
+		PANEL_TAG,
+		DOCK_TAG
+	].map((tag) => tag.toUpperCase()));
+	var lastGen = 0;
+	function nextGen() {
+		const stamp = (performance.timeOrigin || 0) + performance.now();
+		lastGen = Math.max(stamp, lastGen + .001);
+		return lastGen;
+	}
+	/** `ExtState.prefs` when the plugin sends it (an older plugin does not). */
+	function statePrefs(state) {
+		const p = state?.prefs;
+		return p && typeof p === "object" ? normalizePrefs(p) : null;
+	}
+	/** The mount an `ExtState` asks for (what the content runtime uses to attach the module at all). */
+	function barPositionOf(state) {
+		return (statePrefs(state) ?? normalizePrefs(null)).bar_position;
+	}
 	async function startSidebar(ctx, opts = {}) {
 		const doc = opts.doc ?? document;
 		const now = opts.now ?? (() => Date.now());
 		const win = doc.defaultView ?? window;
+		const urlOf = opts.url ?? (() => new URL(win.location.href));
+		const trusted = opts.trusted ?? isTrustedEvent;
+		const gen = nextGen();
 		let dead = false;
-		let data = normalizeState(ctx.state);
+		let raw = normalizeState(ctx.state);
+		let prefs = statePrefs(ctx.state) ?? normalizePrefs(null);
+		let view = favoritesView(raw, prefs.only_favorites);
+		let data = view.data;
 		let tree = buildFolderTree(data.folders);
 		let conn = "unknown";
 		const expanded = /* @__PURE__ */ new Set();
@@ -2982,11 +5994,23 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 		let pendingRead = null;
 		let theme = "light";
 		let placements = [];
+		let mode = null;
+		let ui = {
+			collapsed: false,
+			dock_open: false
+		};
+		let dockOpen = false;
+		let fullscreen = false;
+		let settings = null;
+		let lastPrefsCheck = -Infinity;
 		let section = null;
 		let mini = null;
 		let panel = null;
+		let dock = null;
 		let watcher = null;
 		const cleanups = [];
+		/** listeners and observers of the current mount (dropped when the mount changes) */
+		const mountCleanups = [];
 		const tr = (key, vars) => ctx.t("sidebar", key, vars);
 		function die(e) {
 			if (dead) return;
@@ -3010,6 +6034,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 		};
 		function makeHost(tag, kind, css) {
 			const el = doc.createElement(tag);
+			el.setAttribute(GEN_ATTR, String(gen));
 			el.setAttribute("data-theme", theme);
 			const root = el.attachShadow({ mode: "closed" });
 			opts.inspect?.(kind, root);
@@ -3031,16 +6056,20 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 				mount
 			};
 		}
+		const hosts = () => [
+			section,
+			mini,
+			panel,
+			dock
+		].filter((x) => x !== null);
+		/** where the bar itself is drawn: the guide section or the dock */
+		const barRoot = () => section?.root ?? dock?.root ?? null;
 		/** Follows `html[dark]`; returns whether it changed (the section line is measured again in the new theme). */
 		function setTheme() {
 			const next = doc.documentElement.hasAttribute("dark") ? "dark" : "light";
 			const changed = next !== theme;
 			theme = next;
-			for (const host of [
-				section,
-				mini,
-				panel
-			]) if (host && host.el.getAttribute("data-theme") !== theme) host.el.setAttribute("data-theme", theme);
+			for (const host of hosts()) if (host.el.getAttribute("data-theme") !== theme) host.el.setAttribute("data-theme", theme);
 			return changed;
 		}
 		function remeasure() {
@@ -3057,12 +6086,67 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 			const t = Date.now();
 			placements = placements.filter((x) => t - x < 1e4);
 			placements.push(t);
-			if (placements.length > MAX_PLACEMENTS) throw new Error("guide keeps rebuilding; giving up");
+			if (placements.length > MAX_PLACEMENTS) throw new Error("page keeps rebuilding; giving up");
+		}
+		/**
+		* Hosts of another copy of the bar where ours live (guide sections, mini-guide, page body): an older copy's go away
+		* (an orphan without the takeover puts its host back and gives up after `MAX_PLACEMENTS`; ours does not count
+		* these removals); a newer copy's mean this one is the stale copy, so it turns itself off.
+		*/
+		function evictOthers(parents) {
+			const mine = new Set(hosts().map((x) => x.el));
+			for (const parent of parents) {
+				if (!parent) continue;
+				for (const el of [...parent.children]) {
+					if (!HOST_TAGS.has(el.tagName) || mine.has(el)) continue;
+					if (Number(el.getAttribute("data-tube-gen")) > gen) throw new Error("a newer copy of the bar is on the page");
+					el.remove();
+				}
+			}
+		}
+		/** Removes every host and the listeners of the current mount. */
+		function unmount() {
+			watcher?.dispose();
+			watcher = null;
+			for (const c of mountCleanups.splice(0)) try {
+				c();
+			} catch {}
+			for (const host of hosts()) {
+				try {
+					R(null, host.mount);
+				} catch {}
+				host.el.remove();
+			}
+			section = mini = panel = dock = null;
+			placements = [];
+		}
+		function setMode(next) {
+			if (next === mode) return;
+			if (open) closePanel(false);
+			settings = null;
+			unmount();
+			mode = next;
+			if (mode === "left") watcher = watchGuide(doc, onMutate);
+			else if (mode === "right") {
+				dockOpen = ui.dock_open === true && !isVideoPage(urlOf());
+				startDockWatch();
+			}
+			syncListening();
+			check();
 		}
 		/** Checks the position of the hosts (called by the observers and by navigation). */
 		function check() {
+			if (mode === "left") checkLeft();
+			else if (mode === "right") checkRight();
+		}
+		function checkLeft() {
 			let moved = setTheme();
 			const sections = guideSections(doc);
+			evictOthers([
+				sections,
+				miniItems(doc),
+				doc.body
+			]);
 			if (sections) {
 				if (!section) {
 					section = makeHost(SECTION_TAG, "section", SECTION_CSS);
@@ -3094,18 +6178,111 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 			}
 			watcher?.retarget();
 		}
+		function checkRight() {
+			setTheme();
+			evictOthers([doc.body, doc.documentElement]);
+			if (!dock) dock = makeHost(DOCK_TAG, "dock", DOCK_CSS);
+			const parent = doc.body ?? doc.documentElement;
+			if (dock.el.parentElement !== parent) {
+				parent.append(dock.el);
+				placed();
+			}
+			const fs = isFullscreen(doc);
+			if (fs !== fullscreen) fullscreen = fs;
+			if (fullscreen) dock.el.setAttribute("hidden", "");
+			else if (dock.el.hasAttribute("hidden")) dock.el.removeAttribute("hidden");
+			if (open && (!dockOpen || fullscreen)) closePanel(false);
+			retargetDockWatch();
+			draw();
+		}
+		let dockMo = null;
+		let dockTargets = [];
+		function dockWanted() {
+			const out = [[doc.documentElement, {
+				attributes: true,
+				attributeFilter: ["dark"]
+			}]];
+			if (doc.body) out.push([doc.body, { childList: true }]);
+			const watch = doc.querySelector(YT$1.watch);
+			if (watch) out.push([watch, {
+				attributes: true,
+				attributeFilter: [...YT$1.watchAttrs]
+			}]);
+			return out;
+		}
+		function retargetDockWatch() {
+			if (!dockMo) return;
+			const next = dockWanted();
+			if (next.length === dockTargets.length && next.every(([el], i) => el === dockTargets[i] && el.isConnected)) return;
+			dockMo.disconnect();
+			dockTargets = next.map(([el]) => el);
+			for (const [el, init] of next) dockMo.observe(el, init);
+		}
+		function startDockWatch() {
+			const onChange = guard(() => check());
+			const onResize = guard(() => draw());
+			let scrollTimer = null;
+			const onScroll = guard(() => {
+				if (scrollTimer || dockOpen) return;
+				scrollTimer = setTimeout(guard(() => {
+					scrollTimer = null;
+					draw();
+				}), 100);
+			});
+			dockMo = new MutationObserver(onChange);
+			dockTargets = [];
+			retargetDockWatch();
+			doc.addEventListener("fullscreenchange", onChange);
+			win.addEventListener("resize", onResize);
+			win.addEventListener("scroll", onScroll, { passive: true });
+			mountCleanups.push(() => {
+				dockMo?.disconnect();
+				dockMo = null;
+				dockTargets = [];
+				if (scrollTimer) clearTimeout(scrollTimer);
+				doc.removeEventListener("fullscreenchange", onChange);
+				win.removeEventListener("resize", onResize);
+				win.removeEventListener("scroll", onScroll);
+			});
+		}
 		function scopeCount(scope) {
 			if (!scope) return data.total;
 			if (scope.kind === "tab") return data.tabs.find((t) => t.id === scope.id)?.count ?? 0;
 			return findFolder(tree, scope.id)?.count ?? 0;
 		}
-		function draw() {
-			if (dead) return;
-			const lang = getLanguage();
-			if (section) R(k(SectionView, {
+		/** The actions of the bar: the card of the page's channel, the edit mode and the notice with Undo. */
+		let actions = null;
+		/** A newer extension in Hermes (`ExtState.extension_version`): the notice with Update; never updates by itself. */
+		let shipped = shippedNewer(ctx.state);
+		function shippedNewer(state) {
+			const offered = typeof state?.extension_version === "string" ? state.extension_version : null;
+			return offered && isNewer(offered, runningVersion()) ? offered : null;
+		}
+		function runningVersion() {
+			try {
+				return chrome.runtime.getManifest().version;
+			} catch {
+				return "";
+			}
+		}
+		function onUpdate(e) {
+			if (!trusted(e)) return;
+			ctx.send("update.open", {});
+		}
+		function topSlot() {
+			const rest = actions?.top() ?? null;
+			if (!shipped) return rest;
+			return [k(UpdateNoticeView, {
+				t: tr,
+				version: shipped,
+				onUpdate
+			}), rest];
+		}
+		function barProps(placement, shown, lang) {
+			return {
 				t: tr,
 				lang,
-				data,
+				data: shown,
 				tree,
 				expanded,
 				focusKey: focusKey ?? keys()[0] ?? null,
@@ -3113,40 +6290,113 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 				conn,
 				onClick: onTreeClick,
 				onKeyDown: onTreeKey,
-				onFocusIn: onTreeFocus
-			}), section.mount);
+				onFocusIn: onTreeFocus,
+				placement,
+				collapsed: ui.collapsed,
+				favEmpty: view.empty,
+				prefs,
+				settings,
+				top: topSlot(),
+				editing: actions?.editing() ?? false,
+				editBody: actions?.editBody() ?? null,
+				onEdit: actions && !isOff(conn) ? actions.onEditToggle : void 0,
+				onHead: placement === "left" ? onHead : void 0,
+				onGear,
+				onSetting,
+				onSettingsKey,
+				onSettingsClick,
+				onSettingsPointer,
+				onShowAll,
+				onCloseBar: placement === "right" ? onCloseBar : void 0
+			};
+		}
+		function draw() {
+			if (dead) return;
+			const lang = getLanguage();
+			const shown = withTabLabels(data, (key) => tr(key));
+			const tabName = open?.scope?.kind === "tab" ? shown.tabs.find((tab) => tab.id === open.scope.id)?.name : void 0;
+			const openShown = tabName && open?.scope ? {
+				...open,
+				scope: {
+					...open.scope,
+					name: tabName
+				}
+			} : open;
+			if (section) R(k(SectionView, barProps("left", shown, lang)), section.mount);
 			if (mini) R(k(MiniView, {
 				t: tr,
 				lang,
-				total: data.total,
+				total: shown.total,
 				open: open?.anchor === "mini",
 				conn,
 				onClick: onMiniClick
 			}), mini.mount);
+			const width = dockWidth(win.innerWidth || 1280);
+			if (dock) {
+				const top = mastheadBottom$1(doc);
+				R(k(DockView, {
+					t: tr,
+					lang,
+					open: dockOpen,
+					total: shown.total,
+					conn,
+					handleTop: handleTop({
+						width: win.innerWidth || 1280,
+						height: win.innerHeight || 800
+					}, top, playerBox(doc)),
+					width,
+					top,
+					onHandle: onDockHandle,
+					onKeyDown: onDockKey,
+					bar: barProps("right", shown, lang)
+				}), dock.mount);
+			}
 			if (panel) {
 				const anchorEl = open?.anchor === "mini" ? mini?.el : section?.el;
 				R(k(PanelView, {
 					t: tr,
 					lang,
 					now: now(),
-					open,
-					data,
+					open: openShown,
+					data: shown,
 					tree,
 					left: anchorEl ? guideEdge(anchorEl, open?.anchor ?? "section") : 240,
-					top: mastheadBottom(doc),
+					top: mode === "right" ? mastheadBottom$1(doc) : mastheadBottom(doc),
+					side: mode === "right" ? "right" : "left",
+					right: width + 8,
 					undoMs: UNDO_MS,
 					scopeCount: scopeCount(open?.scope ?? null),
 					on: panelOn
 				}), panel.mount);
 			}
 		}
+		/** Recomputes what the bar shows (only favorites) and keeps the focus on a row that still exists. */
+		function recompute() {
+			view = favoritesView(raw, prefs.only_favorites);
+			data = view.data;
+			tree = buildFolderTree(data.folders);
+			const list = visibleKeys(data.tabs, tree, expanded);
+			if (focusKey && !list.includes(focusKey)) focusKey = null;
+			if (open?.scope && !scopeOf(keyOf(open.scope.kind, open.scope.id))) closePanel(false);
+		}
+		/** A preference value from anywhere (state, a save, a check): the most recent one wins; the mount follows. */
+		function applyPrefs(next) {
+			prefs = newerPrefs(next, prefs);
+			recompute();
+			setMode(prefs.bar_position);
+			draw();
+		}
 		function applyState(state) {
 			if (!state) return;
-			data = normalizeState(state);
-			tree = buildFolderTree(data.folders);
-			const keys = visibleKeys(data.tabs, tree, expanded);
-			if (focusKey && !keys.includes(focusKey)) focusKey = null;
-			draw();
+			raw = normalizeState(state);
+			shipped = shippedNewer(state);
+			const sp = statePrefs(state);
+			if (sp) applyPrefs(sp);
+			else {
+				recompute();
+				draw();
+			}
+			actions?.libraryChanged();
 		}
 		async function refreshConn() {
 			const res = await ctx.send("conn.status", {});
@@ -3157,11 +6407,187 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 				draw();
 			}
 		}
+		/** The tab got focus: a change made in Hermes since the last state read shows up now (spaced out). */
+		function refreshPrefs() {
+			const t = Date.now();
+			if (t - lastPrefsCheck < 5e3) return;
+			lastPrefsCheck = t;
+			later((async () => {
+				const res = await ctx.send("prefs.get", { refresh: true });
+				if (dead || !res?.ok || !res.data) return;
+				applyPrefs(normalizePrefs(res.data));
+			})());
+		}
+		/**
+		* Saves a preference through the background after a real click or key; on success the bar moves/filters at once.
+		* A new place chosen in the bar's own settings keeps them open there, with the focus on the place just chosen (the
+		* bar is drawn anew in the other place, so the focus would otherwise be lost).
+		*/
+		async function savePrefs(e, patch, fromSettings = false) {
+			if (!trusted(e)) {
+				draw();
+				return;
+			}
+			if (settings) settings = {
+				status: "saving",
+				draft: settings.draft
+			};
+			draw();
+			const res = await runAction(ctx, trusted, e, "prefs.set", patch);
+			if (dead) return;
+			if (res?.ok && res.data) {
+				const before = mode;
+				if (settings) settings = { status: "idle" };
+				applyPrefs(normalizePrefs(res.data));
+				if (fromSettings && mode !== before && (mode === "left" || mode === "right")) {
+					settings = { status: "idle" };
+					if (mode === "right") setDockOpen(true, { focus: false });
+					draw();
+					barRoot()?.querySelector(`input[name="tube-bar-position"][value="${mode}"]`)?.focus();
+				}
+			} else {
+				if (settings) settings = {
+					status: "error",
+					draft: settings.draft,
+					error: res && !res.ok ? res.error : null
+				};
+				draw();
+				if (fromSettings) barRoot()?.querySelector("input[name=\"tube-bar-position\"]:checked")?.focus();
+			}
+		}
+		function saveUi() {
+			return chrome.storage.local.set({ [BAR_UI_KEY]: { ...ui } });
+		}
+		function setCollapsed(on, persist) {
+			if (ui.collapsed === on) return;
+			ui = {
+				...ui,
+				collapsed: on
+			};
+			if (on) {
+				settings = null;
+				if (open?.anchor === "section") closePanel(false);
+			}
+			draw();
+			if (persist) later(saveUi());
+		}
+		function dockHasFocus() {
+			return Boolean(dock && dock.root.activeElement);
+		}
+		function setDockOpen(on, opts2 = {}) {
+			if (dockOpen === on) return;
+			dockOpen = on;
+			if (!on) {
+				settings = null;
+				if (open) closePanel(false);
+			}
+			if (opts2.persist !== false) {
+				ui = {
+					...ui,
+					dock_open: on
+				};
+				later(saveUi());
+			}
+			draw();
+			syncListening();
+			if (opts2.focus === false) return;
+			if (on) {
+				const k = focusKey ?? keys()[0];
+				if (k) focusRow(k);
+			} else dock?.root.querySelector("[data-part=\"handle\"]")?.focus();
+		}
+		/** Keyboard shortcut (message from the service worker). */
+		function toggleBar() {
+			if (mode === "left") setCollapsed(!ui.collapsed, true);
+			else if (mode === "right" && !fullscreen) setDockOpen(!dockOpen, { focus: !dockOpen || dockHasFocus() });
+		}
+		const onHead = guard((e) => {
+			if (e.target?.closest?.("[data-part=\"gear\"], [data-part=\"close-bar\"], [data-part=\"edit\"]")) return;
+			setCollapsed(!ui.collapsed, true);
+		});
+		const onGear = guard(() => {
+			settings = settings ? null : { status: "idle" };
+			draw();
+		});
+		function closeSettings() {
+			settings = null;
+			draw();
+			barRoot()?.querySelector("[data-part=\"gear\"]")?.focus();
+		}
+		/** The last key in the settings was an arrow key: the click that follows is the browser moving the radio choice. */
+		let arrowPick = false;
+		const onSettingsKey = guard((e) => {
+			if (!settings) return;
+			arrowPick = e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight";
+			if (e.key === "Escape") {
+				e.preventDefault();
+				closeSettings();
+				return;
+			}
+			const input = e.target;
+			if (e.key === "Enter" && settings.draft && input?.type === "radio" && settings.status !== "saving") {
+				e.preventDefault();
+				const draft = settings.draft;
+				later(savePrefs(e, { bar_position: draft }, true));
+			}
+		});
+		const onSettingsPointer = guard(() => {
+			arrowPick = false;
+		});
+		/**
+		* The settings save on `change`, which the browser fires after the click on a radio or checkbox (mouse, Space or the
+		* arrow keys). Whether the person made it is told by that click: it is remembered here, and `change` needs it.
+		* The arrow keys move the radio choice one place at a time and each step is such a click: a step only picks (the
+		* bar would otherwise move, or hide, at every key), and Enter applies what was picked.
+		*/
+		let armed = null;
+		const onSettingsClick = guard((e) => {
+			armed = e.target && trusted(e) ? {
+				target: e.target,
+				click: e,
+				arrow: arrowPick
+			} : null;
+		});
+		const onSetting = guard((e) => {
+			const input = e.currentTarget;
+			const click = armed?.target === input ? armed.click : null;
+			const arrow = armed?.arrow === true;
+			armed = null;
+			if (!input || !click) {
+				draw();
+				return;
+			}
+			let patch;
+			if (input.type === "radio") {
+				if (!isBarPosition(input.value)) return;
+				if (arrow) {
+					settings = {
+						status: settings?.status === "saving" ? "saving" : "idle",
+						draft: input.value === prefs.bar_position ? void 0 : input.value
+					};
+					draw();
+					input.focus();
+					return;
+				}
+				patch = { bar_position: input.value };
+			} else patch = { only_favorites: input.checked };
+			later(savePrefs(click, patch, true));
+		});
+		const onShowAll = guard((e) => later(savePrefs(e, { only_favorites: false })));
+		const onDockHandle = guard(() => setDockOpen(true));
+		const onCloseBar = guard(() => setDockOpen(false));
+		const onDockKey = guard((e) => {
+			if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
+			e.preventDefault();
+			if (settings) closeSettings();
+			else setDockOpen(false);
+		});
 		const keys = () => visibleKeys(data.tabs, tree, expanded);
 		/** Row by key (ids come from the server: text comparison, never a built selector). */
 		function rowEl(key) {
-			if (!section) return null;
-			for (const el of section.root.querySelectorAll("[data-key]")) if (el.getAttribute("data-key") === key) return el;
+			const root = barRoot();
+			if (!root) return null;
+			for (const el of root.querySelectorAll("[data-key]")) if (el.getAttribute("data-key") === key) return el;
 			return null;
 		}
 		function focusRow(key) {
@@ -3298,7 +6724,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 			open = state;
 			openKey = key;
 			draw();
-			if (!listening) listen(true);
+			syncListening();
 		}
 		function toggleScope(key, anchor) {
 			if (open && openKey === key && open.anchor === anchor && open.view === "feed") {
@@ -3381,7 +6807,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 			openKey = null;
 			seq++;
 			draw();
-			if (listening) listen(false);
+			syncListening();
 			target?.focus();
 		}
 		function scopeBody(scope) {
@@ -3470,8 +6896,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 				panel?.root.querySelector("[data-part=\"heading\"]")?.focus();
 				later(load(false));
 			}),
-			mark: guard(() => {
-				if (!open?.scope || open.read !== "idle") return;
+			mark: guard((e) => {
+				if (!trusted(e) || !open?.scope || open.read !== "idle") return;
 				const scope = open.scope;
 				const timer = setTimeout(guard(() => {
 					if (pendingRead?.timer !== timer) return;
@@ -3525,23 +6951,24 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 		let listening = false;
 		const pathHasOurs = (e) => {
 			const path = e.composedPath();
-			return [
-				section?.el,
-				mini?.el,
-				panel?.el
-			].some((el) => el && path.includes(el));
+			return hosts().some((host) => path.includes(host.el));
 		};
 		const onPointerDown = guard((e) => {
-			if (!open || pathHasOurs(e)) return;
-			const anchor = anchorEl();
-			closePanel(false);
-			setTimeout(guard(() => {
-				const active = doc.activeElement;
-				if (!active || active === doc.body || active === doc.documentElement) anchor?.focus({ preventScroll: true });
-			}), 0);
+			if (pathHasOurs(e)) return;
+			if (open) {
+				const anchor = anchorEl();
+				closePanel(false);
+				setTimeout(guard(() => {
+					const active = doc.activeElement;
+					if (!active || active === doc.body || active === doc.documentElement) anchor?.focus({ preventScroll: true });
+				}), 0);
+			}
+			if (mode === "right" && dockOpen) setDockOpen(false, { focus: false });
 		});
 		const onDocKey = guard((e) => {
-			if (open && e.key === "Escape" && !pathHasOurs(e)) closePanel(true);
+			if (e.key !== "Escape" || pathHasOurs(e)) return;
+			if (open) closePanel(true);
+			else if (mode === "right" && dockOpen) setDockOpen(false, { focus: false });
 		});
 		const onResize = guard(() => draw());
 		function listen(on) {
@@ -3551,6 +6978,11 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 			doc[fn]("mousedown", onPointerDown, true);
 			doc[fn]("keydown", onDocKey, true);
 			win[fn]("resize", onResize);
+		}
+		/** The document listeners live only while something of ours floats over the page (pane or open dock). */
+		function syncListening() {
+			const want = Boolean(open) || mode === "right" && dockOpen;
+			if (want !== listening) listen(want);
 		}
 		function teardown(sendPending) {
 			if (dead) return;
@@ -3563,27 +6995,23 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 			if (pendingRead) clearTimeout(pendingRead.timer);
 			pendingRead = null;
 			dead = true;
+			actions?.stop();
 			if (listening) try {
 				listen(false);
 			} catch {}
-			watcher?.dispose();
 			for (const c of cleanups.splice(0)) try {
 				c();
 			} catch {}
-			for (const host of [
-				section,
-				mini,
-				panel
-			]) {
-				if (!host) continue;
-				try {
-					R(null, host.mount);
-				} catch {}
-				host.el.remove();
-			}
-			section = mini = panel = null;
+			unmount();
 		}
-		const onNavigate = guard(() => check());
+		const onNavigate = guard(() => {
+			if (mode === "right" && dockOpen && isVideoPage(urlOf())) setDockOpen(false, {
+				focus: false,
+				persist: false
+			});
+			check();
+			actions?.navigate();
+		});
 		let lastBoot = 0;
 		let bootTimer = null;
 		const onMutate = guard(() => {
@@ -3612,29 +7040,68 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 					draw();
 				}
 			}
+			if (BAR_UI_KEY in changes) setCollapsed(normalizeBarUi(changes[BAR_UI_KEY].newValue).collapsed, false);
 		});
 		const onVisible = guard(() => {
-			if (doc.visibilityState === "visible") later(refreshConn());
+			if (doc.visibilityState !== "visible") return;
+			later(refreshConn());
+			refreshPrefs();
+			actions?.visible();
 		});
+		const onFocus = guard(() => refreshPrefs());
 		const onPageHide = guard(() => flushRead());
+		/** Keyboard shortcut: only from this extension's service worker (not another extension, not a content script). */
+		const onMessage = (msg, sender) => {
+			if (msg?.type !== "bar.toggle") return false;
+			if (!sender || sender.id !== chrome.runtime.id || sender.tab) return false;
+			guard(toggleBar)();
+			return false;
+		};
 		try {
-			const saved = ((await chrome.storage.local.get(SIDEBAR_TREE_KEY))?.[SIDEBAR_TREE_KEY])?.expanded;
+			const got = await chrome.storage.local.get([SIDEBAR_TREE_KEY, BAR_UI_KEY]);
+			const saved = (got?.[SIDEBAR_TREE_KEY])?.expanded;
 			if (Array.isArray(saved)) {
 				for (const id of saved) if (typeof id === "string") expanded.add(id);
 			}
+			ui = normalizeBarUi(got?.[BAR_UI_KEY]);
 		} catch {}
+		actions = createLibraryUi({
+			send: ctx.send,
+			trusted,
+			t: tr,
+			lang: getLanguage,
+			url: urlOf,
+			doc,
+			conn: () => conn,
+			folders: () => raw.folders,
+			root: barRoot,
+			draw: () => draw(),
+			guard,
+			later,
+			closePanel: () => {
+				if (open) closePanel(false);
+			},
+			refreshConn: () => later(refreshConn()),
+			noticeMs: opts.noticeMs,
+			cardRetryMs: opts.cardRetryMs
+		});
 		try {
 			cleanups.push(ctx.onState(guard((s) => applyState(s))));
+			cleanups.push(onLanguageChange(guard(() => draw())));
 			doc.addEventListener("yt-navigate-finish", onNavigate);
 			cleanups.push(() => doc.removeEventListener("yt-navigate-finish", onNavigate));
 			doc.addEventListener("visibilitychange", onVisible);
 			cleanups.push(() => doc.removeEventListener("visibilitychange", onVisible));
+			win.addEventListener("focus", onFocus);
+			cleanups.push(() => win.removeEventListener("focus", onFocus));
 			win.addEventListener("pagehide", onPageHide);
 			cleanups.push(() => win.removeEventListener("pagehide", onPageHide));
 			chrome.storage.onChanged.addListener(onStorage);
 			cleanups.push(() => chrome.storage.onChanged.removeListener(onStorage));
-			watcher = watchGuide(doc, onMutate);
-			check();
+			chrome.runtime.onMessage.addListener(onMessage);
+			cleanups.push(() => chrome.runtime.onMessage.removeListener(onMessage));
+			setMode(prefs.bar_position);
+			actions.navigate();
 			later(refreshConn());
 		} catch (e) {
 			die(e);
@@ -3644,22 +7111,35 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 		} };
 	}
 	// extension/src/content/sidebar/index.ts
-	var MODULE$4 = "content/sidebar";
-	var ROUTES$4 = [
+	var MODULE$2 = "content/sidebar";
+	var ROUTES$2 = [
 		"GET /ext/state",
 		"GET /ext/feed",
-		"POST /ext/read"
+		"POST /ext/read",
+		"GET /ext/prefs",
+		"PATCH /ext/prefs",
+		"GET /ext/library",
+		"GET /ext/channels/{id}",
+		"PATCH /ext/channels/{id}",
+		"POST /ext/channels/follow",
+		"POST /ext/folders",
+		"PATCH /ext/folders/{id}",
+		"POST /ext/folders/reorder",
+		"POST /ext/changes/{id}/undo",
+		"GET /ext/playlists",
+		"POST /ext/playlists/{id}/items",
+		"POST /ext/videos/state"
 	];
-	var REAL_ROUTES$4 = ROUTES$4;
+	var REAL_ROUTES$2 = ROUTES$2;
 	function createSidebarModule(opts = {}) {
 		let ctl = null;
 		let gen = 0;
 		return {
-			MODULE: MODULE$4,
-			ROUTES: ROUTES$4,
-			REAL_ROUTES: REAL_ROUTES$4,
+			MODULE: MODULE$2,
+			ROUTES: ROUTES$2,
+			REAL_ROUTES: REAL_ROUTES$2,
 			COMMANDS: [],
-			matches: (url, state) => state !== null && !url.pathname.startsWith("/embed/"),
+			matches: (url, state) => state !== null && !url.pathname.startsWith("/embed/") && barPositionOf(state) !== "off",
 			async start(ctx) {
 				const mine = ++gen;
 				ctl?.stop();
@@ -3680,246 +7160,6 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 		};
 	}
 	var sidebar = createSidebarModule();
-	var thumbs = {
-		MODULE: "content/thumbs",
-		ROUTES: ["GET /ext/state"],
-		REAL_ROUTES: [],
-		COMMANDS: [],
-		matches: (_url, state) => state?.extras_honest_thumbnails === true,
-		start() {},
-		stop() {}
-	};
-	// extension/src/content/tracker.ts
-	var MODULE$2 = "content/tracker";
-	var ROUTES$2 = ["POST /ext/sync/watch"];
-	var REAL_ROUTES$2 = ["POST /ext/sync/watch"];
-	/** slack on the accepted advance: delta ≤ wall × speed × 1.25 + 1 s */
-	var SLACK_FACTOR = 1.25;
-	var SLACK_S = 1;
-	var VIDEO_ID = /^[\w-]{11}$/;
-	var CHANNEL_ID$2 = /^UC[\w-]{22}$/;
-	/** Pure rule: takes player samples, returns the `WatchEvent` when it passes the threshold (once per video). */
-	var WatchCounter = class {
-		videoId = null;
-		watched = 0;
-		lastPos = null;
-		lastAt = 0;
-		sent = /* @__PURE__ */ new Set();
-		/** seconds of real playback of the current video */
-		watchedSeconds() {
-			return this.watched;
-		}
-		/** resets the baseline (seek, ad, long pause): the next sample only fixes the position */
-		resetBase() {
-			this.lastPos = null;
-		}
-		sample(s) {
-			if (!s.videoId || !VIDEO_ID.test(s.videoId)) {
-				this.lastPos = null;
-				return null;
-			}
-			if (s.videoId !== this.videoId) {
-				this.videoId = s.videoId;
-				this.watched = 0;
-				this.lastPos = null;
-			}
-			if (s.ad || !Number.isFinite(s.currentTime)) {
-				this.lastPos = null;
-				return null;
-			}
-			if (this.lastPos !== null && !s.paused) {
-				const delta = s.currentTime - this.lastPos;
-				const wall = Math.max(0, (s.at - this.lastAt) / 1e3);
-				const rate = Number.isFinite(s.rate) && s.rate > 0 ? s.rate : 1;
-				if (delta > 0 && delta <= wall * rate * SLACK_FACTOR + SLACK_S) this.watched += delta;
-			}
-			this.lastPos = s.currentTime;
-			this.lastAt = s.at;
-			if (this.sent.has(s.videoId)) return null;
-			if (!(Number.isFinite(s.duration) && s.duration > 0 && this.watched / s.duration > .6) && !(this.watched > 240)) return null;
-			this.sent.add(s.videoId);
-			const ev = {
-				video_id: s.videoId,
-				watched_at: Math.floor(s.at / 1e3)
-			};
-			ev.channel_id = s.channelId && CHANNEL_ID$2.test(s.channelId) ? s.channelId : null;
-			return ev;
-		}
-	};
-	var PLAYER = "#movie_player";
-	/** retry delivering to the background: 2 s, 4 s, … up to 60 s */
-	var RETRY_MIN_MS = 2e3;
-	var RETRY_MAX_MS = 6e4;
-	var AD_CLASSES = ["ad-showing", "ad-interrupting"];
-	function videoIdOf(url) {
-		if (url.pathname !== "/watch") return null;
-		const v = url.searchParams.get("v");
-		return v && VIDEO_ID.test(v) ? v : null;
-	}
-	/** Cuts out the JSON object starting at `start`, respecting strings and escapes. */
-	function sliceJsonObject$1(text, start) {
-		if (text[start] !== "{") return null;
-		let depth = 0;
-		let inStr = false;
-		for (let i = start; i < text.length; i++) {
-			const c = text[i];
-			if (inStr) {
-				if (c === "\\") i++;
-				else if (c === "\"") inStr = false;
-				continue;
-			}
-			if (c === "\"") inStr = true;
-			else if (c === "{") depth++;
-			else if (c === "}") {
-				depth--;
-				if (depth === 0) return text.slice(start, i + 1);
-			}
-		}
-		return null;
-	}
-	var DETAILS_MARKER = "\"videoDetails\":";
-	/**
-	* Owner id from the inline player response (`ytInitialPlayerResponse.videoDetails`) of the page as it was loaded, only
-	* when that object describes `videoId`. After a SPA switch the inline script still describes the first video: no id.
-	*/
-	function inlineOwnerOf(doc, videoId) {
-		for (const s of Array.from(doc.querySelectorAll("script:not([src])"))) {
-			const text = s.textContent ?? "";
-			const idx = text.indexOf(DETAILS_MARKER);
-			if (idx === -1) continue;
-			const json = sliceJsonObject$1(text, idx + 15);
-			if (!json) continue;
-			try {
-				const d = JSON.parse(json);
-				if (d.videoId !== videoId) return null;
-				return typeof d.channelId === "string" && CHANNEL_ID$2.test(d.channelId) ? d.channelId : null;
-			} catch {
-				return null;
-			}
-		}
-		return null;
-	}
-	/**
-	* Owner of the video, only if the page already shows the current video (in the SPA the old DOM lingers for a while).
-	* The signed-in page links the owner as `/@handle` (no id): then the inline player response, if it is this video's.
-	* `cache` keeps the inline answer per video (the inline scripts never change after load; samples arrive ~4×/s).
-	*/
-	function channelIdFor(doc, videoId, cache) {
-		const flexy = doc.querySelector("ytd-watch-flexy");
-		const shown = flexy?.getAttribute("video-id");
-		if (shown && shown !== videoId) return null;
-		const root = flexy ?? doc;
-		for (const a of Array.from(root.querySelectorAll("ytd-video-owner-renderer a[href*=\"/channel/UC\"]"))) {
-			const m = /\/channel\/(UC[\w-]{22})/.exec(a.getAttribute("href") ?? "");
-			if (m) return m[1];
-		}
-		if (!cache.has(videoId)) cache.set(videoId, inlineOwnerOf(doc, videoId));
-		return cache.get(videoId) ?? null;
-	}
-	function createTracker(opts = {}) {
-		const doc = opts.doc ?? document;
-		const urlOf = opts.url ?? (() => new URL(doc.defaultView?.location.href ?? location.href));
-		const now = opts.now ?? (() => Date.now());
-		const send = opts.send ?? ((type, ev) => sendRequest(type, ev));
-		const counter = opts.counter ?? new WatchCounter();
-		const pending = [];
-		const owners = /* @__PURE__ */ new Map();
-		let delivering = false;
-		let on = false;
-		let retryTimer = null;
-		let backoff = RETRY_MIN_MS;
-		/** delivers to the background; failed → retries on the next sample **or** by timer (the video may have ended) */
-		async function deliver() {
-			if (delivering || pending.length === 0) return;
-			delivering = true;
-			let failed = false;
-			try {
-				while (pending.length > 0) {
-					const res = await send("sync.watch", pending[0]);
-					if (!res.ok) {
-						if (res.error.code === "invalid") pending.shift();
-						else failed = true;
-						break;
-					}
-					pending.shift();
-				}
-			} catch {
-				failed = true;
-			} finally {
-				delivering = false;
-			}
-			if (failed && !retryTimer) {
-				retryTimer = setTimeout(() => {
-					retryTimer = null;
-					deliver();
-				}, backoff);
-				backoff = Math.min(backoff * 2, RETRY_MAX_MS);
-			} else if (!failed) backoff = RETRY_MIN_MS;
-		}
-		const onSample = (e) => {
-			const video = e.target;
-			if (!(video instanceof HTMLMediaElement)) return;
-			const player = video.closest(PLAYER);
-			if (!player) return;
-			const videoId = videoIdOf(urlOf());
-			const ad = AD_CLASSES.some((c) => player.classList.contains(c));
-			const ev = counter.sample({
-				videoId,
-				currentTime: video.currentTime,
-				duration: video.duration,
-				paused: video.paused,
-				ad,
-				rate: video.playbackRate,
-				at: now(),
-				channelId: videoId ? channelIdFor(doc, videoId, owners) : null
-			});
-			if (ev) pending.push(ev);
-			deliver();
-		};
-		const onJump = (e) => {
-			if (e.target instanceof HTMLMediaElement && e.target.closest(PLAYER)) counter.resetBase();
-		};
-		return {
-			counter,
-			start() {
-				if (on) return;
-				on = true;
-				doc.addEventListener("timeupdate", onSample, true);
-				doc.addEventListener("seeking", onJump, true);
-				doc.addEventListener("emptied", onJump, true);
-			},
-			stop() {
-				if (!on) return;
-				on = false;
-				doc.removeEventListener("timeupdate", onSample, true);
-				doc.removeEventListener("seeking", onJump, true);
-				doc.removeEventListener("emptied", onJump, true);
-				counter.resetBase();
-			}
-		};
-	}
-	/** one per page: the runtime calls stop/start on every navigation; videos already sent are remembered */
-	var sessionCounter = new WatchCounter();
-	var active = null;
-	var tracker = {
-		MODULE: MODULE$2,
-		ROUTES: ROUTES$2,
-		REAL_ROUTES: REAL_ROUTES$2,
-		COMMANDS: [],
-		matches: (url) => url.pathname === "/watch",
-		start(ctx) {
-			active?.stop();
-			active = createTracker({
-				counter: sessionCounter,
-				send: (type, ev) => ctx.send(type, ev)
-			});
-			active.start();
-		},
-		stop() {
-			active?.stop();
-			active = null;
-		}
-	};
 	// extension/src/lib/queue-release.ts
 	var QUEUE_WAITING_KEY = "queue_waiting";
 	var QUEUE_RELEASE_KEY = "queue_release";
@@ -3928,6 +7168,28 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 		return (globalThis.chrome?.storage)?.session ?? null;
 	}
 	var idList = (v) => Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === "string" && x.length > 0 && x.length <= 200))].slice(0, 400) : [];
+	var ACTIONS$1 = ["unsubscribe", "resubscribe"];
+	var text = (v) => typeof v === "string" && v.length > 0 && v.length <= 200;
+	/** Same id, same channel, same action: what the executor got is what the person released. */
+	var sameItem = (a, b) => a.id === b.id && a.channel_id === b.channel_id && a.action === b.action;
+	/** Released entries still valid at `now` (known fields only; expired, future or malformed ones dropped). */
+	function liveItems(v, now) {
+		const out = /* @__PURE__ */ new Map();
+		for (const raw of Array.isArray(v) ? v : []) {
+			const r = raw;
+			if (!r || typeof r !== "object" || !text(r.id) || !text(r.channel_id)) continue;
+			if (!ACTIONS$1.includes(r.action)) continue;
+			const at = Number(r.at);
+			if (!Number.isFinite(at) || now - at > 72e5 || at - now > 6e4 || out.has(r.id)) continue;
+			out.set(r.id, {
+				id: r.id,
+				channel_id: r.channel_id,
+				action: r.action,
+				at
+			});
+		}
+		return [...out.values()].slice(-400);
+	}
 	async function read(key) {
 		const s = area();
 		if (!s) return null;
@@ -3942,36 +7204,30 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 	}
 	/** Current release; `null` when absent, empty or expired. */
 	async function readRelease(now = Date.now()) {
-		const r = await read(QUEUE_RELEASE_KEY);
-		if (!r) return null;
-		const at = Number(r.at);
-		const ids = idList(r.ids);
-		if (!Number.isFinite(at) || now - at > 72e5 || at - now > 6e4 || ids.length === 0) return null;
-		return {
-			ids,
-			at
-		};
+		const items = liveItems((await read(QUEUE_RELEASE_KEY))?.items, now);
+		return items.length ? { items } : null;
 	}
-	/** The executor took this id: it is never released again by the same click. */
+	/** The executor took (or skipped) this id: the same click never releases it again. */
 	async function consumeRelease(id) {
 		const s = area();
 		if (!s) return;
 		const r = await read(QUEUE_RELEASE_KEY);
 		if (!r) return;
-		const ids = idList(r.ids).filter((x) => x !== id);
-		if (ids.length) await s.set({ [QUEUE_RELEASE_KEY]: {
-			ids,
-			at: r.at
-		} });
+		const items = liveItems(r.items, Date.now()).filter((x) => x.id !== id);
+		if (items.length) await s.set({ [QUEUE_RELEASE_KEY]: { items } });
 		else await s.remove(QUEUE_RELEASE_KEY);
 	}
 	async function readSnooze() {
 		return idList((await read(QUEUE_SNOOZE_KEY))?.ids);
 	}
-	/** Items that still need a click (not released, not snoozed). */
+	/** Items that still need a click (not released as they are now, not snoozed). */
 	function unreleased(w, release, snoozed = []) {
-		const skip = /* @__PURE__ */ new Set([...release?.ids ?? [], ...snoozed]);
-		return (w?.items ?? []).filter((i) => !skip.has(i.id));
+		const released = new Map((release?.items ?? []).map((i) => [i.id, i]));
+		const skip = new Set(snoozed);
+		return (w?.items ?? []).filter((i) => {
+			const r = released.get(i.id);
+			return !skip.has(i.id) && !(r && sameItem(r, i));
+		});
 	}
 	// extension/src/background/queue.ts
 	var MODULE$1 = "background/queue";
@@ -4349,15 +7605,21 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 				const tabId = typeof run.tab_id === "number" ? run.tab_id : null;
 				const originId = typeof run.origin_tab_id === "number" ? run.origin_tab_id : null;
 				if (tabId !== null) await closeAndRestore(tabId, originId, false);
-				const ctl = await readCtl();
-				await writeProgress({
+				const state = await readCtl() ? "stopped" : run.hold_until && run.hold_until > ctx.now() ? "paused" : "idle";
+				const interrupted = run.state === "running" || Boolean(cur) || tabId !== null;
+				const next = {
 					...emptyProgress(ctx.now()),
 					...run,
-					state: ctl ? "stopped" : run.hold_until && run.hold_until > ctx.now() ? "paused" : "idle",
+					state,
 					current: null,
-					tab_id: null,
+					tab_id: null
+				};
+				const same = Object.keys(next).every((k) => k in run) && run.state === state && !run.current && run.tab_id == null;
+				if (interrupted) await writeProgress({
+					...next,
 					updated_at: ctx.now()
 				});
+				else if (!same) await writeProgress(next);
 				if (cur) await flushReports(ctx);
 			} catch (e) {
 				console.warn("[tube] queue: recovery failed", errorMessage(e));
@@ -4407,7 +7669,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 			}
 		}
 		async function runRound(ctx, state, release) {
-			const released = new Set(release.ids);
+			const released = new Map(release.items.map((i) => [i.id, i]));
 			const conn = await ctx.client.status();
 			if (conn.state === "unpaired" || conn.state === "unauthorized") return;
 			const prev = await readProgress();
@@ -4471,7 +7733,14 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--text); outline-
 						if (!known.reported && known.status !== "skipped") await flushReports(ctx);
 						break;
 					}
-					if (!released.has(item.id)) break;
+					const seen = released.get(item.id);
+					if (!seen) break;
+					if (!sameItem(seen, item)) {
+						console.warn("[tube] queue: released item changed on the server, skipped", item.id);
+						released.delete(item.id);
+						await consumeRelease(item.id);
+						break;
+					}
 					if (executedThisRound > 0) {
 						await sleep(PAUSE_MIN_MS + Math.floor(Math.min(Math.max(random(), 0), .999999) * 3001));
 						if (await stopRequested()) {
@@ -5036,11 +8305,11 @@ button:disabled { cursor: default; opacity: 0.6; }
 @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
 `;
 	/** Notice "unsubscribing 2 of 5 · <channel> · Stop". Text only via `textContent` (the channel title is not HTML). */
-	function showQueueOverlay(doc, req, onStop) {
+	function showQueueOverlay(doc, req, onStop, trusted = isTrustedEvent) {
 		const view = doc.defaultView ?? window;
 		for (const old of Array.from(doc.querySelectorAll(QUEUE_OVERLAY_TAG))) old.remove();
 		const host = doc.createElement(QUEUE_OVERLAY_TAG);
-		const root = host.attachShadow({ mode: "open" });
+		const root = attachClosedShadow(host);
 		const style = doc.createElement("style");
 		style.textContent = CSS;
 		const card = doc.createElement("div");
@@ -5090,12 +8359,14 @@ button:disabled { cursor: default; opacity: 0.6; }
 			}
 		};
 		const onKey = (e) => {
-			if (e.key !== "Escape" || removed) return;
+			if (e.key !== "Escape" || removed || !trusted(e)) return;
 			e.preventDefault();
 			e.stopPropagation();
 			stop();
 		};
-		button.addEventListener("click", stop);
+		button.addEventListener("click", (e) => {
+			if (trusted(e)) stop();
+		});
 		view.addEventListener("keydown", onKey, true);
 		(doc.body ?? doc.documentElement).append(host);
 		return {
@@ -5129,7 +8400,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 		const overlay = opts.overlay === false ? null : showQueueOverlay(doc, req, () => {
 			ctrl.abort();
 			requestQueueStop("overlay").catch(() => void 0);
-		});
+		}, opts.trusted);
 		const channel = typeof req.channel_title === "string" && req.channel_title || expected;
 		let result;
 		try {
@@ -5206,8 +8477,6 @@ button:disabled { cursor: default; opacity: 0.6; }
 	// extension/src/content/bootstrap.ts
 	startContent({ modules: [
 		sidebar,
-		thumbs,
-		home,
 		scraper,
 		tracker,
 		{
@@ -5219,7 +8488,6 @@ button:disabled { cursor: default; opacity: 0.6; }
 			matches: () => false,
 			start() {},
 			commands: { "queue.execute": (payload) => executeQueueItem(payload) }
-		},
-		searchContent
+		}
 	] }).catch((e) => console.warn("[tube] content bootstrap failed", e));
 })();

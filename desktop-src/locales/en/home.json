@@ -8,7 +8,6 @@
     "status_error": "Couldn't read the latest status"
   },
   "actions": {
-    "extras": "Extras",
     "refresh": "Refresh",
     "new_tab": "New tab",
     "mark_read": "Mark as read"
@@ -115,9 +114,12 @@
   },
   "welcome": {
     "lead": "Pick a way to start. You can add the others later.",
+    "connected_lead": "Your browser is connected. No subscriptions have arrived from it yet. Wait for the first read, paste a channel or try the demo.",
+    "connected_title": "Browser connected",
+    "connected_desc": "No subscriptions have arrived from this browser yet. The first read of your YouTube subscriptions usually takes a minute. Meanwhile you can paste a channel or load the demo.",
     "group": "How to start",
     "pair_title": "Connect the browser extension",
-    "pair_desc": "Brings in all your subscriptions and watch history from your browser — no password, nothing leaves your machine.",
+    "pair_desc": "Brings in all your subscriptions and watch history from your browser, with no password. They go only to your own Hermes.",
     "pair_action": "Pair now",
     "pair_hint": "About 1 min",
     "link_title": "Paste a channel",
@@ -233,6 +235,6 @@
     "items_label": "Videos in {name}",
     "playlist_empty_title": "This playlist is empty",
     "playlist_empty_desc": "Use Add to playlist on any video to put it here.",
-    "local_note": "Kept in HermesTube on this computer, not on your YouTube account."
+    "local_note": "Kept in HermesTube (in this Hermes), not on your YouTube account."
   }
 }

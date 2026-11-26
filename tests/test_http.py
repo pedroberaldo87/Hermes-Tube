@@ -9,7 +9,6 @@ import gzip
 import http.server
 import importlib.util
 import inspect
-import os
 import threading
 import time
 from collections.abc import Iterator
@@ -76,9 +75,6 @@ class FakeTransport:
             out = self.respond(req, n)
             if isinstance(out, BaseException):
                 raise out
-            if req.sink is not None and 200 <= out.status < 300:
-                req.sink.write(out.content)
-                return T.HttpResponse(out.status, out.url, out.headers, b"")
             return out
         finally:
             with self._lock:
@@ -421,47 +417,6 @@ def test_slot_released_during_backoff():
     assert seen == [True]
 
 
-# --------------------------------------------------------------------------- download_to
-
-
-def test_download_to_writes_atomically(tmp_path):
-    payload = os.urandom(50_000)
-    tr = FakeTransport(lambda req, n: T.HttpResponse(200, req.url, {}, payload))
-    dest = tmp_path / "sub" / "data.zip"
-    n = _client(tr).download_to("https://hackertube.org/data.zip", str(dest))
-    assert n == len(payload)
-    assert dest.read_bytes() == payload
-    assert tr.requests[0].timeout == 120.0
-    assert sorted(p.name for p in dest.parent.iterdir()) == ["data.zip"]
-
-
-def test_download_retry_does_not_duplicate_bytes(tmp_path):
-    def respond(req, n):
-        if n == 0:
-            req.sink.write(b"partial-garbage")
-            return H.TransportError("cut off midway")
-        return T.HttpResponse(200, req.url, {}, b"complete")
-
-    tr = FakeTransport(respond)
-    dest = tmp_path / "d.bin"
-    assert _client(tr).download_to("https://hackertube.org/d.bin", str(dest)) == 8
-    assert dest.read_bytes() == b"complete"
-
-
-@pytest.mark.parametrize("failure", [404, 500, "network"])
-def test_download_failure_leaves_nothing(tmp_path, failure):
-    if failure == "network":
-        tr = FakeTransport(_status_seq(H.TransportError("x")))
-    else:
-        tr = FakeTransport(_status_seq(failure))
-    dest = tmp_path / "d.bin"
-    dest.write_bytes(b"old")  # the old destination stays intact
-    with pytest.raises(T.HttpError):
-        _client(tr).download_to("https://hackertube.org/d.bin", str(dest))
-    assert dest.read_bytes() == b"old"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["d.bin"]
-
-
 # ------------------------------------------------------------- real transport (127.0.0.1)
 
 
@@ -592,12 +547,6 @@ def test_real_transport_connection_refused():
         port = s.getsockname()[1]
     with pytest.raises(T.HttpError):
         _real_client().get(f"http://127.0.0.1:{port}/x", timeout=1)
-
-
-def test_real_download(server, tmp_path):
-    dest = tmp_path / "big.bin"
-    n = _real_client().download_to(f"{server}/big", str(dest))
-    assert n == 200_000 and dest.stat().st_size == 200_000
 
 
 @pytest.mark.live

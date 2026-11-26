@@ -39,22 +39,23 @@
   },
   "pair": {
     "title": "Connect the browser extension",
-    "desc": "Type this code in the extension to link your browser to Hermes.",
+    "desc": "Install the extension in the browser you use for YouTube. It connects to Hermes automatically.",
     "desc_syncing": "Connected. Reading your subscriptions…",
     "desc_done": "Connected. You're all set.",
     "code_label": "Your code",
     "steps_label": "Steps to connect",
-    "step_open": "Open the extension in Chrome and type the code",
-    "step_open_detail": "Click the extension icon in the browser toolbar",
+    "step_open": "Load the extension in your browser",
+    "step_open_detail": "It connects by itself with a one-time invitation, so you don't need to type a code.",
+    "step_open_detail_remote": "Type an address and this code in the extension.",
     "step_read": "Reading your subscriptions",
     "step_read_detail": "The extension opens your subscriptions page in a tab for a few seconds; nothing in your account is changed",
     "step_ready": "Ready",
-    "waiting": "Waiting for the extension…",
-    "expired_hint": "This code expired. Create another one — it takes a second.",
+    "waiting": "Waiting for the extension to connect…",
+    "expired_hint": "This code expired. Create another one; it takes a second.",
     "connected_title": "{name} connected",
     "connected_desc": "This fills in by itself; it usually takes a few seconds.",
     "done_title": "Your subscriptions are here",
-    "slow": "The first read can take a few minutes when you follow many channels. You can close this — channels show up on their own.",
+    "slow": "If you have many subscriptions, your channels may take a few minutes to appear. You can close this window. If the list stays empty, open YouTube in that browser and check that you’re signed in.",
     "close": "Close",
     "unnamed": "Your browser",
     "endpoint_down": "The extension talks to Hermes only while Hermes is open. Keep it open (in the background is fine) and the extension reconnects by itself.",
@@ -66,7 +67,7 @@
     },
     "setup": {
       "title": "Set up the extension",
-      "desc": "Hermes puts the HermesTube extension in a folder in your home folder and opens {browser}'s Extensions page. The browser then needs two clicks from you.",
+      "desc": "Hermes puts the HermesTube extension in a folder in your home folder and opens {browser}'s Extensions page. On the Extensions page, follow the steps below.",
       "action": "Set up the extension",
       "busy": "Setting up…",
       "choose_browser": "Browser",
@@ -75,25 +76,29 @@
       "update_title": "A new version of the extension is ready",
       "update_desc": "Hermes replaces the files in the same folder (version {version}). Then press Reload on the extension's card in the browser.",
       "update_action": "Update the extension",
+      "repair_title": "The extension folder is different from the extension this plugin ships",
+      "repair_desc": "Update the files: Hermes puts this plugin's extension (version {version}) in the same folder. Then press Reload on the extension's card in the browser.",
+      "repair_action": "Update the files",
       "ready_title": "The extension folder is ready",
       "reopen": "Open the Extensions page",
       "steps_label": "Steps to install the extension",
       "step_folder": "Hermes put the extension in a folder",
       "step_updated": "Hermes updated the extension to version {version}",
+      "step_restored": "Hermes updated the extension files (version {version})",
+      "step_in_place": "The extension files are the ones Hermes ships (version {version})",
       "step_dev": "Turn on “{dev}”",
       "step_drag": "Drag the “HermesTube Extension” folder onto that page",
-      "step_drag_detail": "Or click “{load}” and choose the folder — its path can be copied above",
+      "step_drag_detail": "Or click “{load}” and choose the folder. You can copy its path above",
       "step_reload": "Press Reload on the HermesTube card in {browser}",
       "step_reload_detail": "On the browser's Extensions page. The extension stays connected to Hermes.",
-      "step_code": "Type the code below in the extension",
-      "step_code_detail": "The extension opens a tab by itself and asks for the code",
+      "step_code": "The extension connects to Hermes by itself",
+      "step_code_detail": "If it asks for a code, use “Connect another way”.",
       "copy_path": "Copy the folder path",
       "opened": "{browser}'s Extensions page and the folder are open.",
       "opened_page_only": "{browser}'s Extensions page is open. Use the path below to find the folder.",
       "not_opened_title": "Hermes couldn't open {browser}",
       "open_yourself": "Extensions page:",
       "copy_url": "Copy the address",
-      "other_computer": "If Hermes runs on another computer, the folder was created there, not on this one. The extension only talks to a Hermes on the same computer, so follow the install guide on the computer where Hermes runs.",
       "problem": {
         "no_browser": "{browser} wasn't found on the computer where Hermes runs.",
         "no_display": "The computer where Hermes runs has no screen to open {browser} on.",
@@ -106,7 +111,7 @@
       "manual_load": "Click “{load}” and choose this folder:",
       "manual_load_above": "Click “{load}” and choose the folder above.",
       "manual_folder_later": "Hermes creates this folder when you press “Set up the extension”.",
-      "manual_code": "Type the code below in the tab the extension opens (or click its icon in the toolbar).",
+      "manual_code": "The extension connects by itself. If it asks for a code, use “Connect another way”.",
       "browsers": {
         "chrome": {
           "dev": "Developer mode",
@@ -163,15 +168,12 @@
         "busy": "Opening a chat…",
         "sent": "A new chat has the request. Read it and press Send.",
         "failed": "Hermes couldn't open a chat. Copy the request and paste it into a chat with Hermes:",
-        "copy_title": "Copy a request for Hermes",
         "copy_desc": "A ready request with your system, the folder, the browser and the steps, for a chat with Hermes. It tells Hermes not to touch the browser's profile, not to skip the browser's own steps and not to install anything without asking.",
         "copy_label": "Copy a request for Hermes"
       },
-      "remote_title": "Hermes runs on another computer ({name})",
-      "remote_body": "This button sets up the extension on that computer. The extension only talks to a Hermes on the same computer, so use the browser there.",
       "wsl": {
         "title": "Hermes runs inside WSL",
-        "localhost": "The browser runs on Windows and reaches Hermes inside WSL through WSL's localhost forwarding, which is on by default. If the code never connects, use “{ask}” below.",
+        "localhost": "The browser runs on Windows and Hermes inside WSL, on this same computer. If the code never connects, use “{ask}” below.",
         "no_interop": "Hermes runs inside WSL with interop off: open the browser yourself.",
         "wsl_disk": "The folder is on the WSL disk: copy it to your Windows user folder if the browser refuses this path."
       },
@@ -181,7 +183,32 @@
       "error_title": "Hermes couldn't set up the extension",
       "error_body": "Try again, or follow the steps by hand below.",
       "read_failed": "Couldn't check the extension folder yet — trying again on its own. The button works anyway.",
-      "show_folder": "Show the folder"
+      "show_folder": "Show the folder",
+      "open_action": "Open {browser} and the folder",
+      "update_open": "Update and open {browser}",
+      "step_open": "Hermes puts the extension in a folder and opens {browser}",
+      "step_update": "Hermes updates the extension files (version {version})",
+      "updated_title": "Extension updated",
+      "step_now_runs": "The browser now runs the extension files Hermes ships (version {version})",
+      "ok": "OK",
+      "art": {
+        "title": "Extensions",
+        "search": "Search extensions",
+        "pack": "Pack extension",
+        "update": "Update",
+        "details": "Details",
+        "remove": "Remove",
+        "folder": "HermesTube Extension",
+        "dev_label": "The Extensions page with the “{dev}” switch highlighted at the top right",
+        "load_label": "The “{folder}” folder dragged onto the Extensions page, with the “{load}” button highlighted",
+        "reload_label": "The HermesTube card on the Extensions page, with the Reload button (a circular arrow) highlighted next to its switch",
+        "next": "Done, next step",
+        "back": "Previous step"
+      },
+      "this_computer": {
+        "title": "Connect this window to Hermes on this computer",
+        "body": "It's connected to Hermes on another computer. To pair a browser with it, use the steps for another computer in the pairing step."
+      }
     },
     "errors": {
       "ext_endpoint_down": {
@@ -196,6 +223,41 @@
         "title": "We couldn't create a code",
         "body": "Hermes didn't answer as expected. Try again."
       }
+    },
+    "other_way": "Connect another way",
+    "other_way_desc": "If the extension asks for a code, type this one.",
+    "network": {
+      "title": "Another computer",
+      "effect": "Lets a browser on another computer on the same network connect. You still pair it with a code from Hermes.",
+      "off": "Only this computer can connect",
+      "on": "A browser on another computer can connect at",
+      "turn_on": "Turn on for my network",
+      "turn_off": "Turn off",
+      "pending": "Hermes is switching…",
+      "busy": "Restarting the extension server…",
+      "failed": "Hermes didn't change the setting. Try again.",
+      "reason": {
+        "wsl": "Hermes runs inside WSL, so another computer can't reach it. Use the extension on this computer.",
+        "unavailable": "Hermes found no address another computer could use.",
+        "needs_crypto": "This Hermes can't encrypt the connection, so only this computer can connect."
+      },
+      "status_on": "Open to this computer's network",
+      "others": "If that one doesn't connect, try another address of this computer:"
+    },
+    "download": {
+      "button": "Download the extension (.zip)",
+      "update": "Download the new version (.zip)",
+      "saved": "Choose where to save {file}",
+      "failed": "Hermes couldn't prepare the extension. Try again.",
+      "hint": "For a browser on another computer"
+    },
+    "remote": {
+      "title": "A browser on this computer",
+      "desc": "This window uses Hermes on another computer. A browser here connects to it on this computer's network.",
+      "step_network": "Turn on \"Another computer\" below.",
+      "step_download": "Download the extension, unzip it and load the folder in your browser (Developer mode, then Load unpacked).",
+      "step_pair": "In the extension, choose Hermes on another computer and type an address and the code shown here.",
+      "update_hint": "A browser with an older copy: download the new version and load it in place of the old one, or update it from the extension's own page."
     }
   },
   "done": {
@@ -264,6 +326,13 @@
     "seen": "Active {when}",
     "never_seen": "Not seen yet",
     "online": "Online now",
+    "network_on": "Open to this computer's network",
+    "network_turn_off": "Turn off",
+    "network_failed": "Hermes didn't change the setting. Try again.",
+    "outdated": "Older extension ({version}). Update the files and press Reload. If this stays, it comes from another folder: path in Details.",
+    "outdated_unknown": "Older extension. Update the files and press Reload. If this stays, it comes from another folder: path in Details.",
+    "other_files": "Runs other files than the ones Hermes ships. Update the files and press Reload. If this stays, it comes from another folder: path in Details.",
+    "reload_left": "Press Reload on the HermesTube card in the browser. If it doesn't change, the browser loads another copy: see its path in Details.",
     "revoke": "Disconnect",
     "revoke_label": "Disconnect {name}",
     "revoke_title": "Disconnect {name}?",
@@ -276,11 +345,36 @@
     "error": "We couldn't load your connected browsers."
   },
   "reach": {
-    "remote_title": "You're connected to {name}, not this computer",
-    "remote_body": "The extension talks to the Hermes on the computer where your browser is. Switch to {local} to set it up.",
-    "local_default": "This device",
-    "anyway": "My browser is on {name}",
     "off_title": "The plugin isn't on in “{profile}”",
     "off_body": "You're in the “{profile}” profile. Go back to the profile where you installed it, or turn it on here: Capabilities → Plugins → HermesTube."
+  },
+  "browser": {
+    "title": "In the browser",
+    "desc": "How HermesTube shows up on YouTube.",
+    "position": "Bar position",
+    "position_left": "In YouTube's menu",
+    "position_right": "Dock on the right",
+    "position_off": "Hidden",
+    "only_favorites": "Show only favorites in the browser",
+    "only_favorites_hint": "Shows your favorite folders with everything in them, plus the Favorites tab.",
+    "sync_note": "Your browser picks up a change within half a minute.",
+    "error": "We couldn't load the browser settings.",
+    "save_failed": "Couldn't save: {error}"
+  },
+  "update_banner": {
+    "seen": "Seen {when}",
+    "offer": "{name} runs an older HermesTube extension. Version {bundled} is ready.",
+    "offer_files": "{name} doesn't run the extension files Hermes ships.",
+    "busy": "Updating…",
+    "updated": "Files updated. One step left:",
+    "in_place": "The files are in place. One step left:",
+    "loads_other_folder": "{browser} loads HermesTube from another folder, not this one. Remove that copy on the Extensions page and load this folder:",
+    "other_folder_if": "If you already pressed Reload and nothing changed, {browser} loads HermesTube from another folder. Remove that copy on the Extensions page and load this folder:",
+    "title": "Extension update",
+    "silent": "Didn't respond. If it's closed: when you open it, press Reload on the HermesTube card.",
+    "row_updated": "Updated ({version})",
+    "browsers_label": "Browsers",
+    "self": "Open the extension and click Update.",
+    "other_way": "Update another way"
   }
 }

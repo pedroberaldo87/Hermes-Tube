@@ -1,6 +1,7 @@
 // ShellHost: the shell's permanent "engine". main.tsx mounts one at each permanent point (status
 // bar chip, pane, pages); only the leader acts:
-//  - `GET /status` poll every 5 s while the window is visible → `$status` (chip, pane, mascot);
+//  - `GET /status` poll every 5 s while the window is visible → `$status` (chip, pane, mascot) and the build of the
+//    Desktop half on disk (lib/build.ts, the reload notice of an older screen);
 //  - `refresh.done`/`queue.changed` events only bring the next `/status` forward;
 //  - `GET /extras` → `extras` atom (and `settings.changed` brings it forward);
 //  - mascot: new `/status` → lines (function from chat/mascot) → `ctx.pet` or the chip fallback;
@@ -8,6 +9,7 @@
 //  - `DialogHost` (dialogs opened through `openDialog`).
 import { useEffect, useRef } from 'react'
 import type { StatusResponse } from '../../shared/api-types'
+import { noteStatus } from './build'
 import { DialogHost } from './dialogs'
 import { onRawEvent, pluginEventType, useTubeEvents } from './events'
 import { EXTRAS_REFRESH_MS, setExtras } from './extras'
@@ -42,13 +44,15 @@ function useStatusPoller(): void {
   useEffect(() => {
     if (!data) return
     $status.set(data)
+    noteStatus(data)
     let lines: ReturnType<MascotLinesFn> = []
     try {
       lines = config.mascotLines(prev.current, data)
     } catch {
       lines = []
     }
-    for (const line of lines) sayToPet(line)
+    // a line whose text is empty (the interface texts not loaded) is not said
+    for (const line of lines) if (line.text.trim()) sayToPet(line)
     prev.current = data
   }, [data])
   useTubeEvents(STATUS_EVENTS, () => {
@@ -81,6 +85,7 @@ function useScopeRefresh(): void {
     if (last.current === scope) return
     last.current = scope
     $status.set(null)
+    noteStatus(null)
     void invalidateRest()
   }, [scope])
 }

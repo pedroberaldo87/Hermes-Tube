@@ -2,21 +2,22 @@
 //   - the setup button stays on screen even when the status read fails (the POST does not depend on it), the read
 //     retries by itself with a growing delay, and after the setup two plain buttons reopen the Extensions page and the
 //     folder;
-//   - a gateway on another computer, or a profile where the plugin does not answer, gets a plain explanation in the
-//     connect dialog (no code, no steps) and on the main screen (no "Unexpected error");
+//   - a profile where the plugin does not answer gets a plain explanation in the connect dialog (no code, no steps)
+//     and on the main screen (no "Unexpected error"); on a gateway of another computer the setup part is one notice
+//     (the extension works with the Hermes of this computer) and nothing acts on that computer;
 //   - the REST cache is per connection and profile, so switching gateways reads again;
 //   - Subscriptions says early, once, that the extension still has to be connected;
 //   - a fixed way into the Welcome dialog: a ⌘K command and a button on Manage.
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Device, ExtensionSetupResult, ExtensionSetupStatus, StatusResponse } from '../../shared/api-types'
-import { DIALOG_IDS, PLUGIN_ID, rpcMethod } from '../../shared/ids'
+import { DIALOG_IDS, PLUGIN_ID, STATUS_POLL_MS, rpcMethod } from '../../shared/ids'
 import { CONNECT_COMMAND, PluginGate } from '../chrome'
 import { OnboardingDialog } from '../dialogs/onboarding'
 import { ExtensionSetup } from '../dialogs/onboarding/setup'
 import { setPluginContext } from '../lib/ctx'
 import { $dialogStack } from '../lib/dialogs'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { RETRY_BASE_MS, restQueryKey, retryDelay, useRest } from '../lib/rest'
 import { $windowVisible } from '../lib/status'
 import enChrome from '../locales/en/chrome.json'
@@ -118,7 +119,7 @@ const button = (root: ParentNode, label: string) =>
 const hostAny = host as unknown as Record<string, unknown>
 
 /** The Desktop's connection registry: this computer plus another one. */
-function connections(active: 'local' | 'max', viaState = true) {
+function connections(active: 'local' | 'office', viaState = true) {
   const list = [
     { id: 'local', kind: 'local', label: 'This device', primary: true, tokenSet: false, tokenPreview: null },
     { id: 'studio', kind: 'remote', label: 'Studio', url: 'https://studio.example:9443', primary: false, tokenSet: true, tokenPreview: null }
@@ -166,6 +167,7 @@ describe('setup button with the status read failing', () => {
     expect($(root, '[data-part="ext-setup-manual"]')).not.toBeNull()
     // without the read there is no browser key: the POST goes without a body
     click($(root, '[data-part="ext-setup-action"]'))
+    click($(root, '[data-part="ext-setup-go"]')) // the second click writes and opens
     await flush(10)
     expect(calls('POST', '/extension/setup')).toBe(1)
     expect(root.getAttribute('data-phase')).toBe('done')
@@ -224,6 +226,7 @@ describe('setup button with the status read failing', () => {
     const view = render(<ExtensionSetup connected={false} />)
     await flush(10)
     click($(view.container, '[data-part="ext-setup-action"]'))
+    click($(view.container, '[data-part="ext-setup-go"]')) // the second click writes and opens
     await flush(10)
     const page = $(view.container, '[data-part="ext-setup-open-page"]')
     const folder = $(view.container, '[data-part="ext-setup-show-folder"]')
@@ -250,7 +253,7 @@ describe('setup button with the status read failing', () => {
   })
 })
 
-// ------------------------------------------------------------------ 2. remote gateway / plugin off
+// ------------------------------------------------------------------ 2. gateway of another computer / plugin off
 
 function pairWorld(extra: Record<string, Route> = {}) {
   backend({
@@ -271,24 +274,155 @@ function pairWorld(extra: Record<string, Route> = {}) {
 const pairStarts = () => calls('POST', '/pair/start') + sdkMock.requests.filter((r) => r.method === rpcMethod('pair.start')).length
 
 describe('connect dialog on a gateway of another computer', () => {
-  it('no code and no steps: a plain notice with the connection name and the way out', async () => {
-    connections('max')
+  const NET_ON = { bind: 'local_network', listening: 'local_network', pending: false, port: 47615, addresses: [{ address: '192.168.4.3' }], reason: '' }
+
+  it('the way for another computer: turn on the network, download the extension, the addresses and the code', async () => {
+    connections('office')
+    pairWorld({ 'GET /network': NET_ON })
+    const view = render(<OnboardingDialog step="pair" onClose={() => undefined} />)
+    await flush(12)
+    const remote = $(view.container, '[data-part="pair-remote"]')
+    expect(remote).not.toBeNull()
+    expect(remote?.textContent).toContain(O('pair.remote.step_download'))
+    expect(remote?.textContent).toContain(O('pair.remote.step_pair'))
+    // the code is issued by that Hermes and shown behind its login (PR-21), not folded away
+    expect(pairStarts()).toBe(1)
+    expect(view.container.textContent).toContain('482913')
+    expect($(view.container, '[data-part="pair-other-way"]')).toBeNull()
+    expect($(view.container, '[data-part="pair-network-addresses"]')?.textContent).toBe('192.168.4.3:47615')
+    expect(button(view.container, O('pair.download.button'))).not.toBeNull()
+    expect(view.container.textContent).toContain(O('pair.step_open_detail_remote'))
+    expect(view.container.textContent).not.toContain(O('pair.step_open_detail'))
+    expect(view.container.textContent).not.toContain('select your local Hermes')
+    // nothing written or read about that computer's folder or browsers
+    expect($(view.container, '[data-part="ext-setup"]')).toBeNull()
+    expect(calls('POST', '/extension/setup')).toBe(0)
+    expect(calls('GET', '/extension/setup')).toBe(0)
+  })
+
+  it('L3c: the steps are numbered, the code has no "if the extension asks" line, one network state only', async () => {
+    connections('office')
+    pairWorld({ 'GET /network': NET_ON, 'GET /devices': { items: [device('d1', { name: 'Chrome on Laptop' })] } })
+    const view = render(<OnboardingDialog step="pair" onClose={() => undefined} />)
+    await flush(12)
+    const steps = [...view.container.querySelectorAll('[data-part="pair-remote-steps"] li')].map((li) => li.textContent ?? '')
+    expect(steps).toEqual([`1. ${O('pair.remote.step_network')}`, `2. ${O('pair.remote.step_download')}`, `3. ${O('pair.remote.step_pair')}`])
+    // the code is not optional here: no "If the extension asks for a code"; step 1 says to type it with an address
+    expect($(view.container, '[data-part="pair-code"]')?.textContent).not.toContain(O('pair.other_way_desc'))
+    expect(view.container.textContent).toContain(O('pair.step_open_detail_remote'))
+    // the network part right above says it is on: the browser list does not say it again
+    expect($(view.container, '[data-part="pair-network"]')?.getAttribute('data-state')).toBe('on')
+    expect($(view.container, '[data-part="devices-network"]')).toBeNull()
+    // the button comes after the state it changes
+    const network = $(view.container, '[data-part="pair-network"]')!
+    const order = [...network.querySelectorAll('[data-part="pair-network-state"], [data-part="pair-network-toggle"]')].map((e) => e.getAttribute('data-part'))
+    expect(order).toEqual(['pair-network-state', 'pair-network-toggle'])
+  })
+
+  it('a browser with an older copy: "Download the new version (.zip)", never "Update the files"', async () => {
+    connections('office')
+    pairWorld({
+      'GET /network': NET_ON,
+      'GET /status': serverStatus({ desktop_build: { version: '0.2.2', build: 'a'.repeat(64) } }),
+      'GET /devices': { items: [device('d1', { name: 'Chrome on Laptop', ext_version: '0.1.0' })] }
+    })
+    const view = render(<OnboardingDialog step="pair" onClose={() => undefined} />)
+    await flush(12)
+    expect(button(view.container, O('pair.download.update'))).not.toBeNull()
+    expect(view.container.textContent).toContain(O('pair.remote.update_hint'))
+    expect(view.container.textContent).not.toMatch(/Update the files/)
+    expect(button(view.container, 'Update the files')).toBeNull()
+    expect($(view.container, '[data-part="device-outdated"]')).toBeNull()
+  })
+
+  it('the download saves the zip from the page and says where to choose the place', async () => {
+    connections('office')
+    const zip = 'UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA=='
+    pairWorld({
+      'GET /network': NET_ON,
+      'GET /extension/download': { file_name: 'HermesTube-extension-0.2.2.zip', size: 22, sha256: '0'.repeat(64), zip_b64: zip }
+    })
+    const anchors: string[] = []
+    const urls = URL as unknown as { createObjectURL: (b: Blob) => string; revokeObjectURL: (u: string) => void }
+    const before = { create: urls.createObjectURL, revoke: urls.revokeObjectURL, click: HTMLAnchorElement.prototype.click }
+    urls.createObjectURL = () => 'blob:mock/1'
+    urls.revokeObjectURL = () => undefined
+    HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
+      anchors.push(this.download)
+    }
+    try {
+      const view = render(<OnboardingDialog step="pair" onClose={() => undefined} />)
+      await flush(12)
+      click(button(view.container, O('pair.download.button')))
+      await flush(12)
+      expect(anchors).toEqual(['HermesTube-extension-0.2.2.zip'])
+      expect($(view.container, '[data-part="ext-download-saved"]')?.textContent).toBe(O('pair.download.saved', { file: 'HermesTube-extension-0.2.2.zip' }))
+    } finally {
+      urls.createObjectURL = before.create
+      urls.revokeObjectURL = before.revoke
+      HTMLAnchorElement.prototype.click = before.click
+    }
+  })
+
+  it('a Hermes without the download route: the restart notice, no retry', async () => {
+    connections('office')
+    pairWorld({ 'GET /network': NET_ON, 'GET /extension/download': NOT_HERE })
+    const view = render(<OnboardingDialog step="pair" onClose={() => undefined} />)
+    await flush(12)
+    click(button(view.container, O('pair.download.button')))
+    await flush(12)
+    const part = $(view.container, '[data-part="ext-download"]')
+    expect(part?.getAttribute('data-state')).toBe('missing')
+    expect(part?.querySelectorAll('button').length).toBe(0)
+  })
+
+  it('the window switches to that gateway with the step open: the setup status is not read there, not even once', async () => {
+    connections('local')
+    pairWorld({ 'GET /devices': { items: [device('d1', { name: 'Chrome on Laptop', ext_version: '0.1.0' })] } })
+    const view = render(<OnboardingDialog step="pair" onClose={() => undefined} />)
+    await flush(12)
+    expect($(view.container, '[data-part="ext-setup"]')?.getAttribute('data-phase')).not.toBe('this-computer')
+    const readsHere = calls('GET', '/extension/setup')
+    expect(readsHere).toBeGreaterThan(0)
+
+    connections('office')
+    await flush(12)
+    await advance(5_000)
+    await flush(12)
+    expect($(view.container, '[data-part="pair-remote"]')).not.toBeNull()
+    expect(calls('GET', '/extension/setup')).toBe(readsHere)
+    // and the list says nothing about files to update on that computer
+    expect($(view.container, '[data-part="device-outdated"]')).toBeNull()
+  })
+
+  it('a Desktop that names the new gateway only through activeConnectionId(): the setup status is not read there', async () => {
+    connections('local')
     pairWorld()
     const view = render(<OnboardingDialog step="pair" onClose={() => undefined} />)
     await flush(12)
-    const notice = $(view.container, '[data-part="pair-remote"]')
-    expect(notice?.textContent).toContain(O('reach.remote_title', { name: 'Studio' }))
-    expect(notice?.textContent).toContain(O('reach.remote_body', { local: 'This device' }))
-    expect($(view.container, '[data-part="pair"]')).toBeNull()
-    expect($(view.container, '[data-part="code-digit"]')).toBeNull()
-    expect($(view.container, '[data-part="ext-setup"]')).toBeNull()
-    expect(pairStarts()).toBe(0)
-    // the browser really is on that computer: the steps come back, with the existing note about where the button acts
-    click($(notice!, '[data-part="pair-remote-anyway"]'))
+    const readsHere = calls('GET', '/extension/setup')
+    expect(readsHere).toBeGreaterThan(0)
+
+    connections('office', false)
+    await advance(STATUS_POLL_MS + 1_000) // the next status poll re-renders the dialog
     await flush(12)
-    expect($(view.container, '[data-part="pair"]')).not.toBeNull()
-    expect($(view.container, '[data-part="ext-setup-remote"]')).not.toBeNull()
-    expect(pairStarts()).toBe(1)
+    expect(calls('GET', '/extension/setup')).toBe(readsHere)
+    expect($(view.container, '[data-part="pair-remote"]')).not.toBeNull()
+  })
+
+  it('the Devices list still renders next to the notice', async () => {
+    connections('office')
+    pairWorld({ 'GET /devices': { items: [device('d1', { name: 'Chrome on Laptop' })] } })
+    const view = render(<OnboardingDialog step="pair" onClose={() => undefined} />)
+    await flush(12)
+    expect($(view.container, '[data-part="pair-remote"]')).not.toBeNull()
+    const devices = $(view.container, '[data-part="devices"]')
+    expect(devices).not.toBeNull()
+    expect(devices?.textContent).toContain(O('devices.title'))
+    expect(devices?.textContent).toContain('Chrome on Laptop')
+    expect(view.container.querySelectorAll('[data-part="devices"]').length).toBe(1)
+    // a listed browser does not make the list read the other computer's setup either
+    expect(calls('GET', '/extension/setup')).toBe(0)
   })
 
   it('also when only the primary connection says it (no active id): the primary is the remote one', async () => {
@@ -315,8 +449,8 @@ describe('connect dialog on a gateway of another computer', () => {
     expect($(view.container, '[data-part="pair"]')).not.toBeNull()
   })
 
-  it('switching to This device brings the code back', async () => {
-    connections('max')
+  it('switching to This device brings the local setup back', async () => {
+    connections('office')
     pairWorld()
     const view = render(<OnboardingDialog step="pair" onClose={() => undefined} />)
     await flush(12)
@@ -324,6 +458,7 @@ describe('connect dialog on a gateway of another computer', () => {
     connections('local')
     await flush(12)
     expect($(view.container, '[data-part="pair-remote"]')).toBeNull()
+    expect($(view.container, '[data-part="ext-setup"]')).not.toBeNull()
     expect($(view.container, '[data-part="pair"]')).not.toBeNull()
   })
 })
@@ -366,7 +501,7 @@ describe('main screen when the plugin does not answer', () => {
   })
 
   it('on a remote gateway it names the connection and the way back', async () => {
-    connections('max')
+    connections('office')
     backend({}, 'transport')
     const view = render(
       <PluginGate>

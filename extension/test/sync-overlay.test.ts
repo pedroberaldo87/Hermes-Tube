@@ -3,7 +3,11 @@
 // Shadow DOM so it neither inherits nor leaks style, no brand color and no animation with `prefers-reduced-motion`.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OVERLAY_TAG, showSyncOverlay } from '../src/content/sync-overlay'
+import { closedRootOf } from '../src/lib/closed-shadow'
 import { setLanguage } from '../src/lib/i18n'
+
+// the person's own click or key (jsdom's are synthetic; C18 refuses those)
+const trusted = () => true
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -12,12 +16,12 @@ afterEach(() => {
   setLanguage('en')
 })
 
-const shadow = () => document.querySelector(OVERLAY_TAG)?.shadowRoot ?? null
+const shadow = () => closedRootOf(document.querySelector(OVERLAY_TAG))
 
 describe('sync-overlay', () => {
   it('shows what is happening, the live counter, that nothing changes in the account and the Cancel button', () => {
     setLanguage('pt-BR')
-    const o = showSyncOverlay({ onCancel: () => undefined })
+    const o = showSyncOverlay({ onCancel: () => undefined, trusted })
     const root = shadow()!
     expect(root).not.toBeNull()
     const text = root.textContent ?? ''
@@ -35,7 +39,7 @@ describe('sync-overlay', () => {
 
   it('Cancel calls onCancel once and disables the button', () => {
     const onCancel = vi.fn()
-    const o = showSyncOverlay({ onCancel })
+    const o = showSyncOverlay({ onCancel, trusted })
     const btn = shadow()!.querySelector('button')!
     btn.click()
     btn.click()
@@ -46,22 +50,22 @@ describe('sync-overlay', () => {
 
   it('Esc cancels; other keys do not; after removal, Esc does nothing', () => {
     const onCancel = vi.fn()
-    const o = showSyncOverlay({ onCancel })
+    const o = showSyncOverlay({ onCancel, trusted })
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     expect(onCancel).not.toHaveBeenCalled()
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     expect(onCancel).toHaveBeenCalledTimes(1)
     o.remove()
     const again = vi.fn()
-    const o2 = showSyncOverlay({ onCancel: again })
+    const o2 = showSyncOverlay({ onCancel: again, trusted })
     o2.remove()
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     expect(again).not.toHaveBeenCalled()
   })
 
   it('remove() takes the element off the page and is idempotent; only one notice at a time', () => {
-    const a = showSyncOverlay({ onCancel: () => undefined })
-    const b = showSyncOverlay({ onCancel: () => undefined })
+    const a = showSyncOverlay({ onCancel: () => undefined, trusted })
+    const b = showSyncOverlay({ onCancel: () => undefined, trusted })
     expect(document.querySelectorAll(OVERLAY_TAG)).toHaveLength(1)
     a.remove()
     b.remove()
@@ -73,7 +77,7 @@ describe('sync-overlay', () => {
   it('isolation: style and buttons stay in the Shadow DOM (the page cannot select, the notice does not leak style)', () => {
     document.head.innerHTML = '<style id="page">* { color: red !important } button { display: none !important }</style>'
     document.body.innerHTML = '<button id="pagebtn">page</button>'
-    const o = showSyncOverlay({ onCancel: () => undefined })
+    const o = showSyncOverlay({ onCancel: () => undefined, trusted })
     const root = shadow()!
     // nothing of the notice shows up in the page queries
     expect(document.querySelectorAll('button')).toHaveLength(1)

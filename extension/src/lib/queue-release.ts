@@ -1,11 +1,14 @@
-// "Run now": the human click that releases a round of the unsubscribe queue.
+// "Run now": the human click that releases the current unsubscribe queue (the items listed, up to 100) for 2 hours.
 //
 // The server only hands out items a person approved in Hermes, but the extension cannot tell who wrote them into
-// the plugin's database. So before each round it asks again, inside the extension:
+// the plugin's database. So it asks again, inside the extension, once per queue it shows:
 // - the service worker lists the approved items (`GET /ext/queue?peek=1`, nothing is lent) in `QUEUE_WAITING_KEY`
 //   and shows the count on the toolbar badge;
-// - the popup shows "N approved unsubscribes are waiting" with **Run now** / **Not now**. Run now writes the ids the
-//   user saw in `QUEUE_RELEASE_KEY`; the executor only runs those ids, each once.
+// - the popup shows "N approved unsubscribes are waiting" with **Run now** / **Not now**. Run now writes what the
+//   user saw in `QUEUE_RELEASE_KEY`: for each id (up to 100 per click) its channel, its action and the time of the
+//   click. The executor only runs an item whose id, channel and action all match, each once, in as many rounds (up
+//   to 20 items each) as it takes while that id's release lasts (`RELEASE_TTL_MS` from the click that released it;
+//   a later click never extends it). Items approved later, or changed since the click, need a new click.
 //
 // Everything lives in `chrome.storage.session`: only extension pages (the popup) and the service worker can read or
 // write it (content scripts cannot, and the extension never changes that access level), and Chrome clears it when the
@@ -34,10 +37,17 @@ export interface QueueWaiting {
   at: number
 }
 
-/** Ids released by "Run now" (`at` = epoch ms of the click). */
-export interface QueueRelease {
-  ids: string[]
+/** What "Run now" releases for one id: the channel and the action the person saw. */
+export type ReleaseItem = Pick<WaitingItem, 'id' | 'channel_id' | 'action'>
+
+/** One released id (`at` = epoch ms of the click that released it; its own deadline). */
+export interface ReleasedItem extends ReleaseItem {
   at: number
+}
+
+/** Items released by "Run now" and still within their deadline. */
+export interface QueueRelease {
+  items: ReleasedItem[]
 }
 
 /** "Not now": ids the user chose not to run yet (no badge for them). */
@@ -52,6 +62,27 @@ function area(): chrome.storage.StorageArea | null {
 
 const idList = (v: unknown): string[] =>
   Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 200))].slice(0, WAITING_MAX * 4) : []
+
+const ACTIONS: readonly QueueAction[] = ['unsubscribe', 'resubscribe']
+const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200
+
+/** Same id, same channel, same action: what the executor got is what the person released. */
+export const sameItem = (a: ReleaseItem, b: ReleaseItem): boolean =>
+  a.id === b.id && a.channel_id === b.channel_id && a.action === b.action
+
+/** Released entries still valid at `now` (known fields only; expired, future or malformed ones dropped). */
+function liveItems(v: unknown, now: number): ReleasedItem[] {
+  const out = new Map<string, ReleasedItem>()
+  for (const raw of Array.isArray(v) ? v : []) {
+    const r = raw as Partial<ReleasedItem> | null
+    if (!r || typeof r !== 'object' || !text(r.id) || !text(r.channel_id)) continue
+    if (!ACTIONS.includes(r.action as QueueAction)) continue
+    const at = Number(r.at)
+    if (!Number.isFinite(at) || now - at > RELEASE_TTL_MS || at - now > 60_000 || out.has(r.id)) continue
+    out.set(r.id, { id: r.id, channel_id: r.channel_id, action: r.action as QueueAction, at })
+  }
+  return [...out.values()].slice(-WAITING_MAX * 4)
+}
 
 async function read<T>(key: string): Promise<T | null> {
   const s = area()
@@ -76,31 +107,43 @@ export async function writeWaiting(w: QueueWaiting | null): Promise<void> {
 
 /** Current release; `null` when absent, empty or expired. */
 export async function readRelease(now: number = Date.now()): Promise<QueueRelease | null> {
-  const r = await read<QueueRelease>(QUEUE_RELEASE_KEY)
-  if (!r) return null
-  const at = Number(r.at)
-  const ids = idList(r.ids)
-  if (!Number.isFinite(at) || now - at > RELEASE_TTL_MS || at - now > 60_000 || ids.length === 0) return null
-  return { ids, at }
+  const r = await read<{ items?: unknown }>(QUEUE_RELEASE_KEY)
+  const items = liveItems(r?.items, now)
+  return items.length ? { items } : null
 }
 
-/** "Run now" (popup only): releases these ids, on top of what is still released. */
-export async function releaseQueue(ids: readonly string[], now: number = Date.now()): Promise<void> {
+/**
+ * "Run now" (popup only): releases what the card listed (at most `WAITING_MAX` per click), on top of what is still
+ * released. An id already released with the same channel and action keeps its deadline (a new click never extends
+ * it); one whose channel or action changed is released again as it is now.
+ */
+export async function releaseQueue(items: readonly ReleaseItem[], now: number = Date.now()): Promise<void> {
   const s = area()
   if (!s) return
-  const prev = await readRelease(now)
-  const next: QueueRelease = { ids: idList([...(prev?.ids ?? []), ...ids]), at: now }
-  await s.set({ [QUEUE_RELEASE_KEY]: next })
+  const byId = new Map((await readRelease(now))?.items.map((i) => [i.id, i]) ?? [])
+  const clicked = liveItems(
+    items.map((i) => ({ id: i?.id, channel_id: i?.channel_id, action: i?.action, at: now })),
+    now
+  ).slice(0, WAITING_MAX)
+  for (const i of clicked) {
+    const old = byId.get(i.id)
+    if (old && sameItem(old, i)) continue
+    byId.delete(i.id)
+    byId.set(i.id, i)
+  }
+  const next = liveItems([...byId.values()], now)
+  if (next.length) await s.set({ [QUEUE_RELEASE_KEY]: { items: next } satisfies QueueRelease })
+  else await s.remove(QUEUE_RELEASE_KEY)
 }
 
-/** The executor took this id: it is never released again by the same click. */
+/** The executor took (or skipped) this id: the same click never releases it again. */
 export async function consumeRelease(id: string): Promise<void> {
   const s = area()
   if (!s) return
-  const r = await read<QueueRelease>(QUEUE_RELEASE_KEY)
+  const r = await read<{ items?: unknown }>(QUEUE_RELEASE_KEY)
   if (!r) return
-  const ids = idList(r.ids).filter((x) => x !== id)
-  if (ids.length) await s.set({ [QUEUE_RELEASE_KEY]: { ids, at: r.at } })
+  const items = liveItems(r.items, Date.now()).filter((x) => x.id !== id)
+  if (items.length) await s.set({ [QUEUE_RELEASE_KEY]: { items } satisfies QueueRelease })
   else await s.remove(QUEUE_RELEASE_KEY)
 }
 
@@ -116,8 +159,12 @@ export async function readSnooze(): Promise<string[]> {
   return idList((await read<QueueSnooze>(QUEUE_SNOOZE_KEY))?.ids)
 }
 
-/** Items that still need a click (not released, not snoozed). */
+/** Items that still need a click (not released as they are now, not snoozed). */
 export function unreleased(w: QueueWaiting | null, release: QueueRelease | null, snoozed: readonly string[] = []): WaitingItem[] {
-  const skip = new Set([...(release?.ids ?? []), ...snoozed])
-  return (w?.items ?? []).filter((i) => !skip.has(i.id))
+  const released = new Map((release?.items ?? []).map((i) => [i.id, i]))
+  const skip = new Set(snoozed)
+  return (w?.items ?? []).filter((i) => {
+    const r = released.get(i.id)
+    return !skip.has(i.id) && !(r && sameItem(r, i))
+  })
 }

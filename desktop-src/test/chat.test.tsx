@@ -8,13 +8,14 @@ import type { FeedItem } from '../../shared/api-types'
 import { PLUGIN_ID } from '../../shared/ids'
 import { ChatVideoCard } from '../chat'
 import { parseVideoDirective, fallbackText } from '../chat/directive'
-import { CHAT_CSS, CHAT_STYLE_ATTR, ensureChatStyles } from '../chat/styles'
+import { CHAT_CSS, CHAT_STYLE_ATTR } from '../chat/styles'
 import { BATCH_MAX } from '../chat/videos'
 import { TIP_DELAY_MS } from '../components'
 import enChat from '../locales/en/chat.json'
 import ptChat from '../locales/pt-BR/chat.json'
 import { setPluginContext } from '../lib/ctx'
-import { interpolate, registerLocales } from '../lib/i18n'
+import { interpolate } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { CSS_TOKEN } from '../lib/style'
 import { click, flush, render } from './render'
 import { createMockCtx, sdkMock } from './sdk-mock'
@@ -496,17 +497,22 @@ describe('the chat\'s own stylesheet', () => {
     expect([...vars].filter((v) => !/^--(ui-|dt-|theme-|font-|radius|paragraph-gap|PFX_)/.test(v))).toEqual([])
   })
 
-  it('mounts once per document and leaves on plugin unload', () => {
+  it('mounts once per document, leaves with the last card (C12) and on plugin unload', () => {
     const styles = () => document.head.querySelectorAll(`style[${CHAT_STYLE_ATTR}]`)
-    for (const el of [...styles()]) el.remove()
-    render(<ChatVideoCard attrs={{ id: IDS[0] }} />)
-    render(<ChatVideoCard attrs={{ id: IDS[1] }} />)
-    ensureChatStyles()
+    const a = render(<ChatVideoCard attrs={{ id: IDS[0] }} />)
+    const b = render(<ChatVideoCard attrs={{ id: IDS[1] }} />)
     expect(styles()).toHaveLength(1)
     expect(styles()[0].textContent).not.toContain(CSS_TOKEN)
+    a.unmount()
+    expect(styles()).toHaveLength(1)
+    b.unmount()
+    expect(styles()).toHaveLength(0)
+    render(<ChatVideoCard attrs={{ id: IDS[0] }} />)
+    expect(styles()).toHaveLength(1)
     handle.dispose()
     expect(styles()).toHaveLength(0)
   })
+
 })
 
 // ------------------------------------------------------------------ i18n

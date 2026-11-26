@@ -43,6 +43,7 @@ def _folder_from_row(row: Mapping[str, Any]) -> T.Folder:
         parent_id=row["parent_id"],
         color=row["color"],
         sort=int(row["sort"] or 0),
+        favorite=bool(row.get("favorite") or 0),
     )
 
 
@@ -67,6 +68,13 @@ def clean_color(value: Any) -> str | None:
     if not isinstance(value, str) or len(value) > MAX_COLOR:
         raise T.ValidationError("invalid color", field="color")
     return value.strip() or None
+
+
+def clean_favorite(value: Any) -> bool:
+    """``favorite`` of a folder: a real ``bool`` (``1``/``"true"`` → ``ValidationError``)."""
+    if not isinstance(value, bool):
+        raise T.ValidationError("favorite must be true or false", field="favorite")
+    return value
 
 
 def clean_ids(ids: Any, what: str) -> list[str]:
@@ -236,6 +244,7 @@ class TaxonomyService:
         name: Any = T.UNSET,
         color: Any = T.UNSET,
         actor: T.Actor = T.Actor.user,
+        favorite: Any = T.UNSET,
     ) -> T.Folder:
         actor = T.Actor(actor)
         values: dict[str, Any] = {}
@@ -243,6 +252,8 @@ class TaxonomyService:
             values["name"] = clean_name(name, "folder name")
         if color is not T.UNSET:
             values["color"] = clean_color(color)
+        if favorite is not T.UNSET:
+            values["favorite"] = clean_favorite(favorite)
         with self.db.transaction():
             current = self._require_folder(folder_id)
             if "name" in values:
@@ -492,7 +503,11 @@ class TaxonomyService:
             raise T.UndoRefused(
                 "not_undoable", "the folder no longer exists", folder_id=u.folder_id
             )
-        before = {k: v for k, v in u.before.items() if k in ("name", "color", "parent_id", "sort")}
+        before = {
+            k: v
+            for k, v in u.before.items()
+            if k in ("name", "color", "parent_id", "sort", "favorite")
+        }
         if "parent_id" in before and before["parent_id"] is not None:
             parent = before["parent_id"]
             if self.get_folder(parent) is None:
@@ -531,8 +546,8 @@ class TaxonomyService:
                         folder_id=folder_id,
                     )
         self.db.execute(
-            "INSERT INTO folders (id, name, parent_id, color, sort, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO folders (id, name, parent_id, color, sort, created_at, favorite)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 folder_id,
                 f["name"],
@@ -540,6 +555,7 @@ class TaxonomyService:
                 f.get("color"),
                 int(f.get("sort") or 0),
                 f.get("created_at") or self._now(),
+                1 if f.get("favorite") else 0,
             ),
         )
         for child in children:

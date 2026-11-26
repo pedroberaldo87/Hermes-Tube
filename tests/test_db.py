@@ -17,6 +17,7 @@ import time
 import types
 from pathlib import Path
 
+import _isolation
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -162,8 +163,9 @@ def test_empty_db_gets_schema(db, db_path):
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         )
     }
-    # the contract schema + the additive steps not versioned yet (``PENDING_TABLES``)
-    assert tables == _contract_tables() | set(dbmod.PENDING_TABLES)
+    # the contract schema + the tables of the later migrations (local playlists, migrate_2) + the
+    # additive steps not versioned yet (``PENDING_TABLES``)
+    assert tables == _contract_tables() | set(dbmod.PLAYLIST_TABLES) | set(dbmod.PENDING_TABLES)
     row = db.query_one("SELECT value FROM meta WHERE key = ?", (T.META_SCHEMA_VERSION,))
     assert row == {"value": str(T.SCHEMA_VERSION)}
 
@@ -203,12 +205,13 @@ def test_migration_v1_to_v2_runs_once_and_is_additive(db_path, monkeypatch):
             conn.execute("ALTER TABLE channels ADD COLUMN nickname TEXT")
         conn.execute("CREATE TABLE IF NOT EXISTS extra_v2 (id TEXT PRIMARY KEY)")
 
+    target = len(dbmod.MIGRATIONS) + 1  # the real migrations, then the simulated next one
     monkeypatch.setattr(dbmod, "MIGRATIONS", [*dbmod.MIGRATIONS, migrate_2])
 
     first = dbmod.build(path=str(db_path))
     try:
         assert calls == [2]
-        assert dbmod.schema_version(first) == 2
+        assert dbmod.schema_version(first) == target
         assert first.query_one("SELECT title, nickname FROM channels") == {
             "title": "Canal A",
             "nickname": None,
@@ -413,20 +416,19 @@ def test_memory_db(tmp_path):
         handle.close()
 
 
-def test_path_from_env(tmp_path, monkeypatch):
+def test_env_var_is_not_a_path(tmp_path, monkeypatch):
+    """Plan B4: ``build()`` needs an explicit path; ``TUBE_DB_PATH`` in the environment is never
+    read (it used to be: a gateway-wide variable then moved every profile's database)."""
     target = tmp_path / "env" / "tube.db"
     monkeypatch.setenv("TUBE_DB_PATH", str(target))
-    handle = dbmod.build()
-    try:
-        assert handle.path == str(target.resolve())
-        assert target.is_file()
-    finally:
-        handle.close()
+    with pytest.raises(RuntimeError, match="path missing"):
+        dbmod.build()
+    assert not target.exists()
 
 
-def test_no_path_no_env_is_an_error(monkeypatch):
-    monkeypatch.delenv("TUBE_DB_PATH", raising=False)
-    with pytest.raises(RuntimeError, match="TUBE_DB_PATH"):
+def test_no_path_is_an_error(monkeypatch):
+    _isolation.detach_for_test(monkeypatch, None)
+    with pytest.raises(RuntimeError, match="path missing"):
         dbmod.build()
 
 
@@ -644,7 +646,7 @@ def _no_hermes(monkeypatch) -> None:
 
 def test_storage_explicit_path(tmp_path, monkeypatch):
     _no_hermes(monkeypatch)
-    monkeypatch.delenv("TUBE_DB_PATH", raising=False)
+    _isolation.detach_for_test(monkeypatch, None)
     handle = storage.open_db(path=str(tmp_path / "x.db"))
     try:
         assert isinstance(handle, T.Db)
@@ -653,14 +655,30 @@ def test_storage_explicit_path(tmp_path, monkeypatch):
         handle.close()
 
 
-def test_storage_env_wins_over_hermes(tmp_path, monkeypatch):
+def test_storage_detached_wins_over_hermes(tmp_path, monkeypatch):
     calls: list = []
     _fake_hermes(monkeypatch, tmp_path / "hermes", calls)
-    monkeypatch.setenv("TUBE_DB_PATH", str(tmp_path / "env.db"))
+    _isolation.detach_for_test(monkeypatch, str(tmp_path / "detached.db"))
     handle = storage.open_db()
     try:
-        assert handle.path == str((tmp_path / "env.db").resolve())
+        assert handle.path == str((tmp_path / "detached.db").resolve())
         assert calls == []
+    finally:
+        handle.close()
+
+
+def test_tube_db_path_does_not_override_the_profile_store(tmp_path, monkeypatch):
+    """U01-F6 / plan B4: with Hermes present and ``TUBE_DB_PATH`` set in the (gateway-wide)
+    environment, the database is still the profile's ``plugin_db``."""
+    calls: list = []
+    _fake_hermes(monkeypatch, tmp_path / "hermes", calls)
+    _isolation.detach_for_test(monkeypatch, None)
+    monkeypatch.setenv("TUBE_DB_PATH", str(tmp_path / "x.db"))
+    handle = storage.open_db()
+    try:
+        assert ("plugin_db", PLUGIN_ID, "tube.db") in calls
+        assert handle.path == str((tmp_path / "hermes" / PLUGIN_ID / "tube.db").resolve())
+        assert not (tmp_path / "x.db").exists()
     finally:
         handle.close()
 
@@ -668,7 +686,7 @@ def test_storage_env_wins_over_hermes(tmp_path, monkeypatch):
 def test_storage_uses_hermes_plugin_db(tmp_path, monkeypatch):
     calls: list = []
     _fake_hermes(monkeypatch, tmp_path / "hermes", calls)
-    monkeypatch.delenv("TUBE_DB_PATH", raising=False)
+    _isolation.detach_for_test(monkeypatch, None)
     handle = storage.open_db()
     try:
         assert ("plugin_db", PLUGIN_ID, "tube.db") in calls
@@ -695,7 +713,7 @@ def test_storage_uses_hermes_plugin_db(tmp_path, monkeypatch):
 def test_storage_raises_busy_timeout_below_minimum(tmp_path, monkeypatch):
     calls: list = []
     _fake_hermes(monkeypatch, tmp_path / "hermes", calls)
-    monkeypatch.delenv("TUBE_DB_PATH", raising=False)
+    _isolation.detach_for_test(monkeypatch, None)
     original = sys.modules["plugins.plugin_storage"].plugin_db
 
     def low_timeout(name: str, filename: str = "data.db") -> sqlite3.Connection:
@@ -722,11 +740,11 @@ def test_storage_db_and_wal_files_are_private(tmp_path, monkeypatch, how):
     try:
         if how == "path":
             _no_hermes(monkeypatch)
-            monkeypatch.delenv("TUBE_DB_PATH", raising=False)
+            _isolation.detach_for_test(monkeypatch, None)
             handle = storage.open_db(path=str(tmp_path / "x.db"))
         else:
             _fake_hermes(monkeypatch, tmp_path / "hermes", [])
-            monkeypatch.delenv("TUBE_DB_PATH", raising=False)
+            _isolation.detach_for_test(monkeypatch, None)
             handle = storage.open_db()
         try:
             _insert_channel(handle, CHANNEL_A)
@@ -742,10 +760,10 @@ def test_storage_db_and_wal_files_are_private(tmp_path, monkeypatch, how):
         os.umask(old)
 
 
-def test_storage_without_hermes_and_env_is_an_error(monkeypatch):
+def test_storage_without_hermes_and_not_detached_is_an_error(monkeypatch):
     _no_hermes(monkeypatch)
-    monkeypatch.delenv("TUBE_DB_PATH", raising=False)
-    with pytest.raises(RuntimeError, match="TUBE_DB_PATH"):
+    _isolation.detach_for_test(monkeypatch, None)
+    with pytest.raises(RuntimeError, match="detach"):
         storage.open_db()
 
 
@@ -761,7 +779,7 @@ def test_storage_with_real_hermes(tmp_path, monkeypatch):
         import plugins.plugin_storage  # noqa: F401
     except Exception:  # noqa: BLE001
         pytest.skip("Hermes is not on sys.path")
-    monkeypatch.delenv("TUBE_DB_PATH", raising=False)
+    _isolation.detach_for_test(monkeypatch, None)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
     handle = storage.open_db()
     try:

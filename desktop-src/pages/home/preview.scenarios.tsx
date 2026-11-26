@@ -5,8 +5,10 @@
 // Kurzgesagt, Adam Neely, 3Blue1Brown — the same as the kit preview) and demo channels (plugin/data/demo_channels.json).
 // Illustrative: states (watched/later), reasons, new counts, durations. The fake `GET /feed` sorts and groups
 // like the server (`arrange`); the `home-marks-*` scenarios show cards with and without duration/type (like older servers).
-import type { ReactNode } from 'react'
-import type { Channel, Device, FeedItem, FeedPage, StatusResponse, Tab, TabRules, Why } from '../../../shared/api-types'
+import { type ReactNode, useEffect, useState } from 'react'
+import type { Channel, Device, ExtensionSetupResult, ExtensionSetupStatus, FeedItem, FeedPage, StatusResponse, Tab, TabRules, Why } from '../../../shared/api-types'
+import { $extUpdateDialog, $extUpdateRun } from '../../lib/ext-update'
+import { restScope } from '../../lib/rest'
 import { HomeView } from './index'
 
 export type Scenario = {
@@ -67,7 +69,7 @@ const CHANNELS: Record<string, Channel> = Object.fromEntries(
   ])
 )
 
-const FOLDER_NAME: Record<string, string> = { f_tech: 'Tecnologia', f_science: 'Ciência', f_music: 'Música' }
+const FOLDER_NAME: Record<string, string> = { f_tech: 'Technology', f_science: 'Science', f_music: 'Music' }
 
 // ------------------------------------------------------------------ videos
 
@@ -75,7 +77,7 @@ type V = [id: string, channel: string, title: string, ageH: number, views: numbe
 
 const VIDEOS: V[] = [
   ['KfODG5REyss', 'UCHnyfMqiRRG1u-2MsSQLbXA', "I finally saw quantum mechanics with my own eyes... (It's spookier than I expected)", 20, 14564759, 3955, {
-    why: { via: 'channel', label: 'Veritasium', detail: 'favorito' }
+    why: { via: 'channel', label: 'Veritasium', detail: 'favorite' }
   }],
   ['iw9SZgyahqg', 'UCsBjURrPoezykLs9EqgamOA', 'The one thing holding theoretical CS together just broke... kinda', 6, 1905521, 312],
   ['k2ruCf_z75I', 'UCsBjURrPoezykLs9EqgamOA', 'The worst week in cybersecurity history... so far', 30, 2095834, 287, { why: { via: 'tag', label: 'ia', detail: null } }],
@@ -84,7 +86,7 @@ const VIDEOS: V[] = [
   ['5_Fayfx2NUM', 'UCsXVk37bltHxD1rDPwtNM8Q', 'How I Survived Late-Stage Cancer (A Fun Story)', 75, 8267833, 1034],
   ['nEaJMdM1djM', 'UCsBjURrPoezykLs9EqgamOA', 'Did the AI bubble just pop?', 90, 2677564, 296, { state: 'watched', is_new: false }],
   ['VMj-3S1tku0', 'UCXUPKJO5MZQN11PqgIvyuvQ', 'The spelled-out intro to neural networks and backpropagation: building micrograd', 110, 9100000, 8822, {
-    why: { via: 'hn', label: 'HN: melhor ponto de partida para backprop', detail: null },
+    why: { via: 'hn', label: 'HN: best starting point for backprop', detail: null },
     badges: ['hn'],
     is_new: false,
     state: 'seen'
@@ -92,7 +94,7 @@ const VIDEOS: V[] = [
   ['eyZEqSPeMwg', 'UCHnyfMqiRRG1u-2MsSQLbXA', 'No device could prove Einstein wrong... until now', 130, 7987009, 1612, { state: 'later', is_new: false }],
   ['PXbVn-f_wuM', 'UCsXVk37bltHxD1rDPwtNM8Q', 'You Will Only Like Half of This Video', 150, 5792024, 726],
   ['aircAruvnKk', 'UCYO_jab_esuFRV4b17AJtAw', 'But what is a neural network? | Deep learning chapter 1', 170, 21000000, 1150, {
-    why: { via: 'theme', label: 'Agentes de IA', detail: 'citado 3× nas buscas' },
+    why: { via: 'theme', label: 'AI agents', detail: 'cited 3× in searches' },
     is_new: false,
     state: 'seen'
   }],
@@ -146,23 +148,23 @@ function rules(include: Partial<TabRules['include']>, onlyNew = false, mode: Tab
 }
 
 const TABS: Tab[] = [
-  { id: 'all-new', name: 'Tudo novo', kind: 'mixed', rules: rules({ all: true }, true), icon: null, filters: {}, sort: 0, builtin: true },
-  { id: 'favorites', name: 'Favoritos', kind: 'mixed', rules: rules({ favorites: true }, true), icon: '⭐', filters: {}, sort: 1, builtin: true },
-  { id: 'tab_tech', name: 'Tecnologia', kind: 'category', rules: rules({ folders: ['f_tech'] }), icon: null, filters: {}, sort: 2, builtin: false },
-  { id: 'tab_science', name: 'Ciência', kind: 'category', rules: rules({ folders: ['f_science'] }), icon: null, filters: {}, sort: 3, builtin: false },
-  { id: 'tab_music', name: 'Música', kind: 'category', rules: rules({ folders: ['f_music'] }), icon: null, filters: {}, sort: 4, builtin: false },
-  { id: 'tab_ai', name: 'Agentes de IA', kind: 'theme', rules: rules({ themes: ['th_ai'], lenses: ['hn'] }, false, 'classics'), icon: '🤖', filters: {}, sort: 5, builtin: false }
+  { id: 'all-new', name: 'All new', kind: 'mixed', rules: rules({ all: true }, true), icon: null, filters: {}, sort: 0, builtin: true },
+  { id: 'favorites', name: 'Favorites', kind: 'mixed', rules: rules({ favorites: true }, true), icon: '⭐', filters: {}, sort: 1, builtin: true },
+  { id: 'tab_tech', name: 'Technology', kind: 'category', rules: rules({ folders: ['f_tech'] }), icon: null, filters: {}, sort: 2, builtin: false },
+  { id: 'tab_science', name: 'Science', kind: 'category', rules: rules({ folders: ['f_science'] }), icon: null, filters: {}, sort: 3, builtin: false },
+  { id: 'tab_music', name: 'Music', kind: 'category', rules: rules({ folders: ['f_music'] }), icon: null, filters: {}, sort: 4, builtin: false },
+  { id: 'tab_ai', name: 'AI agents', kind: 'theme', rules: rules({ themes: ['th_ai'], lenses: ['hn'] }, false, 'classics'), icon: '🤖', filters: {}, sort: 5, builtin: false }
 ]
 
 function status(over: Partial<StatusResponse> = {}): StatusResponse {
   return {
     new_total: 38,
     new_by_tab: [
-      { tab_id: 'all-new', name: 'Tudo novo', count: 38, icon: null },
-      { tab_id: 'favorites', name: 'Favoritos', count: 6, icon: '⭐' },
-      { tab_id: 'tab_tech', name: 'Tecnologia', count: 14, icon: null },
-      { tab_id: 'tab_science', name: 'Ciência', count: 11, icon: null },
-      { tab_id: 'tab_music', name: 'Música', count: 2, icon: null }
+      { tab_id: 'all-new', name: 'All new', count: 38, icon: null },
+      { tab_id: 'favorites', name: 'Favorites', count: 6, icon: '⭐' },
+      { tab_id: 'tab_tech', name: 'Technology', count: 14, icon: null },
+      { tab_id: 'tab_science', name: 'Science', count: 11, icon: null },
+      { tab_id: 'tab_music', name: 'Music', count: 2, icon: null }
     ],
     fav_new: [],
     ext_endpoint_up: true,
@@ -274,12 +276,75 @@ const LATER: FeedItem[] = FEED.filter((i) => i.state === 'later' || i.video.id =
 /** A browser paired with the extension (the extension notice needs `GET /devices` to say anything). */
 const PAIRED: Device = { id: 'dev_1', name: 'Chrome — Mac', created_at: Math.floor(Date.now() / 1000) - 40 * 86400, last_seen: Math.floor(Date.now() / 1000) - 60, revoked_at: null, origin: null }
 
+/** The extension the plugin ships, the folder Hermes keeps it in and the browser it found. */
+const CHROME = { key: 'chrome', name: 'Google Chrome', extensions_url: 'chrome://extensions/', sandbox: null, app_id: null, folder_visible: true } as const
+const EXT_PATH = '/home-folder/someone/HermesTube Extension'
+const EXT_SETUP: ExtensionSetupStatus = { state: 'installed', path: EXT_PATH, bundled_version: '0.2.0', installed_version: '0.2.0', platform: 'macos', browsers: [CHROME] }
+/** The same browser, still running the extension's first version. */
+const PAIRED_OLD: Device = { ...PAIRED, name: 'Chrome — macOS', ext_version: '0.1.0' }
+/** The files the plugin ships and other files under the same number (what a browser reports after loading another copy). */
+const SHIPPED_FILES = '5e'.repeat(32)
+const OTHER_FILES = 'a7'.repeat(32)
+const EXT_UPDATED: ExtensionSetupResult = {
+  state: 'installed',
+  action: 'updated',
+  path: EXT_PATH,
+  version: '0.2.0',
+  opened: { extensions_page: true, folder: false },
+  open_problem: null,
+  platform: 'macos',
+  browser: CHROME
+}
+
+/** Preview only: the browsers that were open when the previewed click happened (the ones the scenarios show as
+ * reporting since). */
+const OPEN_AT_CLICK = ['dev_1', 'dev_10c88']
+
+/** Preview only: starts as if "Update the extension" had been clicked `ageMs` ago (the strip's second step). */
+function AfterUpdateClick({ ageMs, result = EXT_UPDATED, children }: { ageMs: number; result?: ExtensionSetupResult; children: ReactNode }) {
+  useState(() => $extUpdateRun.set({ scope: restScope(), busy: false, result, error: null, at: Date.now() - ageMs, alive: OPEN_AT_CLICK }))
+  return <>{children}</>
+}
+
+/** Preview only: the update dialog the strip opens, as if the strip's button had been clicked; with `ageMs`, also its
+ * "Update and open" that long ago; `done`: the browser already reports the new version; `ids`: the browsers it was
+ * opened for. */
+function UpdateDialogOpen({
+  done = false,
+  ageMs,
+  result = EXT_UPDATED,
+  ids,
+  children
+}: {
+  done?: boolean
+  ageMs?: number
+  result?: ExtensionSetupResult
+  ids?: string[]
+  children: ReactNode
+}) {
+  useState(() => {
+    $extUpdateRun.set(ageMs === undefined ? null : { scope: restScope(), busy: false, result, error: null, at: Date.now() - ageMs, alive: OPEN_AT_CLICK })
+    $extUpdateDialog.set({ scope: restScope(), done, ...(ids ? { ids } : {}) })
+  })
+  useEffect(() => () => $extUpdateDialog.set(null), [])
+  return <>{children}</>
+}
+
+/** Two browsers with the same name: the real Chrome (seen a moment ago) and a pairing left behind three days ago by a
+ * copy of the extension removed without disconnecting (it never talks again). */
+const AIR_REAL: Device = { ...PAIRED_OLD, id: 'dev_10c88', last_seen: NOW_S - 20 }
+const AIR_ORPHAN: Device = { ...PAIRED_OLD, id: 'dev_5d34', created_at: NOW_S - 4 * 86400, last_seen: NOW_S - 3 * 86400 }
+const AIR_IDS = [AIR_REAL.id, AIR_ORPHAN.id]
+
 /** Routes of a full and healthy Subscriptions; each scenario overrides what changes. */
 function base(over: Scenario['rest'] = {}): NonNullable<Scenario['rest']> {
   return {
     'GET /tabs': { items: TABS },
     'GET /status': status(),
     'GET /devices': { items: [PAIRED] },
+    'GET /extension/setup': EXT_SETUP,
+    'POST /extension/setup': EXT_UPDATED,
+    'GET /demo': { loaded: false },
     'GET /feed': (req: Req) => feedFor(req),
     'POST /feed/preview': EMPTY_PAGE,
     'POST /videos/state': { changed: 1 },
@@ -326,6 +391,23 @@ export const scenarios: Scenario[] = [
     render: () => <HomeView />
   },
   {
+    id: 'home-welcome-connected',
+    title: 'Subscriptions · zero channels with a browser connected (empty YouTube account)',
+    widths: WIDTHS,
+    rest: base({
+      'GET /feed': EMPTY_PAGE,
+      'GET /status': status({ new_total: 0, new_by_tab: [], devices_online: 1, last_rss_at: null, channels_total: 0, subscribed_total: 0 })
+    }),
+    render: () => <HomeView />
+  },
+  {
+    id: 'home-demo',
+    title: 'Subscriptions · demo loaded (notice with "Clear the demo")',
+    widths: WIDTHS,
+    rest: base({ 'GET /demo': { loaded: true }, 'POST /demo/clear': { channels: 38, folders: 5, tags: 0, tabs: 1, videos: 0, skipped: 0, warnings: [] } }),
+    render: () => <HomeView initialTab="all-new" initialDensity="comfortable" />
+  },
+  {
     id: 'home-loading',
     title: 'Subscriptions · loading',
     widths: WIDTHS,
@@ -363,6 +445,140 @@ export const scenarios: Scenario[] = [
     widths: WIDTHS,
     rest: base({ 'GET /status': status({ devices_online: 0 }) }),
     render: () => <HomeView initialTab="favorites" initialDensity="compact" />
+  },
+  {
+    id: 'home-ext-outdated',
+    title: 'Subscriptions · the browser runs an older extension (Update the extension)',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [PAIRED_OLD] } }),
+    render: () => <HomeView initialTab="all-new" initialDensity="comfortable" />
+  },
+  {
+    id: 'home-ext-other-files',
+    title: 'Subscriptions · the browser runs the shipped number with other files (it does not run the files Hermes ships; Update the extension)',
+    widths: WIDTHS,
+    rest: base({
+      'GET /devices': { items: [{ ...PAIRED_OLD, ext_version: '0.2.0', ext_build: OTHER_FILES }] },
+      'GET /extension/setup': { ...EXT_SETUP, state: 'update_available', bundled_build: SHIPPED_FILES }
+    }),
+    render: () => <HomeView initialTab="all-new" initialDensity="comfortable" />
+  },
+  {
+    id: 'home-ext-outdated-reload',
+    title: 'Subscriptions · extension files updated, Reload left (where the button is, link to the Extensions page)',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [PAIRED_OLD] } }),
+    render: () => (
+      <AfterUpdateClick ageMs={5_000}>
+        <HomeView initialTab="all-new" initialDensity="comfortable" />
+      </AfterUpdateClick>
+    )
+  },
+  {
+    id: 'home-ext-outdated-reload-no-page',
+    title: 'Subscriptions · Reload left, the Extensions page did not open (its address, then the drawing)',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [PAIRED_OLD] } }),
+    render: () => (
+      <AfterUpdateClick ageMs={5_000} result={{ ...EXT_UPDATED, opened: { extensions_page: false, folder: false }, open_problem: 'failed' }}>
+        <HomeView initialTab="all-new" initialDensity="comfortable" />
+      </AfterUpdateClick>
+    )
+  },
+  {
+    id: 'home-ext-outdated-reload-other-folder-help',
+    title: 'Subscriptions · a minute after the update the browser still runs the old copy: the Reload step stays, with what to do if Reload was pressed (another folder; the path Hermes updated)',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [{ ...PAIRED_OLD, last_seen: Math.floor(Date.now() / 1000) - 5 }] } }),
+    render: () => (
+      <AfterUpdateClick ageMs={3 * 60_000}>
+        <HomeView initialTab="all-new" initialDensity="comfortable" />
+      </AfterUpdateClick>
+    )
+  },
+  {
+    id: 'home-ext-update-dialog',
+    title: 'Subscriptions · the strip opened the update dialog: where Reload is and the steps; nothing written or opened yet',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [PAIRED_OLD] } }),
+    render: () => (
+      <UpdateDialogOpen>
+        <HomeView initialTab="all-new" initialDensity="comfortable" />
+      </UpdateDialogOpen>
+    )
+  },
+  {
+    id: 'home-ext-update-dialog-reload',
+    title: 'Subscriptions · update dialog after "Update and open Google Chrome": Reload left, the page can be opened again',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [PAIRED_OLD] } }),
+    render: () => (
+      <UpdateDialogOpen ageMs={5_000}>
+        <HomeView initialTab="all-new" initialDensity="comfortable" />
+      </UpdateDialogOpen>
+    )
+  },
+  {
+    id: 'home-ext-update-dialog-other-folder-help',
+    title: 'Subscriptions · update dialog a minute after the update, the browser still on the old copy: the Reload step stays, with what to do if Reload was pressed (the path Hermes updated)',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [{ ...PAIRED_OLD, last_seen: Math.floor(Date.now() / 1000) - 5 }] } }),
+    render: () => (
+      <UpdateDialogOpen ageMs={3 * 60_000}>
+        <HomeView initialTab="all-new" initialDensity="comfortable" />
+      </UpdateDialogOpen>
+    )
+  },
+  {
+    id: 'home-ext-update-dialog-done',
+    title: 'Subscriptions · update dialog: the browser reports the new version ("Extension updated", waits for OK; no strip)',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [{ ...PAIRED_OLD, ext_version: '0.2.0' }] } }),
+    render: () => (
+      <UpdateDialogOpen done>
+        <HomeView initialTab="all-new" initialDensity="comfortable" />
+      </UpdateDialogOpen>
+    )
+  },
+  {
+    id: 'home-ext-update-two-browsers',
+    title: 'Subscriptions · update dialog, two "Chrome — macOS": each with when it was seen; the one left behind did not respond (Disconnect)',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [AIR_REAL, AIR_ORPHAN] } }),
+    render: () => (
+      <UpdateDialogOpen ageMs={5_000} ids={AIR_IDS}>
+        <HomeView initialTab="all-new" initialDensity="comfortable" />
+      </UpdateDialogOpen>
+    )
+  },
+  {
+    id: 'home-ext-update-two-browsers-done',
+    title: 'Subscriptions · update dialog: the real Chrome updated ("Extension updated", OK); the one left behind stays listed with Disconnect',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [{ ...AIR_REAL, ext_version: '0.2.0', last_seen: NOW_S - 2 }, AIR_ORPHAN] } }),
+    render: () => (
+      <UpdateDialogOpen done ageMs={20_000} ids={AIR_IDS}>
+        <HomeView initialTab="all-new" initialDensity="comfortable" />
+      </UpdateDialogOpen>
+    )
+  },
+  {
+    id: 'home-ext-update-two-browsers-waiting',
+    title: 'Subscriptions · update dialog: the real Chrome answered with the old copy (still waiting for Reload, with the other-folder help); the other did not respond',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [{ ...AIR_REAL, last_seen: NOW_S - 5 }, AIR_ORPHAN] } }),
+    render: () => (
+      <UpdateDialogOpen ageMs={3 * 60_000} ids={AIR_IDS}>
+        <HomeView initialTab="all-new" initialDensity="comfortable" />
+      </UpdateDialogOpen>
+    )
+  },
+  {
+    id: 'home-ext-silent',
+    title: 'Subscriptions · the strip after the update: a calm line for the browser that did not respond, with Disconnect',
+    widths: WIDTHS,
+    rest: base({ 'GET /devices': { items: [{ ...AIR_REAL, ext_version: '0.2.0', last_seen: NOW_S - 2 }, AIR_ORPHAN] } }),
+    render: () => <HomeView initialTab="all-new" initialDensity="comfortable" />
   },
   {
     id: 'home-refreshing',

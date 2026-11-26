@@ -43,9 +43,18 @@ from typing import Any
 
 from tube_pkg import wiring
 from tube_pkg._id import PLUGIN_ID
-from tube_pkg.api._common import Envelope, RestHandler, contract, error_envelope, ok
+from tube_pkg.api._common import (
+    MAX_CHANNEL_IDS,
+    MAX_REORDER_IDS,
+    Envelope,
+    RestHandler,
+    cap_ids,
+    contract,
+    error_envelope,
+    ok,
+)
+from tube_pkg.core import background, dedup
 from tube_pkg.core import channels as core_channels
-from tube_pkg.core import dedup
 from tube_pkg.core import types as T
 
 log = logging.getLogger(__name__)
@@ -295,6 +304,7 @@ def patch_channel(body: Mapping[str, Any] | None, query: Mapping[str, str]) -> E
     if patch.title is not T.UNSET and not patch.title.strip():
         raise T.ValidationError("title: cannot be empty", field="title")
     tag_ids = str_list(data, "tag_ids", required=False)
+    cap_ids(tag_ids, "tag_ids", MAX_REORDER_IDS)  # before any lookup (V02-F8, plan C7)
     relation = field(data, "relation", (str,))
     if relation is not T.UNSET and relation not in _PATCH_RELATIONS:
         raise T.ValidationError(
@@ -336,6 +346,7 @@ def post_channels_batch(body: Mapping[str, Any] | None, query: Mapping[str, str]
     if op != UNSUBSCRIBE_OP and op not in BATCH_OPS:
         raise T.ValidationError(f"invalid op: {op!r}", field="op")
     ids = str_list(data, "channel_ids", required=True, min_items=1)
+    cap_ids(ids, "channel_ids", MAX_CHANNEL_IDS)
     value = field(data, "value", _STR_OR_NULL)
     value = None if value is T.UNSET else value
     reason = field(data, "reason", _STR_OR_NULL)
@@ -408,21 +419,29 @@ def _add_job(
     folder_id: str | None,
     box: dict[str, Any],
     done: threading.Event,
+    db: T.Db | None = None,
 ) -> None:
-    try:
-        mark = _last_change_id(changelog)
-        ch = svc.add(text, folder_id=folder_id, actor=T.Actor.user)
-        changed = _changed_since(changelog, mark, ch.id)
-        box["result"] = (ch, changed)
-    except BaseException as exc:  # noqa: BLE001 — handed back to the route (or just logged)
-        box["error"] = exc
-        if box.get("late"):
-            log.warning("%s: adding %r failed after the deadline: %s", PLUGIN_ID, text, exc)
-        return
-    finally:
-        done.set()
-    if changed:
-        _kick(refresher, ch.id)
+    # a background task on *db*: a code reload stops it before the database closes (YouTube's
+    # answer is not waited for, nothing is written; the route answers like any failure)
+    with background.task("channel add", db) as token:
+        try:
+            if token.stopped:
+                raise background.Stopped(token.name)
+            mark = _last_change_id(changelog)
+            ch = svc.add(text, folder_id=folder_id, actor=T.Actor.user)
+            changed = _changed_since(changelog, mark, ch.id)
+            box["result"] = (ch, changed)
+        except BaseException as exc:  # noqa: BLE001 — handed back to the route (or just logged)
+            box["error"] = exc
+            if box.get("late") and isinstance(exc, background.Stopped):
+                log.info("%s: adding %r stopped for a code reload", PLUGIN_ID, text)
+            elif box.get("late"):
+                log.warning("%s: adding %r failed after the deadline: %s", PLUGIN_ID, text, exc)
+            return
+        finally:
+            done.set()
+        if changed:
+            _kick(refresher, ch.id)
 
 
 def _run_with_deadline(target: Callable[[], None], done: threading.Event) -> bool:
@@ -468,7 +487,7 @@ def post_channels_add(body: Mapping[str, Any] | None, query: Mapping[str, str]) 
     refresher = _refresher_or_none()
     box: dict[str, Any] = {}
     done = threading.Event()
-    job = functools.partial(_add_job, svc, changelog, refresher, text, folder_id, box, done)
+    job = functools.partial(_add_job, svc, changelog, refresher, text, folder_id, box, done, db)
     if not _run_with_deadline(job, done):
         box["late"] = True
         raise T.OperationTimeout(

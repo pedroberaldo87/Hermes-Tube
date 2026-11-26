@@ -2,11 +2,9 @@
 // `PFX_` marker and rules as the rest (only prefixed classes, only theme variables, no network, container-based
 // responsiveness; the kit's global `prefers-reduced-motion`
 // already covers these classes). Could move to `styles/chat.css`.
-// Mounted once per document, on the first card (not in register), in its own <style>; the plugin's
-// unload (ctx.onDispose) removes it — owned by a token, like the kit's `mountStyles` (a reload does not drop the new one).
-import { CLASS_PREFIX, resolveCss } from '../lib/style'
-import { maybePluginContext } from '../lib/ctx'
-import { onShellReset } from '../lib/lifecycle'
+// Mounted while any chat card is on screen, in its own <style>, removed with the last card or on unload (useSheet).
+import { useSheet } from '../components/sheet'
+import { CLASS_PREFIX } from '../lib/style'
 
 export const CHAT_CSS = [
   '/* root of each directive: block in the reply flow, with the same spacing as a paragraph */',
@@ -143,34 +141,5 @@ export const CHAT_CSS = [
 /** Attribute of the chat <style> (one per document). */
 export const CHAT_STYLE_ATTR = `data-${CLASS_PREFIX}chat-styles`
 
-let ownerCtx: unknown = null
-let tokenSeq = 0
-
-onShellReset(() => {
-  ownerCtx = null
-})
-
-/** Ensures the chat stylesheet in the document (idempotent). The plugin's dispose removes it. */
-export function ensureChatStyles(doc: Document | undefined = globalThis.document): void {
-  if (!doc?.head) return
-  const found = [...doc.head.querySelectorAll<HTMLStyleElement>(`style[${CHAT_STYLE_ATTR}]`)]
-  for (const extra of found.slice(1)) extra.remove()
-  let el = found[0]
-  if (!el) {
-    el = doc.createElement('style')
-    el.setAttribute(CHAT_STYLE_ATTR, '')
-    doc.head.appendChild(el)
-  }
-  const css = resolveCss(CHAT_CSS)
-  if (el.textContent !== css) el.textContent = css
-  const ctx = maybePluginContext()
-  if (ctx && (ownerCtx !== ctx || el.getAttribute(CHAT_STYLE_ATTR) === '')) {
-    ownerCtx = ctx
-    const token = `${Date.now().toString(36)}-${++tokenSeq}`
-    el.setAttribute(CHAT_STYLE_ATTR, token)
-    const style = el
-    ctx.onDispose(() => {
-      if (style.isConnected && style.getAttribute(CHAT_STYLE_ATTR) === token) style.remove()
-    })
-  }
-}
+/** Mounts the chat sheet while any chat card is on screen (components/sheet.ts). */
+export const useChatStyles = (): void => useSheet(CHAT_STYLE_ATTR, CHAT_CSS)

@@ -307,3 +307,37 @@
   outline: 2px solid var(--ui-accent);
   outline-offset: 1px;
 }
+
+/* "Only favorites": a quiet star next to the way to the page; it takes the right edge, the page link follows it. */
+.PFX_pane-head-fav {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ui-text-tertiary);
+  cursor: pointer;
+}
+
+.PFX_pane-head:has(.PFX_pane-head-fav) .PFX_pane-head-open {
+  margin-left: 0;
+}
+
+.PFX_pane-head-fav:hover {
+  background: var(--ui-control-hover-background);
+  color: var(--ui-text-primary);
+}
+
+.PFX_pane-head-fav[aria-pressed='true'] {
+  color: var(--ui-text-primary);
+}
+
+.PFX_pane-head-fav:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 1px;
+}

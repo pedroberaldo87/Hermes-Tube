@@ -1,10 +1,15 @@
 // Welcome: PathCard (the 3 paths of the empty state; the main one carries the accent), PathGroup (grid
-// that adapts to the container) and PairingCode (6 large digits, countdown, copy, expiry).
-import { Button, Codicon, CopyButton } from '@hermes/plugin-sdk'
-import { type ReactNode, useEffect, useState } from 'react'
+// that adapts to the container), PairingCode (6 large digits, countdown, copy, expiry) and the demo pieces shared by
+// Subscriptions, Manage and the Welcome dialog (DemoNotice, DemoClearReview, useDemoLoaded).
+import { Button, Codicon, CopyButton, host } from '@hermes/plugin-sdk'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useT } from '../lib/i18n'
+import { useNowTicker } from '../lib/jobs'
+import { invalidateRest, restCall, useRest } from '../lib/rest'
 import { cx } from '../lib/style'
+import { ApprovalCard } from './flows'
 import { SkBar, SkLines, vars } from './kit'
+import { Banner } from './Page'
 
 export function PathGroup({ children, label }: { children?: ReactNode; label?: string }) {
   return (
@@ -129,12 +134,8 @@ function mmss(totalSeconds: number): string {
 
 export function PairingCode({ code, expiresAt, onRegenerate, label }: PairingCodeProps) {
   const t = useT()
-  const [now, setNow] = useState(() => Date.now())
+  const now = useNowTicker(true)
   const [total] = useState(() => Math.max(1, expiresAt - Date.now()))
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [])
   const left = Math.max(0, Math.ceil((expiresAt - now) / 1000))
   const expired = left <= 0
   const digits = code.padEnd(6, ' ').slice(0, 6).split('')
@@ -269,6 +270,108 @@ export function PairingCodeSkeleton() {
           <span key={i} className={cx('code-digit')} data-part="code-digit" />
         ))}
       </div>
+    </div>
+  )
+}
+
+// --------------------------------------------------------------- Demo mode (notice + review before clearing)
+
+/** `GET /demo` says the demo is loaded. `false` while it loads, when it failed or when it is not loaded. */
+export function useDemoLoaded(): boolean {
+  const demo = useRest('GET /demo', {})
+  return demo.data?.loaded === true
+}
+
+export interface DemoClearReviewProps {
+  onConfirm: () => void
+  onCancel: () => void
+  busy?: boolean
+}
+
+/**
+ * The review step before clearing the demo (same two-step card as the unsubscribe review in Cleanup): says exactly
+ * what goes away and what stays; the dismiss button gets the focus, never the confirming one.
+ */
+export function DemoClearReview({ onConfirm, onCancel, busy }: DemoClearReviewProps) {
+  const t = useT()
+  return (
+    <ApprovalCard
+      title={t('kit.demo.review_title')}
+      description={t('kit.demo.review_desc')}
+      effects={[t('kit.demo.effect_channels'), t('kit.demo.effect_folders'), t('kit.demo.effect_keep')]}
+      confirmLabel={t('kit.demo.confirm')}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+      busy={busy}
+      autoFocus
+    />
+  )
+}
+
+type DemoNoticeStep = 'idle' | 'review' | 'busy' | 'failed' | 'done'
+
+/**
+ * Small persistent notice for the page strip while the demo is loaded (render it only when `useDemoLoaded()` is
+ * true): "Clear the demo" opens `DemoClearReview` in place; only its confirming click calls `POST /demo/clear`.
+ * On success it tells the user and refreshes every plugin query (the notice then goes away with `GET /demo`).
+ */
+export function DemoNotice() {
+  const t = useT()
+  const [step, setStep] = useState<DemoNoticeStep>('idle')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  const clear = () => {
+    setStep('busy')
+    restCall('POST /demo/clear').then(
+      () => {
+        host.notify({ kind: 'success', message: t('kit.demo.cleared') })
+        if (mounted.current) setStep('done')
+        void invalidateRest()
+      },
+      () => {
+        if (mounted.current) setStep('failed')
+      }
+    )
+  }
+
+  if (step === 'done') return null
+  if (step === 'review' || step === 'busy') {
+    return (
+      <div data-part="demo-review">
+        <DemoClearReview busy={step === 'busy'} onConfirm={clear} onCancel={() => setStep('idle')} />
+      </div>
+    )
+  }
+  if (step === 'failed') {
+    // retrying goes back to the review: no path clears without the confirming click
+    return (
+      <Banner tone="error" action={{ label: t('retry'), onClick: () => setStep('review') }}>
+        {t('kit.demo.clear_failed')}
+      </Banner>
+    )
+  }
+  return (
+    <Banner tone="info" icon="beaker" action={{ label: t('kit.demo.clear'), onClick: () => setStep('review') }}>
+      {t('kit.demo.notice')}
+    </Banner>
+  )
+}
+
+/** Page strip with the demo notice on top of the page's own notice (each stays visible). */
+export function withDemoNotice(demoLoaded: boolean, banner: ReactNode): ReactNode {
+  if (!demoLoaded) return banner
+  if (!banner) return <DemoNotice />
+  // spacing comes from the plugin sheet (`banner-stack`, a theme token), not from an inline style
+  return (
+    <div className={cx('banner-stack')} data-part="banner-stack">
+      <DemoNotice />
+      {banner}
     </div>
   )
 }

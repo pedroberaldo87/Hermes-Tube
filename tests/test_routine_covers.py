@@ -95,7 +95,7 @@ def test_favoritos_fallback_prints_each_card_then_the_cover_lines(
     home = _home(tmp_path)
     _seed(home)
     http = FakeHttp()
-    out = _run(monkeypatch, capsys, home, "favoritos", http)
+    out = _run(monkeypatch, capsys, home, "favorites-alert", http)
     lines = out.splitlines()
     media = [x for x in lines if x.startswith("MEDIA:")]
     assert lines[-len(media) :] == media and all(MEDIA_RE.match(x) for x in media)
@@ -104,7 +104,8 @@ def test_favoritos_fallback_prints_each_card_then_the_cover_lines(
     folder = home / "plugin-data" / PLUGIN_ID / "covers"
     assert [Path(x[6:]) for x in media] == [folder / f"{i}.jpg" for i in ids]
     assert all(p.read_bytes() == JPEG for p in folder.glob("*.jpg"))
-    assert http.urls == [f"https://i.ytimg.com/vi/{i}/maxresdefault.jpg" for i in ids]
+    # the seed does not know which videos are Shorts: the vertical thumbnail is asked first
+    assert http.urls == [f"https://i.ytimg.com/vi/{i}/{cover.SHORT_FILE}" for i in ids]
     assert lines[0].startswith("\u2b50 **New from ") and lines[0].endswith("**")
     assert all(f"\u25b6\ufe0f https://youtu.be/{i}" in lines for i in ids)
 
@@ -114,11 +115,11 @@ def test_favoritos_stdout_without_covers_is_the_same_text(
 ) -> None:
     home = _home(tmp_path, "a")
     _seed(home)
-    with_cover = _run(monkeypatch, capsys, home, "favoritos", FakeHttp())
+    with_cover = _run(monkeypatch, capsys, home, "favorites-alert", FakeHttp())
     home2 = _home(tmp_path, "b")
     _seed(home2)
     monkeypatch.setenv(cover.DISABLE_ENV, "1")
-    plain = _run(monkeypatch, capsys, home2, "favoritos", FakeHttp())
+    plain = _run(monkeypatch, capsys, home2, "favorites-alert", FakeHttp())
     assert "MEDIA:" not in plain
     assert with_cover.startswith(plain)
     assert all(x.startswith("MEDIA:") for x in with_cover[len(plain) :].splitlines())
@@ -145,11 +146,11 @@ def test_failure_leaves_stdout_byte_identical(
     monkeypatch.setenv(cover.DISABLE_ENV, "1")
     base_home = _home(tmp_path, "base")
     _seed(base_home)
-    baseline = _run(monkeypatch, capsys, base_home, "favoritos", FakeHttp())
+    baseline = _run(monkeypatch, capsys, base_home, "favorites-alert", FakeHttp())
     monkeypatch.delenv(cover.DISABLE_ENV)
     home = _home(tmp_path, "fail")
     _seed(home)
-    out = _run(monkeypatch, capsys, home, "favoritos", FAILURES[mode])
+    out = _run(monkeypatch, capsys, home, "favorites-alert", FAILURES[mode])
     assert out == baseline and out.strip() and "MEDIA:" not in out
     assert not list((home / "plugin-data" / PLUGIN_ID).glob("covers/*"))
 
@@ -160,12 +161,12 @@ def test_disk_error_leaves_stdout_identical(
     monkeypatch.setenv(cover.DISABLE_ENV, "1")
     base_home = _home(tmp_path, "base")
     _seed(base_home)
-    baseline = _run(monkeypatch, capsys, base_home, "favoritos", FakeHttp())
+    baseline = _run(monkeypatch, capsys, base_home, "favorites-alert", FakeHttp())
     monkeypatch.delenv(cover.DISABLE_ENV)
     home = _home(tmp_path, "disk")
     _seed(home)
     (home / "plugin-data" / PLUGIN_ID / "covers").write_text("a file where the folder should be")
-    out = _run(monkeypatch, capsys, home, "favoritos", FakeHttp())
+    out = _run(monkeypatch, capsys, home, "favorites-alert", FakeHttp())
     assert out == baseline and "MEDIA:" not in out
 
 
@@ -174,9 +175,9 @@ def test_silence_prints_no_media(
 ) -> None:
     home = _home(tmp_path)
     _seed(home)
-    _run(monkeypatch, capsys, home, "favoritos", FakeHttp())
+    _run(monkeypatch, capsys, home, "favorites-alert", FakeHttp())
     http = FakeHttp()
-    assert _run(monkeypatch, capsys, home, "favoritos", http) == ""
+    assert _run(monkeypatch, capsys, home, "favorites-alert", http) == ""
     assert http.urls == []
 
 
@@ -189,7 +190,7 @@ def test_bom_dia_prints_text_only_and_never_fetches_a_cover(
     home = _home(tmp_path)
     _seed(home)
     http = FakeHttp()
-    out = _run(monkeypatch, capsys, home, "bom-dia", http)
+    out = _run(monkeypatch, capsys, home, "morning-digest", http)
     assert out.strip() and "MEDIA:" not in out and http.urls == []
     assert not (home / "plugin-data" / PLUGIN_ID / "covers").exists()
 
@@ -200,18 +201,18 @@ def test_bom_dia_failure_leaves_stdout_identical(
     monkeypatch.setenv(cover.DISABLE_ENV, "1")
     a = _home(tmp_path, "a")
     _seed(a)
-    baseline = _run(monkeypatch, capsys, a, "bom-dia", FakeHttp())
+    baseline = _run(monkeypatch, capsys, a, "morning-digest", FakeHttp())
     monkeypatch.delenv(cover.DISABLE_ENV)
     b = _home(tmp_path, "b")
     _seed(b)
-    assert _run(monkeypatch, capsys, b, "bom-dia", FAILURES["all 404"]) == baseline
+    assert _run(monkeypatch, capsys, b, "morning-digest", FAILURES["all 404"]) == baseline
 
 
 # =========================================================================== runner contract
 
 
 def _fake_composer(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> None:
-    monkeypatch.setitem(compose.COMPOSERS, "favoritos", lambda env: outcome)
+    monkeypatch.setitem(compose.COMPOSERS, "favorites-alert", lambda env: outcome)
 
 
 def test_runner_prints_media_lines_after_the_text(
@@ -223,7 +224,8 @@ def test_runner_prints_media_lines_after_the_text(
     img.write_bytes(JPEG)
     _fake_composer(monkeypatch, runner.Outcome("hello\nworld", media=(str(img),)))
     assert (
-        _run(monkeypatch, capsys, home, "favoritos", FakeHttp()) == f"hello\nworld\nMEDIA:{img}\n"
+        _run(monkeypatch, capsys, home, "favorites-alert", FakeHttp())
+        == f"hello\nworld\nMEDIA:{img}\n"
     )
 
 
@@ -236,7 +238,7 @@ def test_runner_never_prints_media_without_text(
     img.write_bytes(JPEG)
     for text in (None, "", "   "):
         _fake_composer(monkeypatch, runner.Outcome(text, media=(str(img),)))
-        assert _run(monkeypatch, capsys, home, "favoritos", FakeHttp()) == ""
+        assert _run(monkeypatch, capsys, home, "favorites-alert", FakeHttp()) == ""
 
 
 def test_runner_skips_unsafe_media_paths(
@@ -248,7 +250,7 @@ def test_runner_skips_unsafe_media_paths(
     img.write_bytes(JPEG)
     bad = ("relative.jpg", str(home / "missing.jpg"), f"{img}\nMEDIA:/etc/passwd", "")
     _fake_composer(monkeypatch, runner.Outcome("hi", media=(*bad, str(img))))
-    assert _run(monkeypatch, capsys, home, "favoritos", FakeHttp()) == f"hi\nMEDIA:{img}\n"
+    assert _run(monkeypatch, capsys, home, "favorites-alert", FakeHttp()) == f"hi\nMEDIA:{img}\n"
 
 
 # =========================================================================== cover.fetch

@@ -2,7 +2,15 @@
 // Pure core (`WatchCounter`) with player samples + DOM adapter in jsdom (fake video, `timeupdate` events).
 import { describe, expect, it, vi } from 'vitest'
 import type { Envelope, WatchEvent } from '../../shared/api-types'
+import { STORAGE_KEYS } from '../../shared/ext-messages'
+import { EXT_PORTS } from '../../shared/ids'
+import { createOutbox, history } from '../src/background/history'
+import { createPairing } from '../src/background/pairing'
 import { WatchCounter, createTracker, tracker, type PlaybackSample } from '../src/content/tracker'
+import { createBackground } from '../src/lib/background'
+import { ExtClient, chromeConnectionStore } from '../src/lib/client'
+import { EXT_STATE_EXAMPLE } from './contract-examples'
+import { FakeNet } from './setup-net'
 
 const A = 'AAAAAAAAAAA'
 const B = 'BBBBBBBBBBB'
@@ -347,9 +355,96 @@ describe('createTracker: owner id on the signed-in page', () => {
 })
 
 describe('content/tracker module', () => {
-  it('attaches on /watch and declares the real route', () => {
-    expect(tracker.matches(new URL(`https://www.youtube.com/watch?v=${A}`), null)).toBe(true)
-    expect(tracker.matches(new URL('https://www.youtube.com/feed/channels'), null)).toBe(false)
+  it('attaches on /watch (only while paired) and declares the real route', () => {
+    expect(tracker.matches(new URL(`https://www.youtube.com/watch?v=${A}`), EXT_STATE_EXAMPLE)).toBe(true)
+    expect(tracker.matches(new URL('https://www.youtube.com/feed/channels'), EXT_STATE_EXAMPLE)).toBe(false)
     expect(tracker.REAL_ROUTES).toEqual(['POST /ext/sync/watch'])
+  })
+})
+
+// Plan A13 (decision D1): the watch history starts at pairing. Nothing is recorded while the browser is not paired, an
+// unpair stops the recording and drops what was not sent, and an outbox left from before the pairing is never uploaded.
+const PORT = EXT_PORTS[0]
+const WATCH = new URL('https://www.youtube.com/watch?v=AAAAAAAAAAA')
+const vidN = (n: number) => `v${String(n).padStart(10, '0')}`
+const wev = (n: number, at = 1_762_700_000 + n): WatchEvent => ({ video_id: vidN(n), watched_at: at, channel_id: null })
+const YT_TAB = { id: 'abcdefghijklmnopabcdefghijklmnop', url: 'https://www.youtube.com/watch?v=AAAAAAAAAAA', frameId: 0, tab: { id: 7 } }
+
+const outboxNow = async (): Promise<WatchEvent[]> =>
+  ((await chrome.storage.local.get(STORAGE_KEYS.watchOutbox))[STORAGE_KEYS.watchOutbox] as WatchEvent[] | undefined) ?? []
+
+function world() {
+  const net = new FakeNet()
+  const server = net.addServer(PORT, { token: 'tok-A' })
+  const uploaded: WatchEvent[] = []
+  server.route('GET /ext/state', () => ({ body: { ok: true, data: EXT_STATE_EXAMPLE } }))
+  server.route('POST /ext/sync/watch', (req) => {
+    uploaded.push(...(req.body as { events: WatchEvent[] }).events)
+    return { body: { ok: true, data: { count: (req.body as { events: WatchEvent[] }).events.length } } }
+  })
+  server.route('POST /ext/unpair', () => ({ body: { ok: true, data: { unpaired: true } } }))
+  const client = new ExtClient({ fetch: net.fetch, store: chromeConnectionStore(), requestTimeoutMs: 60_000 })
+  return { net, server, uploaded, client }
+}
+
+async function pairNow(pairedAt = 1) {
+  await chrome.storage.local.set({ [STORAGE_KEYS.connection]: { port: PORT, token: 'tok-A', device_id: 'dev-A', paired_at: pairedAt } })
+}
+
+describe('A13: history only after pairing', () => {
+  it('no_events_before_pairing: without a token, watching 3 videos leaves zero events in the outbox', async () => {
+    const w = world()
+    const bg = createBackground({ client: w.client, modules: [history] })
+    // the content module does not even attach on /watch while there is no state (not paired)
+    expect(tracker.matches(WATCH, null)).toBe(false)
+    // and the background refuses what a stale tab would still send
+    for (const n of [1, 2, 3]) {
+      const res = await bg.router.dispatch({ type: 'sync.watch', payload: wev(n) }, YT_TAB as chrome.runtime.MessageSender)
+      expect(res.ok).toBe(false)
+    }
+    expect(await outboxNow()).toEqual([])
+  })
+
+  it('events_after_pairing: with a token, the tracker attaches and the event is queued', async () => {
+    await pairNow()
+    const w = world()
+    const bg = createBackground({ client: w.client, modules: [history] })
+    expect(tracker.matches(WATCH, EXT_STATE_EXAMPLE)).toBe(true)
+    const res = await bg.router.dispatch({ type: 'sync.watch', payload: wev(1) }, YT_TAB as chrome.runtime.MessageSender)
+    expect(res).toEqual({ ok: true, data: { queued: 1 } })
+    expect(await outboxNow()).toEqual([wev(1)])
+  })
+
+  it('history_cleared_on_unpair: unpair drops the unsent events, stops recording, and a new pairing uploads nothing old', async () => {
+    await pairNow()
+    const w = world()
+    const bg = createBackground({ client: w.client, modules: [history, createPairing({ autoInvite: false })] })
+    await bg.router.dispatch({ type: 'sync.watch', payload: wev(1) }, YT_TAB as chrome.runtime.MessageSender)
+    expect(await outboxNow()).toHaveLength(1)
+
+    const un = await bg.router.dispatch({ type: 'pair.unpair', payload: {} })
+    expect(un.ok).toBe(true)
+    expect(await outboxNow()).toEqual([])
+    // a YouTube tab left open keeps sending: nothing is stored
+    const late = await bg.router.dispatch({ type: 'sync.watch', payload: wev(2) }, YT_TAB as chrome.runtime.MessageSender)
+    expect(late.ok).toBe(false)
+    expect(await outboxNow()).toEqual([])
+
+    await pairNow(Date.now())
+    await createOutbox({ client: w.client, now: () => Date.now() }).flush()
+    expect(w.uploaded).toEqual([])
+  })
+
+  it('an outbox recorded before the current pairing (older versions) is discarded, not uploaded', async () => {
+    const pairedAtMs = 1_762_700_100 * 1000
+    await chrome.storage.local.set({ [STORAGE_KEYS.watchOutbox]: [wev(1, 1_762_700_000), wev(2, 1_762_700_050)] })
+    await pairNow(pairedAtMs)
+    const w = world()
+    const box = createOutbox({ client: w.client, now: () => pairedAtMs + 1000 })
+    await box.enqueue(wev(3, 1_762_700_200))
+    const out = await box.flush()
+    expect(w.uploaded).toEqual([wev(3, 1_762_700_200)])
+    expect(out.sent).toBe(1)
+    expect(await outboxNow()).toEqual([])
   })
 })

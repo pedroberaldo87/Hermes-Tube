@@ -5,17 +5,20 @@
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FeedItem, FeedPage, StatusResponse, Tab, TabRules } from '../../shared/api-types'
-import { DESKTOP_ROUTES, PLUGIN_ID } from '../../shared/ids'
+import { PLUGIN_ID } from '../../shared/ids'
 import enCommon from '../locales/en/common.json'
 import enHome from '../locales/en/home.json'
 import ptHome from '../locales/pt-BR/home.json'
+import enOnboarding from '../locales/en/onboarding.json'
+import ptOnboarding from '../locales/pt-BR/onboarding.json'
 import { setPluginContext } from '../lib/ctx'
 import { $dialogStack } from '../lib/dialogs'
-import { EXTRAS_PAGE_READY } from '../lib/extras'
-import { interpolate, registerLocales } from '../lib/i18n'
+import { interpolate } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { HomePage, HomeView, STORAGE_KEYS } from '../pages/home'
 import { pickBanner } from '../pages/home/banners'
-import { advance, click, flush, render } from './render'
+import { scenarios as previewScenarios } from '../pages/home/preview.scenarios'
+import { advance, click, flush, render, until } from './render'
 import { createMockCtx, queryClient, sdkMock } from './sdk-mock'
 import { listRepoFiles, readRepoFile } from './repo.mjs'
 
@@ -911,15 +914,9 @@ describe('header', () => {
     expect(q(view.container, '[data-variant="featured"]')?.getAttribute('data-video')).toBe(vid(0))
   })
 
-  it('Extras navigates to the Extras page; "+ New tab" opens the type menu', async () => {
+  it('no Extras button (there is no Extras page, V03-F11); "+ New tab" opens the type menu', async () => {
     const view = await mount()
-    if (EXTRAS_PAGE_READY) {
-      click(button(view.container, en('actions.extras')))
-      expect(sdkMock.navigations).toEqual([DESKTOP_ROUTES.extras])
-    } else {
-      // the Extras page is still "coming soon": no button leads to it
-      expect(qa(view.container, 'button').some((b) => (b.textContent ?? '').trim() === en('actions.extras'))).toBe(false)
-    }
+    expect(qa(view.container, 'button').some((b) => (b.textContent ?? '').trim() === 'Extras')).toBe(false)
     const pick = (label: string) => {
       click(q(view.container, '[data-part="new-tab"]'))
       click(qa(view.container, '[role="menuitem"]').find((m) => m.textContent?.includes(label)) ?? null)
@@ -963,7 +960,11 @@ describe('strips (one at a time, by priority)', () => {
 
   it('RSS down: a short human sentence (time, another way); the detail goes in the try-again tooltip', async () => {
     routes['GET /status'] = () => status({ rss_down_since: NOW_S - 60, rss_fallback_channels: 4, devices_online: 0 })
+    const closest = vi.spyOn(Element.prototype, 'closest')
     const view = await mount()
+    // C9: the tooltip goes through the Banner's props; Home never walks up from its text into the kit's markup
+    expect(closest.mock.contexts.filter((el) => (el as Element).getAttribute?.('data-part') === 'rss-down')).toEqual([])
+    closest.mockRestore()
     const banners = qa(view.container, '[data-part="banner"]')
     expect(banners).toHaveLength(1)
     const text = (q(banners[0], '[data-part="rss-down"]')?.textContent ?? '').trim()
@@ -1024,7 +1025,8 @@ describe('zero channels (status.channels_total = 0): welcome with the 3 paths', 
   let total = 0
   beforeEach(() => {
     total = 0
-    routes['GET /status'] = () => status({ new_total: 0, new_by_tab: [], channels_total: total, subscribed_total: 0 })
+    // no browser online: the pairing card is the first path (with one online the welcome says it is connected)
+    routes['GET /status'] = () => status({ new_total: 0, new_by_tab: [], channels_total: total, subscribed_total: 0, devices_online: 0 })
     routes['GET /feed'] = () => page([])
     routes['POST /channels/add'] = (req) => {
       const body = req.body as { url_or_handle: string }
@@ -1197,11 +1199,26 @@ describe('preview scenarios (pages/home/preview.scenarios.tsx)', () => {
     'home-later': '[data-video="eyZEqSPeMwg"]',
     'home-tab-empty': '[data-part="empty"]',
     'home-welcome': '[data-part="path-card"]',
+    'home-welcome-connected': '[data-part="path-card"][data-state="connected"]',
+    'home-demo': '[data-part="page-banner"] [data-part="banner"][data-tone="info"]',
     'home-loading': '[data-part="tabbar"][data-skeleton]',
     'home-loading-feed': '[data-part="grid"][aria-busy="true"]',
     'home-error': '[data-part="error"]',
     'home-rss-down': '[data-part="banner"][data-tone="warning"]',
     'home-ext-disconnected': '[data-part="banner"][data-tone="info"]',
+    'home-ext-outdated': '[data-part="shell-strip"] [data-part="ext-update"][data-phase="offer"] [data-part="banner-action"]',
+    'home-ext-outdated-reload': '[data-part="shell-strip"] [data-part="ext-update"][data-phase="reload"] svg[data-part="ext-art"][data-art="reload"][data-size="small"]',
+    'home-ext-outdated-reload-no-page': '[data-part="shell-strip"] [data-part="ext-update"][data-phase="reload"] svg[data-part="ext-art"][data-art="reload"]',
+    'home-ext-outdated-reload-other-folder-help': '[data-part="shell-strip"] [data-part="ext-update"][data-phase="reload"] [data-part="ext-update-other-folder"] [data-part="ext-update-path"]',
+    'home-ext-other-files': '[data-part="shell-strip"] [data-part="ext-update"][data-phase="offer"] [data-part="banner-action"]',
+    'home-ext-update-dialog': '[data-part="ext-update-dialog"][data-phase="offer"] svg[data-part="ext-art"][data-art="reload"]',
+    'home-ext-update-dialog-reload': '[data-part="ext-update-dialog"][data-phase="reload"] [data-part="ext-update-reopen"]',
+    'home-ext-update-dialog-other-folder-help': '[data-part="ext-update-dialog"][data-phase="reload"] li[data-step="reload"] [data-part="ext-update-other-folder"] [data-part="ext-update-path"]',
+    'home-ext-update-dialog-done': '[data-part="ext-update-dialog"][data-phase="done"] [data-part="ext-update-ok"]',
+    'home-ext-update-two-browsers': '[data-part="ext-update-dialog"][data-phase="reload"] [data-part="ext-update-browser"][data-state="silent"] [data-part="ext-update-disconnect"]',
+    'home-ext-update-two-browsers-done': '[data-part="ext-update-dialog"][data-phase="done"] [data-part="ext-update-browser"][data-state="silent"] [data-part="ext-update-disconnect"]',
+    'home-ext-update-two-browsers-waiting': '[data-part="ext-update-dialog"][data-phase="reload"] [data-part="ext-update-browser"][data-state="waiting"]',
+    'home-ext-silent': '[data-part="shell-strip"] [data-part="ext-update"][data-phase="silent"] [data-part="ext-update-disconnect"]',
     'home-refreshing': '[data-part="grid"][data-density="list"]',
     'home-new-tab-menu': '[data-part="tabbar"] [data-part="tab-add-slot"] [role="menu"]',
     'home-pane-filter': '[data-part="pane-filter"]',
@@ -1250,25 +1267,47 @@ describe('preview scenarios (pages/home/preview.scenarios.tsx)', () => {
     }
   })
 
-  it('each scenario renders the state it promises, with no raw translation key', async () => {
-    const { scenarios } = await import('../pages/home/preview.scenarios')
-    expect(scenarios.map((s) => s.id).sort()).toEqual(Object.keys(EXPECT).sort())
-    for (const s of scenarios) {
-      expect(s.widths).toEqual([420, 900, 1440])
-      queryClient.clear() // each scenario is a new page (no cache from the previous one)
+  it('every scenario has a promised state and the three preview widths', () => {
+    expect(previewScenarios.map((s) => s.id).sort()).toEqual(Object.keys(EXPECT).sort())
+    for (const s of previewScenarios) expect(s.widths, s.id).toEqual([420, 900, 1440])
+  })
+
+  // One test per scenario: each gets the whole per-test budget, and a failure names the scenario.
+  it.each(previewScenarios.map((s) => [s.id, s] as const))('%s renders the state it promises, with no raw translation key', async (id, s) => {
+    queryClient.clear() // each scenario is a new page (no cache from the previous one)
+    useScenarioRoutes(s.rest ?? {})
+    const view = render(<>{s.render()}</>)
+    await until(() => q(view.container, EXPECT[id]))
+    expect(q(view.container, EXPECT[id]), id).not.toBeNull()
+    expect(view.text(), id).not.toMatch(/\bhome\.[a-z_]+\./)
+    // menu closed in every scenario that is not the menu one (the stand-in must not always draw the content)
+    if (id !== 'home-new-tab-menu' && id !== 'home-tab-menu' && id !== 'home-sort-menu') expect(q(view.container, '[role="menu"]'), id).toBeNull()
+    // real avatars: every channel with a card on screen has a photo (no letters only)
+    const avatars = qa(view.container, '[data-part="avatar"]').filter((a) => !a.closest('[data-skeleton], [aria-busy="true"]'))
+    if (avatars.length) expect(avatars.filter((a) => a.matches('img[data-avatar]')).length, id).toBe(avatars.length)
+    view.unmount()
+  })
+
+  it('home-ext-other-files: the strip of a browser on the shipped number with other files, en and pt-BR', async () => {
+    const s = previewScenarios.find((x) => x.id === 'home-ext-other-files')!
+    for (const [lang, said, button] of [
+      ['en', interpolate(enOnboarding.update_banner.offer_files, { name: 'Chrome — macOS' }), enOnboarding.pair.setup.update_action],
+      ['pt-BR', interpolate(ptOnboarding.update_banner.offer_files, { name: 'Chrome — macOS' }), ptOnboarding.pair.setup.update_action]
+    ] as const) {
+      sdkMock.locale.set(lang)
+      queryClient.clear()
       useScenarioRoutes(s.rest ?? {})
       const view = render(<>{s.render()}</>)
-      await flush(12)
-      expect(q(view.container, EXPECT[s.id]), s.id).not.toBeNull()
-      expect(view.text(), s.id).not.toMatch(/\bhome\.[a-z_]+\./)
-      // menu closed in every scenario that is not the menu one (the stand-in must not always draw the content)
-      if (s.id !== 'home-new-tab-menu' && s.id !== 'home-tab-menu' && s.id !== 'home-sort-menu') expect(q(view.container, '[role="menu"]'), s.id).toBeNull()
-      // real avatars: every channel with a card on screen has a photo (no letters only)
-      const avatars = qa(view.container, '[data-part="avatar"]').filter((a) => !a.closest('[data-skeleton], [aria-busy="true"]'))
-      if (avatars.length) expect(avatars.filter((a) => a.matches('img[data-avatar]')).length, s.id).toBe(avatars.length)
+      await until(() => q(view.container, EXPECT['home-ext-other-files']))
+      const strip = q(view.container, '[data-part="shell-strip"] [data-part="ext-update"]')!
+      expect(strip.textContent, lang).toContain(said)
+      expect(q(strip, '[data-part="banner-action"]')?.textContent, lang).toBe(button)
       view.unmount()
     }
-  }, 20_000)
+    sdkMock.locale.set('en')
+    // the same as en: it does not run those files (not "does not have" them)
+    expect(ptOnboarding.update_banner.offer_files).toContain('não roda os arquivos')
+  })
 
   it('the scenarios\' GET /feed sorts by group and then by sort (the server rule); cards with and without duration/type', async () => {
     const { scenarios } = await import('../pages/home/preview.scenarios')
@@ -1304,9 +1343,9 @@ describe('header and "+ New tab"', () => {
   it('a single "+ New tab": none in the header; the tab bar\'s one opens the menu anchored to it', async () => {
     const view = await mount()
     const head = q(view.container, '[data-part="page-head"]')!
-    // header: only Extras and Refresh (+ the pane icon); Subscriptions is read-only (no accent button)
+    // header: only Refresh (+ the pane icon); Subscriptions is read-only (no accent button)
     const textButtons = qa(head, 'button').filter((b) => b.getAttribute('data-part') !== 'pane-toggle')
-    expect(textButtons.map((b) => (b.textContent ?? '').trim())).toEqual([...(EXTRAS_PAGE_READY ? [en('actions.extras')] : []), en('actions.refresh')])
+    expect(textButtons.map((b) => (b.textContent ?? '').trim())).toEqual([en('actions.refresh')])
     expect(qa(head, '[data-part="pane-toggle"]')).toHaveLength(1)
     expect(qa(view.container, '[data-slot="button"][data-variant="default"]')).toHaveLength(0)
     const triggers = qa(view.container, 'button').filter((b) => (b.textContent ?? '').includes(en('actions.new_tab')))

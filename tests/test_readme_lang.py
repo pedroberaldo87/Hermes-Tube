@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -44,6 +45,30 @@ def test_settings_form_is_described_honestly() -> None:
     limits = _section(PLUGIN_README, "Known limitations")
     assert "Topic tabs refresh" in limits
     assert "Extras" not in limits or "not in the settings" in limits
+
+
+def _labels(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_the_three_places_name_the_bar_positions_alike_in_both_languages() -> None:
+    """The guide says the bar, the popup and Hermes share one setting: same words in all three."""
+    for lang in ("en", "pt-BR"):
+        bar = _labels(ROOT / "extension" / "src" / "locales" / lang / "sidebar.json")
+        popup = _labels(ROOT / "extension" / "src" / "locales" / lang / "popup.json")
+        desk = _labels(ROOT / "desktop-src" / "locales" / lang / "onboarding.json")["browser"]
+        for pos in ("left", "right", "off"):
+            assert bar[f"pos_{pos}"] == popup[f"bar_{pos}"] == desk[f"position_{pos}"], (lang, pos)
+
+
+def test_both_readmes_point_to_the_browser_guide() -> None:
+    pt = (ROOT / "README.pt-BR.md").read_text(encoding="utf-8")
+    for text in (ROOT_README, pt):
+        assert "](docs/user/browser.md)" in text
+    assert "](../docs/user/browser.md)" in PLUGIN_README
+    # the Portuguese README keeps the screen names in English, like the guide it points to
+    for label in ("Only favorites", "In the browser", "Export backup"):
+        assert label in pt, label
 
 
 def test_the_english_skill_is_not_listed_as_portuguese() -> None:

@@ -643,6 +643,37 @@ def test_corrections_and_rejections_become_examples(rw: Any, clock: FakeClock) -
     ], "rejection (most recent) and correction become examples"
 
 
+def test_long_title_example_truncated(rw: Any, clock: FakeClock) -> None:
+    """Plan C4 (U03-F6): a huge stored channel title in an example is cut to ``title_chars``
+    (folder and tags too), so the organize input stays under ``max_input_chars``."""
+    from tube_pkg.core import prompts as P
+
+    w = rw
+    a, b = subscribe(w, 1, 2)
+    huge = "T" * 200_000
+    w.db.execute("UPDATE channels SET title = ? WHERE id = ?", (huge, a))
+    w.llm.script(ORGANIZE, same("Tecnologia", new=True))
+    w.organizer.organize([a])
+    clock.advance(10)
+    assert w.organizer.reject(channel_ids=[a]) == 1
+    w.db.execute(
+        "UPDATE suggestions SET payload = json_set(payload, '$.kept.folder', ?,"
+        " '$.kept.tags', json(?)) WHERE channel_id = ?",
+        ("F" * 5_000, json.dumps(["g" * 5_000] * 50), a),
+    )
+
+    w.llm.script(ORGANIZE, same("Tecnologia", new=True))
+    w.organizer.organize([b])
+    payload = w.llm.calls_for(ORGANIZE)[-1]
+    (example,) = payload["examples"]
+    assert len(example["channel_title"]) <= P.LIMITS["title_chars"]
+    assert example["folder"] is None or len(example["folder"]) <= P.LIMITS["folder_chars"]
+    assert len(example["tags"]) <= P.LIMITS["tags_per_channel"]
+    assert all(len(t) <= P.LIMITS["tag_chars"] for t in example["tags"])
+    text = P.render_input(ORGANIZE, payload)
+    assert len(text) <= P.spec(ORGANIZE).max_input_chars
+
+
 def test_invalid_edit_is_refused_before_anything_is_applied(rw: Any) -> None:
     w = rw
     (a, *_), _ = _two_groups(w)

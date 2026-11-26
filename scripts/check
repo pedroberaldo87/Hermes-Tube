@@ -9,8 +9,8 @@
 #   scripts/check --keep          keeps the temporary folder (builds) and prints its path
 #
 # Steps, in this order: ruff · pytest · doctor · tsc · vitest · build-desktop · build-ext ·
-# gen-types · id-literal · catalog (Hermes catalog admission) · artifacts (main only: compares committed artifacts
-# — plugin/desktop/plugin.js, extension/dist, plugin/extension — with the rebuild).
+# gen-types · id-literal · catalog (Hermes catalog admission) · public-cut (export-public leak scan) · artifacts (main only: compares committed artifacts
+# — plugin/desktop/plugin.js, plugin/locales, extension/dist, plugin/extension — with the rebuild).
 # Works with the bash 3.2 that ships with macOS.
 set -uo pipefail
 
@@ -103,12 +103,17 @@ step_ruff() {
   return $rc
 }
 
+# the summary names every outcome pytest counted (skips included: a wave of new skips must show)
+# and the timing factor the budgets started from (tests/_timing.py)
 step_pytest() {
-  PYTHONPATH="$HERMES_SRC${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m pytest -p no:cacheprovider
-  local rc=$?
-  if [ $rc -eq 5 ]; then REASON="no tests collected"; return 0; fi
+  PYTHONPATH="$HERMES_SRC${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m pytest -p no:cacheprovider -rs
+  local rc=$? counts factor
+  if [ $rc -eq 5 ]; then REASON="no tests collected"; return 1; fi
   [ $rc -eq 0 ] || return 1
-  REASON="$(grep -Eo '[0-9]+ passed' "$SCRATCH/pytest.log" | tail -1)"
+  counts="$(grep -E '^[=[:space:]]*[0-9]+ (passed|failed)' "$SCRATCH/pytest.log" | tail -1 |
+    sed -E 's/^[=[:space:]]*//; s/ in [0-9.]+s.*$//')"
+  factor="$(cd tests && "$PY" -c 'import _timing; print(_timing.factor_summary())' 2>/dev/null)"
+  REASON="${counts:-no summary line}${factor:+, $factor}"
   return 0
 }
 
@@ -141,7 +146,7 @@ step_vitest() {
 step_build_desktop() {
   if [ ! -f desktop-src/main.tsx ]; then REASON="desktop-src/main.tsx missing"; return 3; fi
   need_node || return 1
-  node desktop-src/esbuild.config.mjs --outdir "$SCRATCH/desktop" || return 1
+  node desktop-src/esbuild.config.mjs --outdir "$SCRATCH/desktop" --locales-out "$SCRATCH/locales" || return 1
   REASON="$(wc -c <"$SCRATCH/desktop/plugin.js" | tr -d ' ') bytes"
 }
 
@@ -162,6 +167,16 @@ step_id_literal() {
   "$PY" scripts/check_id_literal.py --root "$ROOT"
 }
 
+# the public cut (scripts/export-public, as published) must pass its own leak scan: private terms, home
+# paths, real addresses (found only at export time in a review battery)
+step_public_cut() {
+  if [ ! -x scripts/export-public ]; then REASON="scripts/export-public missing"; return 3; fi
+  local dest="$SCRATCH/public-cut"
+  rm -rf "$dest"
+  "$PY" scripts/export-public --no-third-party-pages "$dest" > "$SCRATCH/public-cut.log" 2>&1 || {
+    grep -vE " bytes$" "$SCRATCH/public-cut.log" | tail -n 20; return 1; }
+}
+
 step_artifacts() {
   local branch
   branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
@@ -173,6 +188,16 @@ step_artifacts() {
       echo "plugin/desktop/plugin.js is committed, but build-desktop produced nothing"; rc=1
     elif ! cmp plugin/desktop/plugin.js "$SCRATCH/desktop/plugin.js"; then
       echo "plugin/desktop/plugin.js differs from the rebuild"; rc=1
+    fi
+  fi
+  # the Desktop interface texts the plugin serves (GET /texts): a copy of desktop-src/locales; regenerate with
+  # `node desktop-src/esbuild.config.mjs --locales-only --locales-out plugin/locales`
+  if [ -n "$(git ls-files plugin/locales | head -n 1)" ]; then
+    any=1
+    if [ ! -d "$SCRATCH/locales" ]; then
+      echo "plugin/locales is committed, but build-desktop produced nothing"; rc=1
+    elif ! diff -r plugin/locales "$SCRATCH/locales"; then
+      echo "plugin/locales differs from the rebuild (desktop-src/locales)"; rc=1
     fi
   fi
   if [ -n "$(git ls-files extension/dist | head -n 1)" ]; then
@@ -194,6 +219,13 @@ step_artifacts() {
     fi
   fi
   if [ $any -eq 0 ]; then REASON="no committed artifacts"; return 3; fi
+  # the comparisons above read the working tree; a rebuild left uncommitted would pass them while the commit
+  # still ships the old artifacts (found in review, V03-F1): the committed blobs must match too
+  local dirty
+  dirty="$(git status --porcelain -- plugin/desktop plugin/locales plugin/extension extension/dist 2>/dev/null)"
+  if [ -n "$dirty" ]; then
+    echo "built artifacts differ from what is committed (commit the rebuild):"; echo "$dirty"; rc=1
+  fi
   return $rc
 }
 
@@ -201,7 +233,12 @@ step_artifacts() {
 # security scanner, rule 9 (private core imports). A warning fails too: the PR gets reviewed.
 # Runs in a temporary HERMES_HOME; with HERMES_TUBE_DEV_PROFILE, runs in that profile (`hermes -p`).
 step_catalog() {
-  command -v hermes >/dev/null 2>&1 || { REASON="hermes not on PATH"; return 3; }
+  if ! command -v hermes >/dev/null 2>&1; then
+    REASON="hermes not on PATH"
+    # with the plugin present, an admission that did not run is a failure, not a pass
+    if [ -f plugin/plugin.yaml ]; then return 1; fi
+    return 3
+  fi
   local out
   if [ -n "${HERMES_TUBE_DEV_PROFILE:-}" ]; then
     out="$(hermes -p "$HERMES_TUBE_DEV_PROFILE" plugins validate plugin 2>&1)"
@@ -233,6 +270,7 @@ fi
 run_step gen-types step_gen_types
 run_step id-literal step_id_literal
 run_step catalog step_catalog
+run_step public-cut step_public_cut
 if [ "$FAST" = 1 ]; then
   [ -z "$ONLY" ] && echo "SKIP artifacts (--fast)"
 else

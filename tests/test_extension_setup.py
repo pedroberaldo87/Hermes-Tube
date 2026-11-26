@@ -9,6 +9,7 @@ system's fixed argument lists, failures to open, and the REST envelopes.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import os
@@ -18,6 +19,7 @@ from collections.abc import Sequence
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+import _isolation
 import pytest
 
 from tube_pkg._id import PLUGIN_ID
@@ -382,6 +384,76 @@ def test_same_version_with_other_files_is_an_update(
     assert setup_mod.inspect(home=home, bundle=bundle_of(rebuilt), platform="macos")["state"] == (
         "update_available"
     )
+
+
+WITHDRAWN_BUILD_FILES = (
+    "THIRD_PARTY_NOTICES.txt",
+    "assets/popup-D5p11_9U.css",
+    "assets/popup.js",
+    "background.js",
+    "content.js",
+    "icons/icon-128.png",
+    "icons/icon-16.png",
+    "icons/icon-48.png",
+    "icons/icon.svg",
+    "manifest.json",
+    "popup/index.html",
+)
+"""The extension folder of a withdrawn build that carried the same version number ("0.2.0"):
+``git ls-tree -r --name-only 4822b7f -- plugin/extension``, the ``plugin/extension/`` prefix
+dropped. Written out here so the test needs neither git nor that commit."""
+
+WITHDRAWN_BUILD_CHANGED = ("assets/popup.js", "background.js", "content.js", "manifest.json")
+"""The files whose contents differ between that build and the next build of the same number
+(the other seven are byte for byte the same)."""
+
+
+def _same_number_bundle(root: Path, build: str) -> Path:
+    """A bundle with the withdrawn build's file list and version "0.2.0"; ``build`` changes only
+    the files that changed between the two builds."""
+    for rel in WITHDRAWN_BUILD_FILES:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if rel == "manifest.json":
+            text = json.dumps(
+                {"manifest_version": 3, "name": "HermesTube", "version": "0.2.0", "build": build}
+            )
+        elif rel in WITHDRAWN_BUILD_CHANGED:
+            text = f"// {rel} of the {build} build\n"
+        else:
+            text = f"// {rel}, the same in both builds\n"
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def test_the_withdrawn_build_of_the_same_number_is_an_update_and_is_repaired(
+    home: Path, tmp_path: Path
+) -> None:
+    withdrawn = _same_number_bundle(tmp_path / "withdrawn", "withdrawn")
+    run_setup(home, withdrawn, FakeLauncher())  # the folder the withdrawn build left
+    dest = dest_of(home)
+    old = json.loads((dest / setup_mod.MARKER_NAME).read_text(encoding="utf-8"))
+    assert old["version"] == "0.2.0"
+
+    current = bundle_of(_same_number_bundle(tmp_path / "current", "current"))
+    assert sorted(current.files) == sorted(WITHDRAWN_BUILD_FILES)
+    assert current.version == "0.2.0"
+    assert old["digest"] != current.digest
+
+    st = setup_mod.inspect(home=home, bundle=current, platform="macos")
+    assert st["state"] == "update_available"
+    assert st["installed_version"] == st["bundled_version"] == "0.2.0"
+
+    out = run_setup(home, current.root, FakeLauncher())
+    assert out["action"] == "updated"
+    for rel in current.files:
+        data = (dest / rel).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == current.hash_of(rel), rel
+    marker = json.loads((dest / setup_mod.MARKER_NAME).read_text(encoding="utf-8"))
+    assert marker["version"] == "0.2.0"
+    assert marker["digest"] == current.digest
+    assert sorted(marker["files"]) == sorted(WITHDRAWN_BUILD_FILES)
+    assert setup_mod.inspect(home=home, bundle=current, platform="macos")["state"] == "installed"
 
 
 def test_a_missing_file_in_our_folder_is_repaired(home: Path, bundle_dir: Path) -> None:
@@ -1054,13 +1126,15 @@ def test_setup_refuses_a_browser_key_outside_the_list(home: Path, bundle_dir: Pa
 def test_test_mode_never_uses_the_real_home(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("TUBE_DB_PATH", str(tmp_path / "db" / "tube.db"))
+    _isolation.detach_for_test(monkeypatch, str(tmp_path / "db" / "tube.db"))
     assert setup_mod.default_home() == (tmp_path / "db" / "home").resolve()
     assert setup_mod.apps_allowed() is False
-    monkeypatch.delenv("TUBE_DB_PATH")
-    # under pytest, even without TUBE_DB_PATH, the default home is a sandbox and nothing opens
-    assert setup_mod.default_home() != Path.home()
-    assert setup_mod.apps_allowed() is False
+    _isolation.detach_for_test(monkeypatch, None)
+    # plan B4: being under pytest (PYTEST_CURRENT_TEST) no longer changes runtime behaviour; not
+    # detached = the real behaviour (nothing is opened here: only the two answers are read)
+    monkeypatch.setenv("TUBE_DB_PATH", str(tmp_path / "ignored.db"))
+    assert setup_mod.default_home() == Path.home()
+    assert setup_mod.apps_allowed() is True
 
 
 # --------------------------------------------------------------------------- REST
@@ -1182,14 +1256,23 @@ def test_rest_post_in_test_mode_opens_nothing(
 
 
 def test_no_tool_routine_or_command_reaches_the_setup() -> None:
-    # only the REST route (a click in the Desktop) imports the module
+    # only the REST route (a click in the Desktop) imports the module; the extension's own state
+    # and package routes import it only to read the shipped build (never `run`, `setup`, `install`)
     root = Path(__file__).resolve().parents[1] / "plugin"
     importers = sorted(
         str(p.relative_to(root))
         for p in root.rglob("*.py")
-        if re.search(r"core\.extension_setup|import extension_setup", p.read_text("utf-8"))
+        if re.search(
+            r"core\.extension_setup|^from \S+ import .*\bextension_setup\b",
+            p.read_text("utf-8"),
+            re.M,
+        )
     )
-    assert importers == [os.path.join("api", "extension.py")]
+    readers = [os.path.join("ext", "package.py"), os.path.join("ext", "state.py")]
+    assert importers == sorted([os.path.join("api", "extension.py"), *readers])
+    for rel in readers:
+        text = (root / rel).read_text("utf-8")
+        assert not re.search(r"extension_setup\.(run|setup|install|package)\b", text), rel
     # and nothing the agent, a routine or a chat command runs names the route
     agent_side = [
         *(root / "tools").rglob("*.py"),

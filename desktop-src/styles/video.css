@@ -548,6 +548,13 @@
   }
 }
 
+/* the hover bar never leaves its card: its six key hints need a card wider than ~310 px */
+@container PFX_card (max-width: 310px) {
+  .PFX_quick-kbd {
+    display: none;
+  }
+}
+
 /* the metadata line never overflows: with no room, the views go first */
 @container PFX_cardbody (max-width: 260px) {
   .PFX_card-stat[data-kind='views'],

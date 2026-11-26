@@ -5,7 +5,7 @@ import { LANGUAGES, NAMESPACES, catalog, pickLanguage, setLanguage, t } from '..
 
 describe('i18n', () => {
   it('all namespaces exist in both languages with the same keys', () => {
-    expect([...NAMESPACES].sort()).toEqual(['common', 'home', 'popup', 'queue', 'search', 'sidebar', 'sync'])
+    expect([...NAMESPACES].sort()).toEqual(['common', 'popup', 'queue', 'sidebar', 'sync'])
     for (const ns of NAMESPACES) {
       expect(Object.keys(catalog('pt-BR', ns)).sort(), ns).toEqual(Object.keys(catalog('en', ns)).sort())
     }

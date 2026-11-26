@@ -59,7 +59,7 @@ import {
   formatRelative
 } from '../components'
 import { setPluginContext } from '../lib/ctx'
-import { registerLocales } from '../lib/i18n'
+import { registerLocales } from './locales'
 import { CLASS_PREFIX } from '../lib/style'
 import { click, render } from './render'
 import { createMockCtx, sdkMock } from './sdk-mock'

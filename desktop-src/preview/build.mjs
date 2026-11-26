@@ -3,8 +3,9 @@
 //
 //   node desktop-src/preview/build.mjs                       → $TMPDIR/preview/index.html
 //   node desktop-src/preview/build.mjs --outdir <dir>
-//   node desktop-src/preview/build.mjs --shots [--views home,real-feed-empty] [--widths 360,900] [--themes dark]
-//        → screenshots in docs/design/shots/<view>.<theme>.<width>.jpg + audit.json (the repository's Playwright)
+//   node desktop-src/preview/build.mjs --shots [--views home,real-feed-empty] [--widths 360,900] [--themes dark] [--langs en,pt]
+//        → screenshots in docs/design/shots/<view>.<theme>.<width>.jpg (English, the default) and
+//          <view>.<theme>.<width>.pt.jpg (with --langs …,pt) + audit.json (the repository's Playwright)
 //   --scenarios-root <dir>[,<dir>]   where to look for **/preview.scenarios.tsx (default desktop-src)
 //
 // Screen scenarios: each `desktop-src/**/preview.scenarios.tsx` (outside preview/) with
@@ -13,7 +14,7 @@
 // Zero scenarios is not an error. Open index.html in the browser (file://). Thumbnails: i.ytimg.com (network).
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DEFAULT_OUTDIR, REPO_ROOT, SHOTS_DIR, THEMES, WIDTHS, buildPreview, issuesOf, listBundledScenarios, takeShots } from './node.mjs'
+import { DEFAULT_OUTDIR, LANGS, REPO_ROOT, SHOTS_DIR, THEMES, WIDTHS, buildPreview, issuesOf, listBundledScenarios, takeShots } from './node.mjs'
 
 function argOf(name) {
   const args = process.argv.slice(2)
@@ -47,15 +48,22 @@ if (process.argv.includes('--shots')) {
   const byView = new Map(bundled.entries.map((s) => [`real-${s.id}`, s.widths]))
   const widthsFor = (view) => (forced ? widths : (byView.get(view) ?? widths))
   const themes = list(argOf('--themes'), THEMES)
-  const report = await takeShots({ outdir, views, widths, widthsFor, themes, prefix, shotsDir: SHOTS_DIR })
+  const langs = list(argOf('--langs'), LANGS)
+  const unknown = langs.filter((l) => l !== 'en' && l !== 'pt')
+  if (unknown.length) {
+    console.error(`--langs: only en and pt (got ${unknown.join(', ')})`)
+    process.exit(2)
+  }
   let problems = bundled.problems.length
-  for (const r of report) {
+  // each line as the shot is taken: a full run takes a while
+  const onShot = (r) => {
     const issues = issuesOf(r)
     problems += issues.length
     console.log(
       `${issues.length ? 'WARN' : 'OK  '} ${r.file} · min contrast ${r.contrast.min}:1 (${r.contrast.checked} texts) · thumbnails ${r.thumbs.loaded}/${r.thumbs.total} · avatars ${r.avatars.loaded}/${r.avatars.total}${issues.length ? `\n     ${issues.join('\n     ')}` : ''}`
     )
   }
+  const report = await takeShots({ outdir, views, widths, widthsFor, themes, langs, prefix, shotsDir: SHOTS_DIR, onShot })
   console.log(`screenshots: ${report.length} in ${SHOTS_DIR} (${real.length} screen scenario(s)) · problems: ${problems}`)
   if (problems) process.exitCode = 1
 }

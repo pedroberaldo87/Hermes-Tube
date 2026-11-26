@@ -3,9 +3,12 @@
 Owner of the ``cleanup_candidates`` (cleanup reasons, kept out of ``suggestions``) and
 ``unsub_queue`` (the queue the extension runs) tables. Product invariant: **nothing is
 unsubscribed without a human click** — only ``approve``/``resubscribe`` create items, and only
-with a ``via`` from ``HUMAN_APPROVAL_VIAS`` (``desktop_rpc`` through the ``cleanup.approve`` RPC;
-``ask_choice`` through ``/tube faxina``) and ``actor=user``. Anything else → ``ApprovalRefused``
-without touching anything.
+with a ``via`` from ``HUMAN_APPROVAL_VIAS`` (``desktop_rpc`` through the ``cleanup.approve`` RPC
+that Hermes Desktop calls; ``ask_choice`` through the terminal prompt of ``/tube cleanup`` in the
+local Hermes CLI; a chat app only lists, decision D3) and ``actor=user``. Anything else →
+``ApprovalRefused`` without touching anything. An approved item still waits for the second human
+gate: one "Run now" click in the browser extension's popup releases the current queue (up to 100
+items, for 2 hours; decision D7).
 
 - **Scan** — a deterministic rule decides who is in:
   ``stale`` = last known video ≥ 180 days ago (the newest of ``channels.last_video_at`` and
@@ -53,7 +56,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from tube_pkg.core import lang
+from tube_pkg.core import background, lang
 from tube_pkg.core import prompts as P
 from tube_pkg.core import types as T
 
@@ -91,10 +94,18 @@ can say so; anything else sent with ``done`` is dropped."""
 # built in pieces on purpose: the whole phrase in the source trips the Hermes catalog security
 # scanner (it cannot tell code that writes the phrase from code that blocks it).
 _OVERRIDE_TEXT = re.compile(r"\bignor\w*\s+(?:[\w']+\s+){0,4}" + r"instru\w+", re.IGNORECASE)
+# Markup, directives and control characters (plan A5). ``<\s*(?:/\s*)?[a-z!]`` takes the same text
+# as the old ``<\s*/?\s*[a-z!]``, but the old one let two runs of spaces split the same spaces
+# between them, so ``<`` and a long run of spaces backtracked quadratically (32,000 characters:
+# about 20 s). The spaces stay unbounded on purpose: ``clean_text`` collapses them afterwards, so a
+# ceiling (``\s{0,8}``) would let ``<`` + 9 spaces + ``b>`` through as ``< b>``.
 _UNSAFE_TEXT = re.compile(
-    r"[\x00-\x1f\x7f]|<\s*/?\s*[a-z!]|::|javascript:|\[/?inst\]|<\|",
+    r"[\x00-\x1f\x7f]|<\s*(?:/\s*)?[a-z!]|::|javascript:|\[/?inst\]|<\|",
     re.IGNORECASE,
 )
+_CLEAN_SLACK = 4
+"""``clean_text`` reads the first ``limit * _CLEAN_SLACK`` characters: room for the runs of spaces
+it collapses, and nothing past what can end up in the kept text."""
 _RULE_GROUPS = (T.CleanupGroup.stale, T.CleanupGroup.ignored)
 
 _TEXTS = {
@@ -154,6 +165,7 @@ def clean_text(value: Any, limit: int = WHY_MAX) -> str | None:
     """Single-line text with no markup or directive; ``None`` if unusable (untrusted)."""
     if not isinstance(value, str):
         return None
+    value = value[: max(0, limit) * _CLEAN_SLACK]  # cut before any matching (plan A5)
     if _UNSAFE_TEXT.search(value):
         return None
     text = " ".join(value.split())
@@ -186,7 +198,8 @@ def require_human(via: Any, actor: Any = T.Actor.user) -> T.ApprovedVia:
     if type(via) is not T.ApprovedVia or via not in T.HUMAN_APPROVAL_VIAS:
         raise T.ApprovalRefused(
             f"approval refused: {_describe(via)} is not a human click "
-            "(only the Desktop through the cleanup.approve RPC or the /tube faxina button approve)"
+            "(only Hermes Desktop through the cleanup.approve RPC, or /tube cleanup at the local"
+            " Hermes CLI prompt, approves)"
         )
     if type(actor) is not T.Actor or actor is not T.Actor.user:
         raise T.ApprovalRefused(
@@ -446,6 +459,8 @@ class CleanupService:
             return self.llm.complete_structured(
                 T.AiTask.cleanup_reasons, payload, timeout=timeout, on_progress=relay
             )
+        except (T.Cancelled, background.Stopped):
+            raise  # cancelled, or stopped by a code reload: not an AI failure
         except T.TubeError as exc:
             log.info("cleanup without AI (%s): %s", exc.code, exc.message)
         except Exception:  # noqa: BLE001 — a broken AI does not break the rule-based cleanup

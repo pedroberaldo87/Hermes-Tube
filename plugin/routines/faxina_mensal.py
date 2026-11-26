@@ -1,8 +1,8 @@
-"""Routine ``faxina-mensal``.
+"""Routine ``cleanup-monthly`` (0.1.0 key: ``faxina-mensal``).
 
 🧹 day 1, 10:00: only the cleanup list + a pointer to /tube faxina (never approves).
 
-Self-contained script of the cron job: the shim ``<profile>/scripts/<id>-faxina-mensal.py``
+Self-contained script of the cron job: the shim ``<profile>/scripts/<id>-cleanup-monthly.py``
 runs this file with ``argv[1]`` = the shim path. Up to ``_header.bootstrap`` (loaded by path) it
 only uses the standard library; the rest is ``tube_pkg.routines.runner``.
 stdout = delivery; empty = silence; exit ≠ 0 = alert.
@@ -14,7 +14,7 @@ import runpy
 import sys
 from pathlib import Path
 
-KEY = "faxina-mensal"
+KEY = "cleanup-monthly"
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1,7 +1,7 @@
 // Pure rules of New theme tab: build the request (text + options as fields), read the numbers of
 // each progress step (`progress.step`), step state, validate the name, build the `theme.save`
 // edits and keep the running job in `ctx.storage` (resume on reopen). No React; testable on its own.
-import type { FeedItem, Progress, SeedAction, ThemeCreateParams, ThemeItem, ThemePreview, ThemeSaveEdits } from '../../../shared/api-types'
+import type { FeedItem, Progress, SeedAction, Theme, ThemeCreateParams, ThemeItem, ThemePreview, ThemeSaveEdits } from '../../../shared/api-types'
 import { maybePluginContext } from '../../lib/ctx'
 import { THEME_PENDING_KEY, THEME_PENDING_MAX_AGE_MS, type ThemePending, type ThemeStageCounts, clearThemePending, readThemePending, writeThemePending } from '../../lib/jobs'
 
@@ -247,6 +247,58 @@ function storage() {
   } catch {
     return null
   }
+}
+
+// ------------------------------------------------------------------ ready preview never saved (recover)
+
+/** `ctx.storage` key of the previews the person discarded (not offered again; the core deletes them later). */
+export const DISMISSED_KEY = 'theme.dismissed'
+/** Same limit as the core's `PREVIEW_TTL_S`: older previews are on their way out of the database. */
+export const RECOVER_MAX_AGE_S = 7 * 86_400
+const DISMISSED_MAX = 50
+
+type Dismissed = { id: string; at: number }
+
+function readDismissedList(now: number): Dismissed[] {
+  try {
+    const raw = storage()?.get<unknown>(DISMISSED_KEY, null)
+    if (!Array.isArray(raw)) return []
+    return raw.filter(
+      (d): d is Dismissed => !!d && typeof d === 'object' && typeof d.id === 'string' && typeof d.at === 'number' && now - d.at < RECOVER_MAX_AGE_S * 1000
+    )
+  } catch {
+    return []
+  }
+}
+
+/** Ids of the previews discarded in the last days. */
+export function readDismissed(now = Date.now()): Set<string> {
+  return new Set(readDismissedList(now).map((d) => d.id))
+}
+
+/** "Discard" on a preview: it is not offered again when the dialog opens. */
+export function rememberDismissed(themeId: string, now = Date.now()): void {
+  try {
+    const list = readDismissedList(now).filter((d) => d.id !== themeId)
+    list.push({ id: themeId, at: now })
+    storage()?.set(DISMISSED_KEY, list.slice(-DISMISSED_MAX))
+  } catch {
+    // no storage: it may be offered again
+  }
+}
+
+/**
+ * The newest preview that is ready, has no tab, was not discarded and is recent (`GET /themes` lists newest first).
+ * `null` = nothing to offer: the dialog opens at the field.
+ */
+export function pickRecoverable(items: readonly Theme[] | undefined, dismissed: ReadonlySet<string>, nowMs = Date.now()): Theme | null {
+  const nowS = Math.floor(nowMs / 1000)
+  for (const t of items ?? []) {
+    if (!t || t.status !== 'preview' || t.tab_id || dismissed.has(t.id)) continue
+    if (typeof t.created_at !== 'number' || nowS - t.created_at >= RECOVER_MAX_AGE_S) continue
+    return t
+  }
+  return null
 }
 
 /** Asks Home for the active tab (read when Home mounts). */

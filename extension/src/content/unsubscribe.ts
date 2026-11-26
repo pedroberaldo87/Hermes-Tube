@@ -23,7 +23,9 @@ import type { ExtTabCommands } from '../../../shared/ext-messages'
 import { requestQueueStop, type QueueReason } from '../background/queue'
 import type { ContentModule } from '../lib/content'
 import { errorMessage } from '../lib/envelope'
+import { attachClosedShadow } from '../lib/closed-shadow'
 import { t } from '../lib/i18n'
+import { type TrustCheck, isTrustedEvent } from './sidebar/actions'
 
 export const MODULE = 'content/unsubscribe'
 /** the results go to the server through background/queue */
@@ -61,6 +63,8 @@ export interface ExecuteOptions {
   timeouts?: Partial<StepTimeouts>
   /** show the notice (default: yes) */
   overlay?: boolean
+  /** the person's own click or key on Stop (default: `isTrusted`); a page script's synthetic event stops nothing (C18) */
+  trusted?: TrustCheck
 }
 
 const CHANNEL_ID = /^UC[\w-]{22}$/
@@ -415,11 +419,11 @@ interface QueueOverlay {
 }
 
 /** Notice "unsubscribing 2 of 5 · <channel> · Stop". Text only via `textContent` (the channel title is not HTML). */
-function showQueueOverlay(doc: Document, req: QueueExecuteRequest, onStop: () => void): QueueOverlay {
+function showQueueOverlay(doc: Document, req: QueueExecuteRequest, onStop: () => void, trusted: TrustCheck = isTrustedEvent): QueueOverlay {
   const view = doc.defaultView ?? window
   for (const old of Array.from(doc.querySelectorAll(QUEUE_OVERLAY_TAG))) old.remove()
   const host = doc.createElement(QUEUE_OVERLAY_TAG)
-  const root = host.attachShadow({ mode: 'open' })
+  const root = attachClosedShadow(host)
   const style = doc.createElement('style')
   style.textContent = CSS
   const card = doc.createElement('div')
@@ -466,12 +470,14 @@ function showQueueOverlay(doc: Document, req: QueueExecuteRequest, onStop: () =>
     }
   }
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape' || removed) return
+    if (e.key !== 'Escape' || removed || !trusted(e)) return
     e.preventDefault()
     e.stopPropagation()
     stop()
   }
-  button.addEventListener('click', stop)
+  button.addEventListener('click', (e) => {
+    if (trusted(e)) stop()
+  })
   view.addEventListener('keydown', onKey, true)
   ;(doc.body ?? doc.documentElement).append(host)
   return {
@@ -508,10 +514,15 @@ export async function executeQueueItem(req: QueueExecuteRequest, opts: ExecuteOp
   const overlay =
     opts.overlay === false
       ? null
-      : showQueueOverlay(doc, req, () => {
-          ctrl.abort()
-          void requestQueueStop('overlay').catch(() => undefined)
-        })
+      : showQueueOverlay(
+          doc,
+          req,
+          () => {
+            ctrl.abort()
+            void requestQueueStop('overlay').catch(() => undefined)
+          },
+          opts.trusted
+        )
   const channel = (typeof req.channel_title === 'string' && req.channel_title) || expected
   let result: QueueExecuteResult
   try {

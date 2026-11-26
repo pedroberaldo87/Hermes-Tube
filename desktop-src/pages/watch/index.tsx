@@ -23,7 +23,7 @@
 //            stay; error → notice with retry; nothing playing → empty state with a way back.
 // Opening does NOT mark as watched. All text through useT('watch'); own stylesheet in ./styles.
 import { Button, Codicon, MessageTextContent, useValue } from '@hermes/plugin-sdk'
-import { type KeyboardEvent, type RefObject, useEffect, useInsertionEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FeedItem } from '../../../shared/api-types'
 import { ChannelAvatar, EmptyView, FolderChip, Why, formatRelative, useLocale } from '../../components'
 import { PlaylistPicker } from '../../components/PlaylistPicker'
@@ -49,13 +49,13 @@ import { cssVar, cx } from '../../lib/style'
 import { openPlaylistPicker } from '../../lib/video-actions'
 import { ACTION_KEYS, NAV_KEYS, type VideoAction, applyWatchLayer, plainKey, runWatchAction, useWatchOverlay } from './actions'
 import { QueuePanel } from './queue'
-import { ensureWatchStyles } from './styles'
+import { useWatchStyles } from './styles'
 
-export { WATCH_CSS, ensureWatchStyles } from './styles'
+export { WATCH_CSS, useWatchStyles } from './styles'
 
 /** The Watch section (main.tsx hands it to the shell). */
 export function WatchPage() {
-  useInsertionEffect(() => ensureWatchStyles(), [])
+  useWatchStyles()
   const state = useValue($watch)
   if (!state) return <WatchEmpty />
   return <WatchView state={state} />
@@ -183,7 +183,7 @@ export interface WatchViewProps {
 }
 
 export function WatchView({ state, now, initialDescriptionOpen }: WatchViewProps) {
-  useInsertionEffect(() => ensureWatchStyles(), [])
+  useWatchStyles()
   const t = useT('watch')
   const tc = useT()
   const overlay = useWatchOverlay()

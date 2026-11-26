@@ -38,10 +38,6 @@
       "label": "Subscriptions: clean up",
       "keywords": "youtube subscriptions cleanup unsubscribe tidy inactive"
     },
-    "open-extras": {
-      "label": "Subscriptions: extras",
-      "keywords": "youtube subscriptions extras hackertube hn thumbnails lists"
-    },
     "connect": {
       "label": "HermesTube: Connect a browser or add a channel",
       "keywords": "youtube subscriptions extension browser chrome connect pair code channel add link welcome setup"

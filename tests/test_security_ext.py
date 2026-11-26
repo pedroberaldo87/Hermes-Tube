@@ -182,7 +182,7 @@ def auth(tmp_path: Path) -> Iterator[DV.DeviceAuthImpl]:
 def test_pairing_code_locks_after_five_wrong_attempts(auth):
     code = auth.start_pairing().code
     wrong = "000000" if code != "000000" else "111111"
-    for _ in range(DV.MAX_ATTEMPTS - 1):
+    for _ in range(DV.MAX_ATTEMPTS_PER_PEER - 1):
         with pytest.raises(T.PairingFailed) as exc:
             auth.complete_pairing(wrong, "x")
         assert exc.value.reason == "invalid_code"

@@ -23,11 +23,16 @@ describe('manifest.json', () => {
     expect([...m.host_permissions].sort()).toEqual(['http://127.0.0.1/*', 'https://www.youtube.com/*'])
   })
 
-  it('no cookies, webRequest, passwords or broad optional permissions', () => {
-    const all = JSON.stringify([m.permissions, m.optional_permissions ?? [], m.optional_host_permissions ?? []])
+  it('no cookies, webRequest, passwords or broad permissions granted at install', () => {
+    const all = JSON.stringify([m.permissions, m.host_permissions, m.optional_permissions ?? []])
     for (const bad of ['cookies', 'webRequest', 'declarativeNetRequest', 'history', 'identity', '<all_urls>', 'http://*/*', 'https://*/*']) {
       expect(all).not.toContain(bad)
     }
+  })
+
+  it('no optional permissions: the extension reaches only this computer and YouTube', () => {
+    expect('optional_host_permissions' in m).toBe(false)
+    expect(m.optional_permissions ?? []).toEqual([])
   })
 
   it('service worker ESM = background.js (build output)', () => {
@@ -57,7 +62,7 @@ describe('manifest.json', () => {
     expect(existsSync(here('../src/background/index.ts'))).toBe(true)
     expect(existsSync(here('../src/content/bootstrap.ts'))).toBe(true)
     expect(existsSync(here('../src/popup/index.html'))).toBe(true)
-    // main-world.js is not referenced: src/content/main-world.ts does not exist (optional target)
+    // main-world.js is not referenced: src/content/main-world.ts does not exist (there is no MAIN-world target)
     expect(existsSync(here('../src/content/main-world.ts'))).toBe(false)
   })
 

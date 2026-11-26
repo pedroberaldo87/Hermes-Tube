@@ -16,6 +16,7 @@ from tube_pkg.core import types as T
 from .ctx import FakeCtx
 from .db import MemDb
 from .infra import (
+    FakeBrowserPrefs,
     FakeClock,
     FakeDeviceAuth,
     FakeEventSink,
@@ -31,7 +32,6 @@ from .ops import (
     FakeDataOps,
     FakeDemoLoader,
     FakeFeedEngine,
-    FakeListImporter,
     FakeMaintenance,
     FakeOrganizer,
     FakeRefresher,
@@ -85,13 +85,14 @@ class FakeWorld:
     themes: Any
     demo: Any
     data: Any
-    lists: Any
     maintenance: Any
     routines: Any
     ctx: Any
     ext_up: bool = True
     """Value of ``ext_endpoint_up()`` (mutable in the test)."""
     _spare_lens: Any = field(default=None, repr=False)
+    prefs: Any = None
+    """``BrowserPrefsService`` (not in ``BUILDS``: built on the ``Db`` at the time of use)."""
 
     def ext_endpoint_up(self) -> bool:
         return self.ext_up
@@ -150,12 +151,12 @@ class FakeWorld:
             "Cleanup": self.cleanup,
             "Searcher": self.searcher,
             "Themes": self.themes,
-            "ListImporter": self.lists,
             "SyncIngest": self.sync,
             "DemoLoader": self.demo,
             "DataOps": self.data,
             "RoutinesInstaller": self.routines,
             "Maintenance": self.maintenance,
+            "BrowserPrefsService": self.prefs,
         }
 
 
@@ -296,18 +297,6 @@ def build_fake_world(
         clock=clock,
         ids=ids,
     )
-    lists = FakeListImporter(
-        db,
-        settings=settings,
-        http=http,
-        llm=llm,
-        youtube=youtube,
-        channels=channels,
-        tabs=tabs,
-        video_store=video_store,
-        clock=clock,
-        ids=ids,
-    )
     maintenance = FakeMaintenance(
         db,
         settings=settings,
@@ -345,11 +334,11 @@ def build_fake_world(
         themes=themes,
         demo=demo,
         data=data,
-        lists=lists,
         maintenance=maintenance,
         routines=FakeRoutinesInstaller(),
         ctx=ctx or FakeCtx(),
         _spare_lens=FakeLens(enabled=False),
+        prefs=FakeBrowserPrefs(clock),
     )
     holder["world"] = world
     return world

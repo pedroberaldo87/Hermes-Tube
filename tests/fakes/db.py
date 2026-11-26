@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from tube_pkg.core.types import ExecResult, Params, Row
+from tube_pkg.core.types import META_SCHEMA_VERSION, SCHEMA_VERSION, ExecResult, Params, Row
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "contract" / "schema.sql"
 
@@ -37,6 +37,11 @@ class MemDb:
         self._conn.execute("PRAGMA foreign_keys = ON")
         schema = Path(schema_path or SCHEMA_PATH).read_text(encoding="utf-8")
         self._conn.executescript(schema)
+        # the file seeds the base version; a real database reaches SCHEMA_VERSION through the
+        # migrations of core/db.py, the fake is born there
+        self._conn.execute(
+            "UPDATE meta SET value = ? WHERE key = ?", (str(SCHEMA_VERSION), META_SCHEMA_VERSION)
+        )
 
     # ------------------------------------------------------------------ Db
 

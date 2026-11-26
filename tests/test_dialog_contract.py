@@ -644,15 +644,9 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket, "getaddrinfo", boom)
 
 
-def _real_llm(config: Any, ctx: Any = None) -> tuple[Any, list[int]]:
-    reads: list[int] = []
-
-    def reader() -> Any:
-        reads.append(1)
-        return config
-
-    backend = hermes_llm.HermesLLMBackend(ctx, config_reader=reader)
-    return core_ai.build(settings=FakeSettings(), llm_backend=backend), reads
+def _real_llm(ctx: Any = None) -> Any:
+    backend = hermes_llm.HermesLLMBackend(ctx)
+    return core_ai.build(settings=FakeSettings(), llm_backend=backend)
 
 
 def _ai_status(wire: Any, llm: Any) -> dict[str, Any]:
@@ -660,57 +654,44 @@ def _ai_status(wire: Any, llm: Any) -> dict[str, Any]:
     return _check("getAiStatus", _rest(api_ai.get_ai_status))
 
 
+class _NotConfigured(RuntimeError):
+    pass
+
+
+_NotConfigured.__name__ = "AuxiliaryClientUnavailable"  # matched by name, like the host's
+
+
 @pytest.mark.usefixtures("no_network")
-def test_ai_status_from_config_without_network(wire: Any) -> None:
-    # plugin host (REST): no ctx; the AI runs in the gateway with this same configuration
-    llm, reads = _real_llm({"model": {"default": "claude-x", "provider": "anthropic"}})
-    assert _ai_status(wire, llm) == {
-        "available": True,
-        "model": "claude-x",
-        "reason": None,
-        "provider": "anthropic",
-    }
-    assert reads, "read the configuration"
-    aux = {"auxiliary": {wiring.CURATOR_TASK: {"model": "haiku-y"}}, "model": "principal"}
-    llm, _ = _real_llm(aux)
-    assert _ai_status(wire, llm)["model"] == "haiku-y", "the plugin task wins over the main model"
-    llm, _ = _real_llm({})
+def test_ai_status_without_network_or_core_config(wire: Any) -> None:
+    """Plan A10: the status comes from the ``ctx.llm`` route, never from core's config."""
+    # plugin host (REST): no ctx; the AI runs in the gateway, which decides on the click
+    assert _ai_status(wire, _real_llm()) == {"available": True, "model": None, "reason": None}
+    # gateway: the host said "no provider configured" → no model
+    llm_api = SimpleNamespace(calls=0)
+
+    def not_configured(**kwargs: Any) -> Any:
+        llm_api.calls += 1
+        raise _NotConfigured(
+            "No LLM provider configured for task=x provider=auto. Run: hermes setup"
+        )
+
+    llm = _real_llm(ctx=SimpleNamespace(llm=SimpleNamespace(complete_structured=not_configured)))
+    with pytest.raises(T.LLMUnavailable):
+        llm.complete_structured(
+            T.AiTask.organize,
+            {"items": [{"channel_id": "UC" + "a" * 22, "title": "C"}], "folders": ["S"]},
+        )
     assert _ai_status(wire, llm) == {"available": False, "model": None, "reason": "no_model"}
-    llm, _ = _real_llm({"model": {"default": "", "provider": ""}})
-    assert _ai_status(wire, llm)["reason"] == "no_model"
+    assert llm_api.calls == 1, "the status never calls the model"
 
 
 @pytest.mark.usefixtures("no_network")
 def test_ai_status_in_the_gateway(wire: Any) -> None:
-    cfg = {"model": {"default": "claude-x"}}
-    llm, _ = _real_llm(cfg, ctx=SimpleNamespace(llm=object()))
-    assert _ai_status(wire, llm) == {"available": True, "model": "claude-x", "reason": None}
-    llm, _ = _real_llm(cfg, ctx=SimpleNamespace(llm=None))  # Hermes without ctx.llm
+    llm = _real_llm(ctx=SimpleNamespace(llm=object()))
+    assert _ai_status(wire, llm) == {"available": True, "model": None, "reason": None}
+    llm = _real_llm(ctx=SimpleNamespace(llm=None))  # Hermes without ctx.llm
     out = _ai_status(wire, llm)
     assert out["available"] is False and out["reason"] == "provider_unavailable"
-    llm, _ = _real_llm({}, ctx=SimpleNamespace(llm=object()))
-    assert _ai_status(wire, llm) == {"available": False, "model": None, "reason": "no_model"}
-
-
-@pytest.mark.usefixtures("no_network")
-def test_ai_status_with_fake_llm_and_broken_backend(wire: Any) -> None:
-    assert _ai_status(wire, FakeLLM(model="fake-m")) == {
-        "available": True,
-        "model": "fake-m",
-        "reason": None,
-    }
-    off = FakeLLM(model="fake-m", available=False)
-    assert _ai_status(wire, off) == {"available": False, "model": None, "reason": "no_model"}
-
-    class Broken:
-        def available(self) -> bool:
-            raise RuntimeError("x")
-
-        def model_name(self) -> str | None:
-            raise RuntimeError("y")
-
-    llm = core_ai.build(settings=FakeSettings(), llm_backend=Broken())  # type: ignore[arg-type]
-    assert _ai_status(wire, llm)["available"] is False
 
 
 # =========================================================================== 6. theme options
